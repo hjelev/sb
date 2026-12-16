@@ -298,7 +298,9 @@ jobs:
       - name: Create GitHub Release
         env:
           PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"
-          ANNOUNCEMENT_TITLE: "${{ fromJson(steps.host.outputs.manifest).announcement_title }}"
+          # Title the release with the bare tag (e.g. v0.13.0), not dist's
+          # changelog heading ("0.13.0 - 2026-12-16").
+          ANNOUNCEMENT_TITLE: "${{ needs.plan.outputs.tag }}"
           ANNOUNCEMENT_BODY: "${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}"
           RELEASE_COMMIT: "${{ github.sha }}"
         run: |
