@@ -78,12 +78,17 @@ pub(crate) fn handle_browsing_key(
             }
         }
         KeyCode::Char(c @ '0'..='9') => {
+            // Same resolution as the Bookmarks panel: env var, then the
+            // config's bookmark_N, with config tombstones hiding env slots.
             let idx = (c as u8 - b'0') as usize;
-            if let Ok(path_str) = env::var(format!("SB_BOOKMARK_{}", idx)) {
-                let path = PathBuf::from(&path_str);
-                if path.is_dir() {
-                    app.try_enter_dir_on_active_panel(path);
-                }
+            app.refresh_bookmarks_cache();
+            if let Some(path) = app
+                .bookmarks()
+                .iter()
+                .find(|(i, _)| *i == idx)
+                .and_then(|(_, p)| p.clone())
+            {
+                app.try_enter_dir_on_active_panel(path);
             }
         }
         KeyCode::Up | KeyCode::Down => return handle_vertical_move_key(app, key, deferred_key),
@@ -135,6 +140,18 @@ pub(crate) fn handle_browsing_key(
             } else if !app.left.entries.is_empty() {
                 app.left.selected_index = app.left.entries.len() - 1;
                 app.left.table_state.select(Some(app.left.selected_index));
+            }
+        }
+        // Sideways scroll of the preview: plain arrows while the preview
+        // pane has focus, Shift+arrows from either pane.
+        KeyCode::Left | KeyCode::Right
+            if app.preview_focus_is_preview()
+                || (app.is_preview_mode() && key.modifiers.contains(KeyModifiers::SHIFT)) =>
+        {
+            if key.code == KeyCode::Left {
+                app.preview_scroll_left(App::PREVIEW_H_STEP);
+            } else {
+                app.preview_scroll_right(App::PREVIEW_H_STEP);
             }
         }
         KeyCode::Left | KeyCode::Backspace => {
@@ -244,6 +261,13 @@ fn dispatch_action(
         }
         Action::TogglePreview => {
             app.toggle_preview_mode();
+        }
+        Action::TogglePreviewWrap => {
+            if app.is_preview_mode() {
+                app.toggle_preview_wrap();
+            } else {
+                app.set_status("line wrap applies to preview mode");
+            }
         }
         Action::CommandInput => {
             app.begin_input_edit(AppMode::CommandInput, String::new());

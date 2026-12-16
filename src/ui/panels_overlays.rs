@@ -368,6 +368,14 @@ pub fn render_help_overlay(
                     ),
                     "Toggle preview | Toggle folder size calc".to_string(),
                 ),
+                (
+                    k(Action::TogglePreviewWrap),
+                    "Preview: toggle line wrap".to_string(),
+                ),
+                (
+                    "Shift+Left/Right".to_string(),
+                    "Preview: scroll sideways (plain arrows when focused)".to_string(),
+                ),
                 (k(Action::SortMenu), "Open sorting menu".to_string()),
                 (k(Action::ToggleHidden), "Toggle hidden files".to_string()),
             ],

@@ -150,7 +150,59 @@ pub(crate) fn render_scrollbar_and_preview(
             let preview_body = preview_chunks[0];
             let preview_footer_area = preview_chunks[1];
 
-            let preview_needs_scroll = app.preview.lines.len() > preview_body.height as usize;
+            let is_image = app.preview.image_rgb.is_some();
+            let wrap = app.preview.wrap && !is_image;
+            let is_directory_preview = app
+                .preview
+                .target_path
+                .as_ref()
+                .map(|path| path.is_dir())
+                .unwrap_or(false);
+            // Every content line as styled spans; previews are capped at a
+            // few hundred lines, so laying them all out per draw is cheap and
+            // gives exact wrapped-row counts and the widest line.
+            let content: Vec<Vec<Span<'static>>> = if is_image {
+                Vec::new()
+            } else {
+                app.preview
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, line)| {
+                        if is_directory_preview {
+                            ui::preview::render_directory_preview_line(
+                                line,
+                                app.preview.line_kinds.get(idx).copied(),
+                            )
+                            .spans
+                        } else {
+                            ui::ansi::parse_ansi_line(line)
+                        }
+                    })
+                    .collect()
+            };
+            let body_rows = preview_body.height as usize;
+            // Display rows plus the first row of each source line. Wrapping
+            // at full width first; if that needs a scrollbar, re-wrap one
+            // column narrower to make room for it.
+            let (rows, row_starts) = if wrap {
+                let full = wrap_preview_content(&content, preview_body.width as usize);
+                if full.0.len() > body_rows && preview_body.width > 2 {
+                    wrap_preview_content(&content, preview_body.width as usize - 1)
+                } else {
+                    full
+                }
+            } else {
+                let starts = (0..content.len()).collect();
+                (content, starts)
+            };
+            let total_rows = if is_image {
+                app.preview.lines.len()
+            } else {
+                rows.len()
+            };
+
+            let preview_needs_scroll = total_rows > body_rows;
             let preview_can_draw_scrollbar = preview_body.width > 2 && preview_needs_scroll;
             let preview_text_area = if preview_can_draw_scrollbar {
                 Rect::new(
@@ -167,9 +219,30 @@ pub(crate) fn render_scrollbar_and_preview(
 
             let visible_rows = preview_text_area.height.max(1) as usize;
             app.preview.page_rows = visible_rows;
-            let max_scroll = app.preview.lines.len().saturating_sub(visible_rows);
+            app.preview.row_count = total_rows;
+            app.preview.text_cols = preview_text_area.width as usize;
+            app.preview.max_cols = if wrap {
+                0
+            } else {
+                rows.iter()
+                    .map(|r| ui::ansi::spans_width(r))
+                    .max()
+                    .unwrap_or(0)
+            };
+            if wrap {
+                app.preview.row_starts.clone_from(&row_starts);
+            }
+            if let Some(line) = app.preview.top_line_after_toggle.take() {
+                app.preview.scroll_offset = row_starts.get(line).copied().unwrap_or(0);
+            }
+            let max_scroll = total_rows.saturating_sub(visible_rows);
             let offset = app.preview.scroll_offset.min(max_scroll);
             app.preview.scroll_offset = offset;
+            let h_offset = app
+                .preview
+                .h_offset
+                .min(app.preview.max_cols.saturating_sub(app.preview.text_cols));
+            app.preview.h_offset = h_offset;
 
             let preview_protocol = App::terminal_image_protocol().0;
             let native_pane_image = app.is_preview_mode()
@@ -197,30 +270,11 @@ pub(crate) fn render_scrollbar_and_preview(
                     )
                 }
             } else {
-                let is_directory_preview = app
-                    .preview
-                    .target_path
-                    .as_ref()
-                    .map(|path| path.is_dir())
-                    .unwrap_or(false);
-                let mut tlines: Vec<Line> = app
-                    .preview
-                    .lines
-                    .iter()
+                let mut tlines: Vec<Line> = rows
+                    .into_iter()
                     .skip(offset)
                     .take(visible_rows)
-                    .enumerate()
-                    .map(|(idx, line)| {
-                        if is_directory_preview {
-                            ui::preview::render_directory_preview_line(
-                                line,
-                                app.preview.line_kinds.get(offset + idx).copied(),
-                            )
-                        } else {
-                            let spans = ui::ansi::parse_ansi_line(line);
-                            Line::from(spans)
-                        }
-                    })
+                    .map(|row| Line::from(ui::ansi::skip_columns(row, h_offset)))
                     .collect();
                 if tlines.is_empty() {
                     tlines.push(Line::from(Span::styled(
@@ -232,16 +286,28 @@ pub(crate) fn render_scrollbar_and_preview(
             };
             f.render_widget(Paragraph::new(rendered_lines), preview_text_area);
 
-            // Position in scrollable text, left of the footer: "41–80/220".
-            if preview_needs_scroll
-                && app.preview.image_rgb.is_none()
-                && preview_footer_area.height > 0
+            // Position in the text, left of the footer: source lines shown
+            // ("41–80/220", the same with wrap on) and the first visible
+            // column when scrolled sideways.
+            if (preview_needs_scroll || h_offset > 0) && !is_image && preview_footer_area.height > 0
             {
+                let line_of_row = |row: usize| {
+                    row_starts
+                        .partition_point(|&start| start <= row)
+                        .saturating_sub(1)
+                };
                 let total = app.preview.lines.len();
-                let last = (offset + visible_rows).min(total);
+                let first = line_of_row(offset) + 1;
+                let last = (line_of_row((offset + visible_rows).min(total_rows).saturating_sub(1))
+                    + 1)
+                .min(total);
+                let mut label = format!("{}–{}/{}", first, last, total);
+                if h_offset > 0 {
+                    label.push_str(&format!(" · col {}", h_offset + 1));
+                }
                 f.render_widget(
                     Paragraph::new(Line::from(Span::styled(
-                        format!("{}–{}/{}", offset + 1, last, total),
+                        label,
                         Style::default().fg(active_theme.text_dim),
                     ))),
                     preview_footer_area,
@@ -270,7 +336,7 @@ pub(crate) fn render_scrollbar_and_preview(
                 ui::scrollbar::render_scrollbar_track(
                     f,
                     sb_area,
-                    app.preview.lines.len(),
+                    total_rows,
                     visible_rows,
                     offset,
                     active_theme.divider,
@@ -675,4 +741,19 @@ pub(crate) fn render_scrollbar_and_preview(
             }
         }
     }
+}
+
+/// Wrap every content line to `width` columns: the display rows, and the
+/// index of the first row of each source line.
+fn wrap_preview_content(
+    content: &[Vec<Span<'static>>],
+    width: usize,
+) -> (Vec<Vec<Span<'static>>>, Vec<usize>) {
+    let mut rows = Vec::with_capacity(content.len());
+    let mut starts = Vec::with_capacity(content.len());
+    for spans in content {
+        starts.push(rows.len());
+        rows.extend(ui::ansi::wrap_spans(spans.clone(), width));
+    }
+    (rows, starts)
 }

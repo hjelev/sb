@@ -123,6 +123,7 @@ impl App {
         self.preview.image_png = None;
         self.preview.pane_focus = PreviewPaneFocus::Folder;
         self.preview.scroll_offset = 0;
+        self.preview.h_offset = 0;
     }
 
     pub(crate) fn refresh_right_panel_entries(&mut self) -> std::io::Result<()> {
@@ -230,10 +231,13 @@ impl App {
     /// Furthest scroll offset that still fills the pane (last line at the
     /// bottom), rather than scrolling the text off the top.
     pub(crate) fn preview_max_scroll(&self) -> usize {
-        self.preview
-            .lines
-            .len()
-            .saturating_sub(self.preview.page_rows.max(1))
+        let rows = if self.preview.wrap {
+            // Wrapped row count is only known after a draw.
+            self.preview.row_count.max(self.preview.lines.len())
+        } else {
+            self.preview.lines.len()
+        };
+        rows.saturating_sub(self.preview.page_rows.max(1))
     }
 
     /// Lines PageUp/PageDown move: one pane height, keeping a line of
@@ -252,6 +256,53 @@ impl App {
     pub(crate) fn preview_scroll_down(&mut self, amount: usize) {
         let next = self.preview.scroll_offset.saturating_add(amount);
         self.preview.scroll_offset = next.min(self.preview_max_scroll());
+    }
+
+    /// Columns one Left/Right press (or horizontal wheel notch) scrolls.
+    pub(crate) const PREVIEW_H_STEP: usize = 8;
+
+    /// Furthest horizontal offset that still shows the end of the widest
+    /// line; 0 when wrapping or when everything fits.
+    fn preview_max_h_scroll(&self) -> usize {
+        if self.preview.wrap {
+            return 0;
+        }
+        self.preview
+            .max_cols
+            .saturating_sub(self.preview.text_cols.max(1))
+    }
+
+    pub(crate) fn preview_scroll_left(&mut self, cols: usize) {
+        self.preview.h_offset = self.preview.h_offset.saturating_sub(cols);
+    }
+
+    pub(crate) fn preview_scroll_right(&mut self, cols: usize) {
+        let next = self.preview.h_offset.saturating_add(cols);
+        self.preview.h_offset = next.min(self.preview_max_h_scroll());
+    }
+
+    /// Toggle line wrapping in the preview pane and persist the choice. The
+    /// line at the top of the pane stays at the top.
+    pub(crate) fn toggle_preview_wrap(&mut self) {
+        let top_line = if self.preview.wrap {
+            // Rows -> source line: the last line starting at or above the top row.
+            let starts = &self.preview.row_starts;
+            starts
+                .partition_point(|&start| start <= self.preview.scroll_offset)
+                .saturating_sub(1)
+        } else {
+            self.preview.scroll_offset
+        };
+        self.preview.wrap = !self.preview.wrap;
+        self.preview.h_offset = 0;
+        self.preview.top_line_after_toggle = Some(top_line);
+        let wrap = self.preview.wrap;
+        let _ = crate::util::config::SbPersistConfig::update(|cfg| cfg.preview_wrap = wrap);
+        self.set_status(if wrap {
+            "preview wrap: on"
+        } else {
+            "preview wrap: off"
+        });
     }
 
     /// Record the current preview's scroll offset under its path (dropping
@@ -390,6 +441,7 @@ impl App {
             self.preview.footer = cached.2;
             self.preview.pending = false;
             self.preview.scroll_offset = self.remembered_preview_scroll();
+            self.preview.h_offset = 0;
             return;
         }
 
@@ -398,6 +450,7 @@ impl App {
         self.preview.target_stamp = stamp;
         self.preview.pending = true;
         self.preview.scroll_offset = 0;
+        self.preview.h_offset = 0;
         self.preview.lines = vec!["Loading preview...".to_string()];
         self.preview.line_kinds = vec![crate::PreviewLineKind::Plain];
         self.preview.footer = None;

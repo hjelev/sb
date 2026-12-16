@@ -2,7 +2,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Tab stop used for tabs left in captured tool output (terminal default).
 const TAB_WIDTH: usize = 8;
@@ -194,6 +194,76 @@ fn apply_sgr(mut style: Style, code_str: &str) -> Style {
     style
 }
 
+/// Display width (terminal columns) of a run of spans.
+pub fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|s| s.content.width()).sum()
+}
+
+/// Drop the first `cols` display columns of `spans` (horizontal scroll). A
+/// wide character cut in half by the edge is replaced with a space so the
+/// remaining text stays in its columns.
+pub fn skip_columns(spans: Vec<Span<'static>>, cols: usize) -> Vec<Span<'static>> {
+    if cols == 0 {
+        return spans;
+    }
+    let mut out = Vec::with_capacity(spans.len());
+    let mut skipped = 0usize;
+    for span in spans {
+        if skipped >= cols {
+            out.push(span);
+            continue;
+        }
+        let mut kept = String::new();
+        for ch in span.content.chars() {
+            if skipped >= cols {
+                kept.push(ch);
+                continue;
+            }
+            let w = ch.width().unwrap_or(0);
+            skipped += w;
+            if skipped > cols {
+                // Right half of a wide char is still visible.
+                kept.push_str(&" ".repeat(skipped - cols));
+            }
+        }
+        if !kept.is_empty() {
+            out.push(Span::styled(kept, span.style));
+        }
+    }
+    out
+}
+
+/// Split `spans` into rows at most `width` columns wide, keeping each
+/// piece's style. Breaks between characters (no word wrap), so code and
+/// logs keep every column; a wide char that doesn't fit moves to the next
+/// row. Always returns at least one (possibly empty) row.
+pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
+    let width = width.max(1);
+    let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut row: Vec<Span<'static>> = Vec::new();
+    let mut row_w = 0usize;
+    for span in spans {
+        let mut piece = String::new();
+        for ch in span.content.chars() {
+            let w = ch.width().unwrap_or(0);
+            if w > 0 && row_w + w > width && row_w > 0 {
+                if !piece.is_empty() {
+                    row.push(Span::styled(std::mem::take(&mut piece), span.style));
+                }
+                rows.push(std::mem::take(&mut row));
+                row_w = 0;
+            }
+            piece.push(ch);
+            row_w += w;
+        }
+        if !piece.is_empty() {
+            row.push(Span::styled(piece, span.style));
+        }
+    }
+    rows.push(row);
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +320,30 @@ mod tests {
     #[test]
     fn non_sgr_csi_is_dropped() {
         assert_eq!(text(&parse_ansi_line("\x1b[?25lhi\x1b[2K")), "hi");
+    }
+
+    #[test]
+    fn wrap_splits_at_width_and_keeps_styles() {
+        let spans = parse_ansi_line("abc\x1b[31mdefgh\x1b[0mij");
+        let rows = wrap_spans(spans, 4);
+        let texts: Vec<String> = rows.iter().map(|r| text(r)).collect();
+        assert_eq!(texts, ["abcd", "efgh", "ij"]);
+        assert_eq!(rows[1][0].style.fg, Some(Color::Red));
+        assert_eq!(wrap_spans(Vec::new(), 4).len(), 1);
+        // A wide char that doesn't fit moves to the next row.
+        let rows = wrap_spans(parse_ansi_line("abc漢"), 4);
+        let texts: Vec<String> = rows.iter().map(|r| text(r)).collect();
+        assert_eq!(texts, ["abc", "漢"]);
+    }
+
+    #[test]
+    fn skip_columns_scrolls_and_pads_split_wide_chars() {
+        let spans = parse_ansi_line("ab\x1b[1mcdef");
+        assert_eq!(text(&skip_columns(spans.clone(), 3)), "def");
+        assert_eq!(text(&skip_columns(spans.clone(), 0)), "abcdef");
+        assert_eq!(text(&skip_columns(spans, 10)), "");
+        // Cutting through a 2-column char leaves a space for its right half.
+        assert_eq!(text(&skip_columns(parse_ansi_line("a漢b"), 2)), " b");
+        assert_eq!(spans_width(&parse_ansi_line("a漢b")), 4);
     }
 }

@@ -1158,10 +1158,14 @@ impl App {
                             && mouse.row < r.y + r.height
                     };
                     if over(preview_area) {
-                        if scroll_up {
-                            self.preview_scroll_up(PREVIEW_WHEEL_LINES);
-                        } else {
-                            self.preview_scroll_down(PREVIEW_WHEEL_LINES);
+                        // Shift+wheel scrolls sideways (terminals that don't
+                        // turn it into ScrollLeft/Right themselves).
+                        let sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
+                        match (sideways, scroll_up) {
+                            (false, true) => self.preview_scroll_up(PREVIEW_WHEEL_LINES),
+                            (false, false) => self.preview_scroll_down(PREVIEW_WHEEL_LINES),
+                            (true, true) => self.preview_scroll_left(Self::PREVIEW_H_STEP),
+                            (true, false) => self.preview_scroll_right(Self::PREVIEW_H_STEP),
                         }
                         return None;
                     }
@@ -1171,6 +1175,21 @@ impl App {
                     }
                 }
                 self.handle_mouse_scroll(scroll_up);
+            }
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                if self.mode == AppMode::Browsing
+                    && let Some((_, preview_area)) = self.preview_pane_frame_areas(area)
+                    && mouse.column >= preview_area.x
+                    && mouse.column < preview_area.x + preview_area.width
+                    && mouse.row >= preview_area.y
+                    && mouse.row < preview_area.y + preview_area.height
+                {
+                    if matches!(mouse.kind, MouseEventKind::ScrollLeft) {
+                        self.preview_scroll_left(Self::PREVIEW_H_STEP);
+                    } else {
+                        self.preview_scroll_right(Self::PREVIEW_H_STEP);
+                    }
+                }
             }
             MouseEventKind::Down(MouseButton::Right) => {
                 self.left.list_scroll_dragging = false;

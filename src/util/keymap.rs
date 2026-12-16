@@ -178,6 +178,7 @@ impl KeyCombo {
 pub enum Action {
     FolderFilter,
     TogglePreview,
+    TogglePreviewWrap,
     ToggleFolderSizes,
     SortMenu,
     ToggleHidden,
@@ -256,6 +257,14 @@ pub static ACTIONS: &[ActionSpec] = &[
         label: "Toggle preview mode",
         category: NAV,
         default: KeyCombo::char('`'),
+        fixed_alt: None,
+    },
+    ActionSpec {
+        action: Action::TogglePreviewWrap,
+        id: "toggle_preview_wrap",
+        label: "Toggle line wrap in preview",
+        category: NAV,
+        default: KeyCombo::char('W'),
         fixed_alt: None,
     },
     ActionSpec {

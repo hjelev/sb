@@ -191,6 +191,7 @@ impl App {
             app.disable_clock = dc;
         }
         app.hide_notes = persist.hide_notes;
+        app.preview.wrap = persist.preview_wrap;
         // Persisted filename-color mode; applied before set_active_theme so the
         // first render-cache build uses it.
         app.filename_color_mode = persist.filename_color_mode;

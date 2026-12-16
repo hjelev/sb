@@ -289,6 +289,25 @@ struct PreviewState {
     /// Text rows the preview body showed on the last draw; one "page" for
     /// PageUp/PageDown and the bottom limit for scrolling. 0 before drawing.
     page_rows: usize,
+    /// Wrap long lines onto extra rows instead of cutting them at the pane
+    /// edge (persisted `preview_wrap`). With wrap on, `scroll_offset`,
+    /// `page_rows` and `row_count` count wrapped rows.
+    wrap: bool,
+    /// Display columns scrolled off the left edge (wrap off only).
+    h_offset: usize,
+    /// Display rows the content took on the last draw (wrapped rows when
+    /// wrapping, else one per line); the bottom limit for scrolling.
+    row_count: usize,
+    /// Widest content line and the text width on the last draw; the right
+    /// limit for horizontal scrolling.
+    max_cols: usize,
+    text_cols: usize,
+    /// First row of each source line on the last wrapped draw, to keep the
+    /// same text at the top when wrap is toggled.
+    row_starts: Vec<usize>,
+    /// Source line to put at the top on the next draw (set by a wrap toggle,
+    /// resolved by the renderer once it knows the new row layout).
+    top_line_after_toggle: Option<usize>,
     /// Settings the cached previews were built with (sort mode, hidden
     /// files, theme); a change invalidates them.
     view_key: Option<(crate::SortMode, bool, crate::ui::theme::ThemeId)>,
