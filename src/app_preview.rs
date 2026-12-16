@@ -13,8 +13,8 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Upper bound for one external preview tool run; a hung or very slow tool
@@ -91,6 +91,7 @@ impl App {
     }
 
     fn clear_preview_state(&mut self) {
+        self.remember_preview_scroll();
         self.discard_pane_video();
         if self.preview.native_last_key.is_some() {
             match Self::terminal_image_protocol().0 {
@@ -249,6 +250,40 @@ impl App {
         self.preview.scroll_offset = next.min(self.preview_max_scroll());
     }
 
+    /// Record the current preview's scroll offset under its path (dropping
+    /// the entry at the top, the default).
+    fn remember_preview_scroll(&mut self) {
+        // Positions are only worth keeping for content the user scrolled;
+        // the map is bounded so a long session can't grow it without limit.
+        const MAX_REMEMBERED: usize = 1024;
+        let Some(path) = self.preview.target_path.clone() else {
+            return;
+        };
+        if self.preview.pending {
+            return; // still showing "Loading preview...", nothing scrolled
+        }
+        let offset = self.preview.scroll_offset;
+        if offset == 0 {
+            self.preview.scroll_memory.remove(&path);
+            return;
+        }
+        if self.preview.scroll_memory.len() >= MAX_REMEMBERED
+            && !self.preview.scroll_memory.contains_key(&path)
+        {
+            self.preview.scroll_memory.clear();
+        }
+        self.preview.scroll_memory.insert(path, offset);
+    }
+
+    /// Scroll offset to restore for the current preview target.
+    fn remembered_preview_scroll(&self) -> usize {
+        self.preview
+            .target_path
+            .as_ref()
+            .and_then(|path| self.preview.scroll_memory.get(path).copied())
+            .unwrap_or(0)
+    }
+
     /// Stop the in-flight preview build (its tools are killed, directory
     /// walks bail out) and forget its channel.
     pub(crate) fn cancel_preview_job(&mut self) {
@@ -274,6 +309,7 @@ impl App {
             .get(self.left.selected_index)
             .map(|e| e.path())
         else {
+            self.remember_preview_scroll();
             self.preview.lines = vec!["No selection".to_string()];
             self.preview.line_kinds = vec![crate::PreviewLineKind::Plain];
             self.preview.footer = None;
@@ -285,17 +321,21 @@ impl App {
             return;
         };
 
-        // Folder previews follow the list's sort and hidden-file settings:
-        // when either changes, cached listings are stale.
-        let dir_view = (self.left.sort_mode, self.left.show_hidden);
-        if self.preview.dir_view != Some(dir_view) {
-            if self.preview.dir_view.is_some() {
+        // Folder previews follow the list's sort and hidden-file settings, and
+        // every preview bakes in theme colors (bat/glow themes, folder name
+        // colors): when any of these change, cached previews are stale.
+        let view_key = (
+            self.left.sort_mode,
+            self.left.show_hidden,
+            self.active_theme,
+        );
+        if self.preview.view_key != Some(view_key) {
+            if self.preview.view_key.is_some() {
                 self.preview.cache.clear();
-                if path.is_dir() {
-                    self.preview.target_path = None;
-                }
+                self.remember_preview_scroll();
+                self.preview.target_path = None;
             }
-            self.preview.dir_view = Some(dir_view);
+            self.preview.view_key = Some(view_key);
         }
 
         let stamp = crate::app_model::FileStamp::of(&path);
@@ -307,6 +347,10 @@ impl App {
         {
             return;
         }
+
+        // Leaving a file (or rebuilding it after an edit): remember where
+        // its preview was scrolled to.
+        self.remember_preview_scroll();
 
         self.preview.image_rgb = None;
         self.preview.image_png = None;
@@ -327,7 +371,7 @@ impl App {
             self.preview.line_kinds = cached.1;
             self.preview.footer = cached.2;
             self.preview.pending = false;
-            self.preview.scroll_offset = 0;
+            self.preview.scroll_offset = self.remembered_preview_scroll();
             return;
         }
 
@@ -507,7 +551,8 @@ impl App {
                 self.preview.image_png = image_png;
                 self.preview.image_rgb = image_rgb;
                 self.preview.pending = false;
-                self.preview.scroll_offset = 0;
+                // The draw clamps this if the content got shorter.
+                self.preview.scroll_offset = self.remembered_preview_scroll();
             }
             PreviewContentMsg::Footer {
                 request_id,
@@ -975,13 +1020,15 @@ impl App {
         {
             return Self::tool_preview_ready(request_id, path, lines, "links");
         }
-        // `-s dark` forces ANSI styling when stdout is a pipe (glow's auto
-        // style degrades to plain text there).
+        // An explicit style forces ANSI styling when stdout is a pipe (glow's
+        // auto style degrades to plain text there).
         if use_glow
             && App::is_markdown_file(&path)
             && let Some(lines) = App::capture_preview_tool(
                 Command::new("glow")
-                    .args(["-s", "dark", "-w"])
+                    .arg("-s")
+                    .arg(Self::glow_style_for(theme_id))
+                    .arg("-w")
                     .arg(pane_cols.min(120).to_string())
                     .arg(&path),
                 400,
@@ -1095,6 +1142,11 @@ impl App {
                         "--line-range",
                     ])
                     .arg(format!("1:{probe_lines}"))
+                    .args(
+                        Self::bat_theme_for(theme_id)
+                            .map(|theme| vec!["--theme".to_string(), theme])
+                            .unwrap_or_default(),
+                    )
                     .arg(&path),
                 Some(probe_lines),
                 cancel,
@@ -1224,6 +1276,113 @@ impl App {
             )));
         }
         Some(lines)
+    }
+
+    /// bat theme matching the active sb theme: the first candidate that this
+    /// bat knows (user-installed themes of the same name win over the
+    /// closest built-in). None keeps bat's own choice: when the user set
+    /// `BAT_THEME` or `--theme` in bat's config, or no close theme exists.
+    fn bat_theme_for(theme_id: crate::ui::theme::ThemeId) -> Option<String> {
+        static USER_CHOSE: OnceLock<bool> = OnceLock::new();
+        static AVAILABLE: OnceLock<Vec<String>> = OnceLock::new();
+        if *USER_CHOSE.get_or_init(Self::user_set_bat_theme) {
+            return None;
+        }
+        let spec = ui::theme::theme_spec(theme_id);
+        let candidates: &[&str] = match spec.name {
+            "nord" => &["Nord"],
+            "solarized" => &["Solarized (dark)"],
+            "gruvbox" => &["gruvbox-dark"],
+            "dracula" => &["Dracula"],
+            "onedark" => &["OneHalfDark", "TwoDark"],
+            "rose-pine" => &["rose-pine", "Rosé Pine", "Catppuccin Mocha"],
+            "everforest" => &["everforest", "Everforest Dark", "gruvbox-dark"],
+            "kanagawa" => &["kanagawa", "Kanagawa", "Catppuccin Macchiato"],
+            _ if Self::theme_is_light(spec) => &["GitHub", "OneHalfLight"],
+            _ => &[],
+        };
+        if candidates.is_empty() {
+            return None;
+        }
+        let available = AVAILABLE.get_or_init(Self::list_bat_themes);
+        candidates.iter().find_map(|want| {
+            available
+                .iter()
+                .find(|have| have.eq_ignore_ascii_case(want))
+                .cloned()
+        })
+    }
+
+    /// Whether the user picked a bat theme themselves (env or config file).
+    fn user_set_bat_theme() -> bool {
+        if std::env::var_os("BAT_THEME").is_some_and(|v| !v.is_empty()) {
+            return true;
+        }
+        let config = std::env::var_os("BAT_CONFIG_PATH")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+                    .map(|dir| dir.join("bat").join("config"))
+            });
+        config
+            .and_then(|p| fs::read_to_string(p).ok())
+            .is_some_and(|text| {
+                text.lines()
+                    .map(str::trim_start)
+                    .any(|l| l.starts_with("--theme"))
+            })
+    }
+
+    fn list_bat_themes() -> Vec<String> {
+        let mut cmd = Command::new("bat");
+        cmd.args(["--list-themes", "--color=never"]);
+        crate::util::command::output_with_limits(
+            cmd,
+            crate::util::command::CaptureLimits {
+                timeout: Duration::from_secs(5),
+                ..Default::default()
+            },
+        )
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// glow style for the active sb theme; `GLAMOUR_STYLE` wins when set.
+    fn glow_style_for(theme_id: crate::ui::theme::ThemeId) -> String {
+        if let Some(style) = std::env::var("GLAMOUR_STYLE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+        {
+            return style;
+        }
+        let spec = ui::theme::theme_spec(theme_id);
+        if spec.name == "dracula" {
+            "dracula".to_string()
+        } else if Self::theme_is_light(spec) {
+            "light".to_string()
+        } else {
+            "dark".to_string()
+        }
+    }
+
+    /// A theme (e.g. a custom skin) whose panel background is light.
+    fn theme_is_light(spec: &crate::ui::theme::ThemeSpec) -> bool {
+        match spec.bg_panel {
+            Color::Rgb(r, g, b) => {
+                // Rec. 709 luma, 0-255.
+                (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) > 140.0
+            }
+            Color::White | Color::Gray => true,
+            _ => false,
+        }
     }
 
     /// A dim closing line telling the user the preview stops short of the
