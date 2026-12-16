@@ -7,8 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-16
+
+### Added
+
+- Preview line wrap toggle (`W`, persisted as `preview_wrap` in `~/.config/sb/config`); with wrap off, long lines scroll sideways with `Left`/`Right` while the preview has focus, `Shift+Left`/`Shift+Right` from either pane, or the horizontal / `Shift`+mouse wheel
+- Preview position indicator in the footer ("41–80/220", plus the first visible column when scrolled sideways)
+- Preview scroll position is remembered per file and restored when you come back to it
+- Folder previews follow the list's sort order and hidden-file setting, show the listing immediately and fill in the recursive total once it is computed
+- Truncated previews end with a dim "output cut" marker so the end of the scroll isn't mistaken for the end of the file
+- `F1` toggles the tabbed overlay
+
 ### Changed
 
+- Digit bookmark keys (`0`–`9`) resolve bookmarks the same way as the Bookmarks panel: slots saved in `~/.config/sb/config` now work, and a slot deleted in the panel no longer opens its `SB_BOOKMARK_N` path
+- Preview builds are debounced while the selection is moving, so holding an arrow key no longer starts a preview for every entry passed
+- `PageUp`/`PageDown` in the preview move one pane height with a line of overlap, and scrolling stops with the last line at the bottom
+- Mouse wheel in preview mode scrolls the pane under the pointer, whichever pane has keyboard focus
 - Folder dates showing the newest modification time inside each folder now follow the folder size setting (`s`); with it off, folders show their own date and no recursive scan runs on every directory load.
 
 ### Performance
@@ -16,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool availability checks are cached instead of spawning `which` on every preview.
 - Previews: bounded LRU cache, capped reads of large text files, superseded previews cancel their external tools, preview tools have a timeout and output cap, image PNG encoding moved off the UI thread.
 - File lists build table rows only for the visible window.
+
+### Fixed
+
+- Preview ANSI parsing: tabs keep their indentation, 256-color/truecolor (including `:` separators) and attribute resets render correctly, and non-color escape sequences no longer leak into the text
+- Unreadable files (e.g. root-only) show an error instead of looking like empty text files
+- Cached previews are invalidated when the theme, sort mode or hidden-file setting changes
+- A plugin previewer returning empty output no longer makes the preview re-request on every tick
 
 ## [0.12.3] - 2026-11-17
 
@@ -255,7 +277,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard-driven file manager with no runtime config files
 - CI setup with `cargo-dist`
 
-[Unreleased]: https://github.com/hjelev/sb/compare/v0.12.3...HEAD
+[Unreleased]: https://github.com/hjelev/sb/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/hjelev/sb/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/hjelev/sb/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/hjelev/sb/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/hjelev/sb/compare/v0.12.0...v0.12.1
