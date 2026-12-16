@@ -28,6 +28,12 @@ pub(crate) struct PreviewBuildOptions {
     pub(crate) use_rar_list: bool,
     pub(crate) pane_cols: u16,
     pub(crate) pane_rows: u16,
+    /// Recursive size of the previewed folder, when the folder-size scan has
+    /// already computed it; spares the preview worker a second full walk.
+    pub(crate) known_dir_bytes: Option<u64>,
+    /// Folder-list view settings mirrored by folder previews.
+    pub(crate) sort_mode: SortMode,
+    pub(crate) show_hidden: bool,
     pub(crate) show_icons: bool,
     pub(crate) nerd_font_active: bool,
     pub(crate) theme_id: crate::ui::theme::ThemeId,
@@ -546,6 +552,13 @@ pub(crate) enum PreviewContentMsg {
         request_id: u64,
         path: PathBuf,
         message: String,
+    },
+    /// Late footer for a preview already delivered as `Ready` (a folder's
+    /// recursive total, computed after its listing was shown).
+    Footer {
+        request_id: u64,
+        path: PathBuf,
+        footer: Option<String>,
     },
 }
 

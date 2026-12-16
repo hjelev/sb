@@ -286,6 +286,12 @@ struct NotesState {
 #[derive(Default)]
 struct PreviewState {
     scroll_offset: usize,
+    /// Text rows the preview body showed on the last draw; one "page" for
+    /// PageUp/PageDown and the bottom limit for scrolling. 0 before drawing.
+    page_rows: usize,
+    /// Sort mode and hidden-file setting the current folder previews (and
+    /// their cache entries) were built with; a change invalidates them.
+    dir_view: Option<(crate::SortMode, bool)>,
     target_path: Option<PathBuf>,
     /// File stamp of `target_path` when its preview was requested; a mismatch
     /// with the file's current stamp means it changed on disk and the preview

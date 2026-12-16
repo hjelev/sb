@@ -2,37 +2,75 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
 };
+use unicode_width::UnicodeWidthChar;
 
-/// Parse ANSI SGR color codes in a line and return styled ratatui spans.
-/// Supports: 0 (reset), 1 (bold), 30-37 (fg), 90-97 (bright fg),
-/// 39/49 (default fg/bg), 40-47 / 100-107 (bg), 38;5;N / 48;5;N (256-color),
-/// 38;2;R;G;B / 48;2;R;G;B (truecolor). Non-SGR CSI sequences (cursor
-/// visibility, erase, ...) are consumed and discarded instead of leaking
-/// into the text.
+/// Tab stop used for tabs left in captured tool output (terminal default).
+const TAB_WIDTH: usize = 8;
+
+/// Expand tab characters to spaces up to the next multiple of `width`
+/// columns. Ratatui draws a raw tab as zero-width, collapsing indentation.
+pub fn expand_tabs(line: &str, width: usize) -> String {
+    if !line.contains('\t') {
+        return line.to_string();
+    }
+    let width = width.max(1);
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut col = 0usize;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let pad = width - col % width;
+            out.extend(std::iter::repeat_n(' ', pad));
+            col += pad;
+        } else {
+            out.push(ch);
+            col += ch.width().unwrap_or(0);
+        }
+    }
+    out
+}
+
+/// Basic ANSI color for an SGR color offset 0-7 (black..white).
+fn basic_color(idx: u16, bright: bool) -> Color {
+    match (idx, bright) {
+        (0, false) => Color::Black,
+        (1, false) => Color::Red,
+        (2, false) => Color::Green,
+        (3, false) => Color::Yellow,
+        (4, false) => Color::Blue,
+        (5, false) => Color::Magenta,
+        (6, false) => Color::Cyan,
+        (7, false) => Color::Gray,
+        (0, true) => Color::DarkGray,
+        (1, true) => Color::LightRed,
+        (2, true) => Color::LightGreen,
+        (3, true) => Color::LightYellow,
+        (4, true) => Color::LightBlue,
+        (5, true) => Color::LightMagenta,
+        (6, true) => Color::LightCyan,
+        _ => Color::White,
+    }
+}
+
+/// Parse ANSI SGR escape codes in a line and return styled ratatui spans.
+///
+/// Supports reset (0), bold/dim/italic/underline/blink/reverse/hidden/strike
+/// (1-9) and their resets (21-29), basic and bright colors (30-37, 90-97,
+/// 40-47, 100-107), defaults (39/49), 256-color (38;5;N / 48;5;N) and
+/// truecolor (38;2;R;G;B / 48;2;R;G;B, `:` separators accepted). Text with no
+/// explicit color keeps the surrounding widget's (theme) foreground. Tabs are
+/// expanded to 8-column stops. Non-SGR CSI sequences (cursor visibility,
+/// erase, ...) are consumed and discarded instead of leaking into the text.
 pub fn parse_ansi_line(line: &str) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut current_text = String::new();
-    let mut current_bold = false;
-    let mut current_fg: Option<Color> = None;
-    let mut current_bg: Option<Color> = None;
+    let mut style = Style::default();
+    // Visible column, for tab stops.
+    let mut col = 0usize;
 
-    let flush = |text: &mut String,
-                 spans: &mut Vec<Span<'static>>,
-                 bold: bool,
-                 fg: Option<Color>,
-                 bg: Option<Color>| {
-        if text.is_empty() {
-            return;
+    let flush = |text: &mut String, spans: &mut Vec<Span<'static>>, style: Style| {
+        if !text.is_empty() {
+            spans.push(Span::styled(std::mem::take(text), style));
         }
-        let mut style = Style::default();
-        style = style.fg(fg.unwrap_or(Color::Rgb(210, 210, 210)));
-        if let Some(bg) = bg {
-            style = style.bg(bg);
-        }
-        if bold {
-            style = style.add_modifier(Modifier::BOLD);
-        }
-        spans.push(Span::styled(std::mem::take(text), style));
     };
 
     let mut chars = line.chars().peekable();
@@ -57,102 +95,160 @@ pub fn parse_ansi_line(line: &str) -> Vec<Span<'static>> {
                 continue;
             }
 
-            flush(
-                &mut current_text,
-                &mut spans,
-                current_bold,
-                current_fg,
-                current_bg,
-            );
-
-            // Parse SGR codes: split by semicolon to handle multi-part codes
-            let parts: Vec<&str> = code_str.split(';').collect();
-            let mut i = 0;
-            while i < parts.len() {
-                if let Ok(code) = parts[i].parse::<u16>() {
-                    match code {
-                        0 => {
-                            current_bold = false;
-                            current_fg = None;
-                            current_bg = None;
-                        }
-                        1 => current_bold = true,
-                        // Basic colors (30-37 fg, 90-97 bright fg)
-                        30 => current_fg = Some(Color::Black),
-                        31 => current_fg = Some(Color::Red),
-                        32 => current_fg = Some(Color::Green),
-                        33 => current_fg = Some(Color::Yellow),
-                        34 => current_fg = Some(Color::Blue),
-                        35 => current_fg = Some(Color::Magenta),
-                        36 => current_fg = Some(Color::Cyan),
-                        37 => current_fg = Some(Color::White),
-                        39 => current_fg = None,
-                        90 => current_fg = Some(Color::DarkGray),
-                        91 => current_fg = Some(Color::Red),
-                        92 => current_fg = Some(Color::Green),
-                        93 => current_fg = Some(Color::Yellow),
-                        94 => current_fg = Some(Color::Blue),
-                        95 => current_fg = Some(Color::Magenta),
-                        96 => current_fg = Some(Color::Cyan),
-                        97 => current_fg = Some(Color::White),
-                        // Basic backgrounds (40-47, 100-107 bright)
-                        40 | 100 => current_bg = Some(Color::Black),
-                        41 | 101 => current_bg = Some(Color::Red),
-                        42 | 102 => current_bg = Some(Color::Green),
-                        43 | 103 => current_bg = Some(Color::Yellow),
-                        44 | 104 => current_bg = Some(Color::Blue),
-                        45 | 105 => current_bg = Some(Color::Magenta),
-                        46 | 106 => current_bg = Some(Color::Cyan),
-                        47 | 107 => current_bg = Some(Color::White),
-                        49 => current_bg = None,
-                        // 256-color mode: 38;5;N / 48;5;N
-                        38 | 48 if i + 2 < parts.len() && parts[i + 1] == "5" => {
-                            if let Ok(color_idx) = parts[i + 2].parse::<u8>() {
-                                if code == 38 {
-                                    current_fg = Some(Color::Indexed(color_idx));
-                                } else {
-                                    current_bg = Some(Color::Indexed(color_idx));
-                                }
-                            }
-                            i += 2;
-                        }
-                        // Truecolor: 38;2;R;G;B / 48;2;R;G;B
-                        38 | 48 if i + 4 < parts.len() && parts[i + 1] == "2" => {
-                            if let (Ok(r), Ok(g), Ok(b)) = (
-                                parts[i + 2].parse::<u8>(),
-                                parts[i + 3].parse::<u8>(),
-                                parts[i + 4].parse::<u8>(),
-                            ) {
-                                if code == 38 {
-                                    current_fg = Some(Color::Rgb(r, g, b));
-                                } else {
-                                    current_bg = Some(Color::Rgb(r, g, b));
-                                }
-                            }
-                            i += 4;
-                        }
-                        _ => {}
-                    }
-                }
-                i += 1;
-            }
+            flush(&mut current_text, &mut spans, style);
+            style = apply_sgr(style, &code_str);
+        } else if ch == '\t' {
+            let pad = TAB_WIDTH - col % TAB_WIDTH;
+            current_text.extend(std::iter::repeat_n(' ', pad));
+            col += pad;
+        } else if ch.is_control() {
+            // Other control characters (CR, BEL, ...) have no cell to draw.
         } else {
             current_text.push(ch);
+            col += ch.width().unwrap_or(0);
         }
     }
 
     // Flush remaining text
-    flush(
-        &mut current_text,
-        &mut spans,
-        current_bold,
-        current_fg,
-        current_bg,
-    );
+    flush(&mut current_text, &mut spans, style);
 
     if spans.is_empty() {
         spans.push(Span::raw(""));
     }
 
     spans
+}
+
+/// Apply one SGR parameter string (the part between `ESC[` and `m`).
+fn apply_sgr(mut style: Style, code_str: &str) -> Style {
+    // `ESC[m` is a reset; `:` sub-parameter separators (38:2::R:G:B) are
+    // treated like `;`, with the empty color-space id dropped below.
+    if code_str.is_empty() {
+        return Style::default();
+    }
+    let normalized = code_str.replace("::", ":").replace(':', ";");
+    let parts: Vec<&str> = normalized.split(';').collect();
+    let num = |i: usize| parts.get(i).and_then(|p| p.parse::<u16>().ok());
+    let mut i = 0;
+    while i < parts.len() {
+        let Some(code) = num(i).or(if parts[i].is_empty() { Some(0) } else { None }) else {
+            i += 1;
+            continue;
+        };
+        match code {
+            0 => style = Style::default(),
+            1 => style = style.add_modifier(Modifier::BOLD),
+            2 => style = style.add_modifier(Modifier::DIM),
+            3 => style = style.add_modifier(Modifier::ITALIC),
+            4 => style = style.add_modifier(Modifier::UNDERLINED),
+            5 | 6 => style = style.add_modifier(Modifier::SLOW_BLINK),
+            7 => style = style.add_modifier(Modifier::REVERSED),
+            8 => style = style.add_modifier(Modifier::HIDDEN),
+            9 => style = style.add_modifier(Modifier::CROSSED_OUT),
+            21 | 22 => style = style.remove_modifier(Modifier::BOLD | Modifier::DIM),
+            23 => style = style.remove_modifier(Modifier::ITALIC),
+            24 => style = style.remove_modifier(Modifier::UNDERLINED),
+            25 => style = style.remove_modifier(Modifier::SLOW_BLINK),
+            27 => style = style.remove_modifier(Modifier::REVERSED),
+            28 => style = style.remove_modifier(Modifier::HIDDEN),
+            29 => style = style.remove_modifier(Modifier::CROSSED_OUT),
+            30..=37 => style.fg = Some(basic_color(code - 30, false)),
+            90..=97 => style.fg = Some(basic_color(code - 90, true)),
+            40..=47 => style.bg = Some(basic_color(code - 40, false)),
+            100..=107 => style.bg = Some(basic_color(code - 100, true)),
+            39 => style.fg = None,
+            49 => style.bg = None,
+            38 | 48 => {
+                let color = match num(i + 1) {
+                    Some(5) => {
+                        let c = num(i + 2).and_then(|n| u8::try_from(n).ok());
+                        i += 2;
+                        c.map(Color::Indexed)
+                    }
+                    Some(2) => {
+                        let rgb = (num(i + 2), num(i + 3), num(i + 4));
+                        i += 4;
+                        match rgb {
+                            (Some(r), Some(g), Some(b)) => Some(Color::Rgb(
+                                r.min(255) as u8,
+                                g.min(255) as u8,
+                                b.min(255) as u8,
+                            )),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(color) = color {
+                    if code == 38 {
+                        style.fg = Some(color);
+                    } else {
+                        style.bg = Some(color);
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    style
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(spans: &[Span]) -> String {
+        spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn expands_tabs_to_stops() {
+        assert_eq!(expand_tabs("a\tb", 4), "a   b");
+        assert_eq!(expand_tabs("\tx", 4), "    x");
+        assert_eq!(text(&parse_ansi_line("ab\tc")), "ab      c");
+        // Escape sequences take no columns.
+        assert_eq!(text(&parse_ansi_line("\x1b[31mab\x1b[0m\tc")), "ab      c");
+    }
+
+    #[test]
+    fn plain_text_keeps_widget_color() {
+        let spans = parse_ansi_line("hello");
+        assert_eq!(spans[0].style.fg, None);
+    }
+
+    #[test]
+    fn attributes_and_resets() {
+        let spans = parse_ansi_line("\x1b[2;3mdim\x1b[22mitalic\x1b[23;4;7mur\x1b[0mplain");
+        assert!(
+            spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::DIM | Modifier::ITALIC)
+        );
+        assert!(!spans[1].style.add_modifier.contains(Modifier::DIM));
+        assert!(spans[1].style.add_modifier.contains(Modifier::ITALIC));
+        assert!(
+            spans[2]
+                .style
+                .add_modifier
+                .contains(Modifier::UNDERLINED | Modifier::REVERSED)
+        );
+        assert!(!spans[2].style.add_modifier.contains(Modifier::ITALIC));
+        assert_eq!(spans[3].style, Style::default());
+    }
+
+    #[test]
+    fn bright_and_extended_colors() {
+        let spans = parse_ansi_line("\x1b[91ma\x1b[38;5;200mb\x1b[38:2::1:2:3mc\x1b[102md");
+        assert_eq!(spans[0].style.fg, Some(Color::LightRed));
+        assert_eq!(spans[1].style.fg, Some(Color::Indexed(200)));
+        assert_eq!(spans[2].style.fg, Some(Color::Rgb(1, 2, 3)));
+        assert_eq!(spans[3].style.bg, Some(Color::LightGreen));
+    }
+
+    #[test]
+    fn non_sgr_csi_is_dropped() {
+        assert_eq!(text(&parse_ansi_line("\x1b[?25lhi\x1b[2K")), "hi");
+    }
 }

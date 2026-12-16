@@ -166,6 +166,7 @@ pub(crate) fn render_scrollbar_and_preview(
             app.preview.native_area = Some(preview_text_area);
 
             let visible_rows = preview_text_area.height.max(1) as usize;
+            app.preview.page_rows = visible_rows;
             let max_scroll = app.preview.lines.len().saturating_sub(visible_rows);
             let offset = app.preview.scroll_offset.min(max_scroll);
             app.preview.scroll_offset = offset;

@@ -89,7 +89,7 @@ pub(crate) fn handle_browsing_key(
         KeyCode::Up | KeyCode::Down => return handle_vertical_move_key(app, key, deferred_key),
         KeyCode::PageUp => {
             if app.preview_focus_is_preview() {
-                app.preview_scroll_up(8);
+                app.preview_scroll_up(app.preview_page_step());
             } else if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
                 app.right.selected_index = app.right.selected_index.saturating_sub(app.page_size);
                 app.right.table_state.select(Some(app.right.selected_index));
@@ -100,7 +100,7 @@ pub(crate) fn handle_browsing_key(
         }
         KeyCode::PageDown => {
             if app.preview_focus_is_preview() {
-                app.preview_scroll_down(8);
+                app.preview_scroll_down(app.preview_page_step());
             } else if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
                 if !app.right.entries.is_empty() {
                     app.right.selected_index =

@@ -5,6 +5,8 @@ use crate::ui;
 use crate::util::list::{cursor_down, cursor_up};
 use crate::{App, AppMode, DualPanelSide, InternalSearchScope, PreviewPaneFocus};
 
+/// Lines one mouse-wheel notch scrolls the preview pane.
+const PREVIEW_WHEEL_LINES: usize = 3;
 impl App {
     pub(crate) fn panel_tab_hit_test(relative_x: u16, active: u8, avail_width: u16) -> Option<u8> {
         ui::panels::panel_tab_hit_test(relative_x, active, avail_width)
@@ -1143,7 +1145,32 @@ impl App {
                         self.active_panel = DualPanelSide::Right;
                     }
                 }
-                self.handle_mouse_scroll(matches!(mouse.kind, MouseEventKind::ScrollUp));
+                let scroll_up = matches!(mouse.kind, MouseEventKind::ScrollUp);
+                // Preview mode: the wheel acts on the pane under the pointer,
+                // whichever pane has keyboard focus.
+                if self.mode == AppMode::Browsing
+                    && let Some((folder_area, preview_area)) = self.preview_pane_frame_areas(area)
+                {
+                    let over = |r: Rect| {
+                        mouse.column >= r.x
+                            && mouse.column < r.x + r.width
+                            && mouse.row >= r.y
+                            && mouse.row < r.y + r.height
+                    };
+                    if over(preview_area) {
+                        if scroll_up {
+                            self.preview_scroll_up(PREVIEW_WHEEL_LINES);
+                        } else {
+                            self.preview_scroll_down(PREVIEW_WHEEL_LINES);
+                        }
+                        return None;
+                    }
+                    if over(folder_area) {
+                        self.move_selection_delta(if scroll_up { -1 } else { 1 });
+                        return None;
+                    }
+                }
+                self.handle_mouse_scroll(scroll_up);
             }
             MouseEventKind::Down(MouseButton::Right) => {
                 self.left.list_scroll_dragging = false;

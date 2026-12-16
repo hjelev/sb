@@ -1,5 +1,5 @@
 use crate::ui;
-use crate::util::background::{pump_once, spawn_worker};
+use crate::util::background::{drain_channel, spawn_worker};
 use crate::{App, DualPanelSide, EntryRenderConfig, PreviewPaneFocus, ViewMode};
 use crate::{
     FilenameColorMode, PreviewBuildOptions, PreviewContentMsg, PreviewIconSpan, PreviewLineKind,
@@ -23,6 +23,15 @@ const PREVIEW_TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Ceiling on captured preview-tool stdout (ANSI-heavy output like timg's
 /// can be large per line, so lines alone aren't a sufficient bound).
 const PREVIEW_TOOL_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Lines of text shown for a plain-text file preview (bat or built-in).
+const TEXT_PREVIEW_MAX_LINES: usize = 220;
+/// Bytes hexyl dumps for a binary file preview.
+const HEX_PREVIEW_BYTES: u64 = 1024;
+/// Folder-preview footer while the recursive total is still being computed;
+/// the listing is shown right away and the total follows as a `Footer`.
+const DIR_TOTAL_PENDING: &str = "Total: calculating…";
+/// Entries listed in a folder preview; the rest are summarised as "+N more".
+const DIR_PREVIEW_MAX_ENTRIES: usize = 500;
 
 impl App {
     pub(crate) fn cycle_view_mode(&mut self) {
@@ -213,8 +222,22 @@ impl App {
         self.is_preview_mode() && self.preview.pane_focus == PreviewPaneFocus::Preview
     }
 
+    /// Furthest scroll offset that still fills the pane (last line at the
+    /// bottom), rather than scrolling the text off the top.
     pub(crate) fn preview_max_scroll(&self) -> usize {
-        self.preview.lines.len().saturating_sub(1)
+        self.preview
+            .lines
+            .len()
+            .saturating_sub(self.preview.page_rows.max(1))
+    }
+
+    /// Lines PageUp/PageDown move: one pane height, keeping a line of
+    /// overlap for context; 8 before the pane has been drawn.
+    pub(crate) fn preview_page_step(&self) -> usize {
+        match self.preview.page_rows {
+            0 => 8,
+            rows => rows.saturating_sub(1).max(1),
+        }
     }
 
     pub(crate) fn preview_scroll_up(&mut self, amount: usize) {
@@ -261,6 +284,19 @@ impl App {
             self.preview.image_png = None;
             return;
         };
+
+        // Folder previews follow the list's sort and hidden-file settings:
+        // when either changes, cached listings are stale.
+        let dir_view = (self.left.sort_mode, self.left.show_hidden);
+        if self.preview.dir_view != Some(dir_view) {
+            if self.preview.dir_view.is_some() {
+                self.preview.cache.clear();
+                if path.is_dir() {
+                    self.preview.target_path = None;
+                }
+            }
+            self.preview.dir_view = Some(dir_view);
+        }
 
         let stamp = crate::app_model::FileStamp::of(&path);
         if self.preview.target_path.as_ref() == Some(&path)
@@ -342,6 +378,14 @@ impl App {
             use_rar_list: self.integration_active("rar"),
             pane_cols,
             pane_rows,
+            // The folder-size scan doesn't follow symlinks; the preview does.
+            known_dir_bytes: if self.size.folder_size_enabled && !path.is_symlink() {
+                self.size.folder_size_cache.get(&path).copied()
+            } else {
+                None
+            },
+            sort_mode: self.left.sort_mode,
+            show_hidden: self.left.show_hidden,
             show_icons: self.show_icons,
             nerd_font_active: self.nerd_font_active,
             theme_id: self.active_theme,
@@ -369,7 +413,32 @@ impl App {
             {
                 *image_png = App::encode_rgb_to_png(rgb, *w, *h);
             }
-            let _ = tx.send(msg);
+            // Folder listings go out before their recursive total: summing a
+            // big tree can take seconds, the listing itself is instant.
+            let total_for = match &msg {
+                PreviewContentMsg::Ready {
+                    path,
+                    footer: Some(footer),
+                    ..
+                } if footer == DIR_TOTAL_PENDING => Some(path.clone()),
+                _ => None,
+            };
+            if tx.send(msg).is_err() {
+                return;
+            }
+            if let Some(path) = total_for {
+                // Follow a symlinked folder at the top level (its target is
+                // what the listing shows); links inside it are not followed.
+                let footer = App::compute_total_display_bytes_inner(&path, true, Some(&cancel))
+                    .ok()
+                    .filter(|_| !cancel.load(Ordering::Relaxed))
+                    .map(|bytes| format!("Total: {}", App::format_size(bytes)));
+                let _ = tx.send(PreviewContentMsg::Footer {
+                    request_id,
+                    path,
+                    footer,
+                });
+            }
         }));
     }
 }
@@ -379,8 +448,20 @@ impl App {
         if self.preview.rx.is_none() {
             return;
         }
-        match pump_once(&mut self.preview.rx) {
-            Some(PreviewContentMsg::Ready {
+        // A folder preview streams two messages (listing, then its total);
+        // everything else sends one. The receiver is dropped once the worker
+        // finishes and its sender disconnects.
+        for msg in drain_channel(&mut self.preview.rx) {
+            self.apply_preview_msg(msg);
+        }
+        if self.preview.rx.is_none() {
+            self.preview.pending = false;
+        }
+    }
+
+    fn apply_preview_msg(&mut self, msg: PreviewContentMsg) {
+        match msg {
+            PreviewContentMsg::Ready {
                 request_id,
                 path,
                 mut lines,
@@ -388,46 +469,74 @@ impl App {
                 footer,
                 image_rgb,
                 image_png,
-            }) => {
-                if request_id == self.preview.request_id {
-                    // `request_preview_for_selected` treats "no lines, no image,
-                    // not pending" as "nothing loaded yet" and re-requests on
-                    // every tick; never leave a finished preview in that state
-                    // (e.g. a plugin `peek()` returning an empty string).
-                    if lines.is_empty() && image_rgb.is_none() {
-                        lines = vec!["[no preview output]".to_string()];
-                        line_kinds = vec![PreviewLineKind::Plain];
-                    }
-                    self.preview.target_path = Some(path.clone());
-                    // Cache under the stamp taken when the request was made: if
-                    // the file changed while building, the entry is already
-                    // stale and the next lookup rebuilds it.
-                    if image_rgb.is_none()
-                        && !Self::is_image_file(&path)
-                        && !Self::is_video_file(&path)
-                        && let Some(stamp) = self.preview.target_stamp
-                    {
-                        self.preview.cache.insert(
-                            path.clone(),
-                            stamp,
-                            (lines.clone(), line_kinds.clone(), footer.clone()),
-                        );
-                    }
-                    self.preview.lines = lines;
-                    self.preview.line_kinds = line_kinds;
-                    self.preview.footer = footer;
-                    // Encoded on the worker thread (see `request_preview_for_selected`).
-                    self.preview.image_png = image_png;
-                    self.preview.image_rgb = image_rgb;
-                    self.preview.pending = false;
-                    self.preview.scroll_offset = 0;
+            } => {
+                if request_id != self.preview.request_id {
+                    return;
+                }
+                // `request_preview_for_selected` treats "no lines, no image,
+                // not pending" as "nothing loaded yet" and re-requests on
+                // every tick; never leave a finished preview in that state
+                // (e.g. a plugin `peek()` returning an empty string).
+                if lines.is_empty() && image_rgb.is_none() {
+                    lines = vec!["[no preview output]".to_string()];
+                    line_kinds = vec![PreviewLineKind::Plain];
+                }
+                self.preview.target_path = Some(path.clone());
+                // Cache under the stamp taken when the request was made: if
+                // the file changed while building, the entry is already
+                // stale and the next lookup rebuilds it. A folder whose total
+                // is still being computed is cached once its `Footer` lands,
+                // so an abandoned walk never leaves "calculating" cached.
+                let footer_pending = footer.as_deref() == Some(DIR_TOTAL_PENDING);
+                if image_rgb.is_none()
+                    && !footer_pending
+                    && !Self::is_image_file(&path)
+                    && !Self::is_video_file(&path)
+                    && let Some(stamp) = self.preview.target_stamp
+                {
+                    self.preview.cache.insert(
+                        path.clone(),
+                        stamp,
+                        (lines.clone(), line_kinds.clone(), footer.clone()),
+                    );
+                }
+                self.preview.lines = lines;
+                self.preview.line_kinds = line_kinds;
+                self.preview.footer = footer;
+                // Encoded on the worker thread (see `request_preview_for_selected`).
+                self.preview.image_png = image_png;
+                self.preview.image_rgb = image_rgb;
+                self.preview.pending = false;
+                self.preview.scroll_offset = 0;
+            }
+            PreviewContentMsg::Footer {
+                request_id,
+                path,
+                footer,
+            } => {
+                if request_id != self.preview.request_id
+                    || self.preview.target_path.as_ref() != Some(&path)
+                {
+                    return;
+                }
+                self.preview.footer = footer.clone();
+                if let Some(stamp) = self.preview.target_stamp {
+                    self.preview.cache.insert(
+                        path,
+                        stamp,
+                        (
+                            self.preview.lines.clone(),
+                            self.preview.line_kinds.clone(),
+                            footer,
+                        ),
+                    );
                 }
             }
-            Some(PreviewContentMsg::Failed {
+            PreviewContentMsg::Failed {
                 request_id,
                 path,
                 message,
-            }) => {
+            } => {
                 if request_id == self.preview.request_id {
                     self.preview.target_path = Some(path);
                     self.preview.lines = vec![message];
@@ -437,13 +546,6 @@ impl App {
                     self.preview.image_png = None;
                     self.preview.pending = false;
                     self.preview.scroll_offset = 0;
-                }
-            }
-            None => {
-                // `pump_once` drops the receiver when the worker disconnected
-                // without sending; stop showing the pending state in that case.
-                if self.preview.rx.is_none() {
-                    self.preview.pending = false;
                 }
             }
         }
@@ -509,6 +611,9 @@ impl App {
             use_rar_list,
             pane_cols,
             pane_rows,
+            known_dir_bytes,
+            sort_mode,
+            show_hidden,
             show_icons,
             nerd_font_active,
             theme_id,
@@ -517,23 +622,22 @@ impl App {
         if path.is_dir() {
             let mut entries = Vec::new();
             let mut line_kinds = Vec::new();
-            let mut names = Vec::new();
-            if let Ok(read_dir) = fs::read_dir(&path) {
-                for item in read_dir.flatten().take(500) {
-                    names.push(item.path());
-                }
-            }
-            names.sort_by(|a, b| {
-                let a_name = a
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                let b_name = b
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                a_name.cmp(&b_name)
-            });
+            // Same order and hidden-file filter as the folder list, so the
+            // preview matches what entering the folder will show.
+            let mut dir_entries: Vec<fs::DirEntry> = fs::read_dir(&path)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|e| show_hidden || !crate::util::classify::is_hidden_entry(e))
+                        .collect()
+                })
+                .unwrap_or_default();
+            App::sort_entries_by_mode(&mut dir_entries, sort_mode, None);
+            let total_entries = dir_entries.len();
+            let names: Vec<PathBuf> = dir_entries
+                .iter()
+                .take(DIR_PREVIEW_MAX_ENTRIES)
+                .map(|e| e.path())
+                .collect();
 
             for entry_path in names {
                 let file_name = crate::util::classify::display_name(entry_path.as_path());
@@ -620,11 +724,25 @@ impl App {
             if entries.is_empty() {
                 entries.push("[empty folder]".to_string());
                 line_kinds.push(PreviewLineKind::Plain);
+            } else if total_entries > DIR_PREVIEW_MAX_ENTRIES {
+                entries.push(format!(
+                    "… +{} more",
+                    total_entries - DIR_PREVIEW_MAX_ENTRIES
+                ));
+                line_kinds.push(PreviewLineKind::Styled {
+                    fg: None,
+                    bold: false,
+                    dim: true,
+                    icon: None,
+                });
             }
 
-            let footer = App::compute_total_display_bytes(&path, Some(cancel))
-                .ok()
-                .map(|bytes| format!("Total: {}", App::format_size(bytes)));
+            // The recursive total is computed after this listing is sent
+            // (see `request_preview_for_selected`) unless already known.
+            let footer = Some(match known_dir_bytes {
+                Some(bytes) => format!("Total: {}", App::format_size(bytes)),
+                None => DIR_TOTAL_PENDING.to_string(),
+            });
             return PreviewContentMsg::Ready {
                 request_id,
                 path,
@@ -641,6 +759,25 @@ impl App {
                 request_id,
                 path,
                 message: "[file not found]".to_string(),
+            };
+        }
+
+        // An unreadable file (e.g. a root-only swap file) would otherwise look
+        // like an empty text file: every tool and the built-in reader fail.
+        if let Err(err) = fs::File::open(&path) {
+            let reason = match err.kind() {
+                io::ErrorKind::PermissionDenied => "permission denied".to_string(),
+                _ => err.to_string(),
+            };
+            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            return PreviewContentMsg::Ready {
+                request_id,
+                path,
+                lines: vec![format!("[cannot read file: {reason}]")],
+                line_kinds: vec![PreviewLineKind::Plain],
+                footer: Some(format!("Size: {}", App::format_size(size))),
+                image_rgb: None,
+                image_png: None,
             };
         }
 
@@ -903,7 +1040,9 @@ impl App {
             if use_hexyl
                 && let Some(hex) = App::capture_preview_tool(
                     Command::new("hexyl")
-                        .args(["-n", "1024", "--color=always"])
+                        .arg("-n")
+                        .arg(HEX_PREVIEW_BYTES.to_string())
+                        .arg("--color=always")
                         .arg(&path),
                     80,
                     cancel,
@@ -913,6 +1052,13 @@ impl App {
                 lines.extend(hex);
             }
             let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if use_hexyl && size > HEX_PREVIEW_BYTES {
+                lines.push(Self::truncation_marker(&format!(
+                    "showing first {} of {}",
+                    App::format_size(HEX_PREVIEW_BYTES),
+                    App::format_size(size)
+                )));
+            }
             let footer = Some(format!("Size: {}", App::format_size(size)));
             let line_kinds = vec![PreviewLineKind::Plain; lines.len()];
             return PreviewContentMsg::Ready {
@@ -935,6 +1081,10 @@ impl App {
         // not receive a line-number gutter.
         let header_len = lines.len();
 
+        // One line past the limit is requested so a longer file can be told
+        // apart from one that is exactly `TEXT_PREVIEW_MAX_LINES` long.
+        let probe_lines = TEXT_PREVIEW_MAX_LINES + 1;
+        let mut more_text = false;
         if use_bat
             && let Some(out) = Self::run_preview_tool(
                 Command::new("bat")
@@ -943,22 +1093,29 @@ impl App {
                         "--style=numbers",
                         "--color=always",
                         "--line-range",
-                        "1:220",
                     ])
+                    .arg(format!("1:{probe_lines}"))
                     .arg(&path),
-                Some(220),
+                Some(probe_lines),
                 cancel,
             )
             && out.status.success()
         {
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            lines.extend(text.lines().take(220).map(|s| s.to_string()));
+            let mut text_lines = text.lines();
+            lines.extend(
+                text_lines
+                    .by_ref()
+                    .take(TEXT_PREVIEW_MAX_LINES)
+                    .map(|s| s.to_string()),
+            );
+            more_text = text_lines.next().is_some();
         }
 
         // Fall back to reading the file directly when bat is unavailable or
         // produced no content, prepending our own line-number gutter.
         if lines.len() == header_len {
-            // Only the first 220 lines are shown: cap the read so selecting a
+            // Only the first lines are shown: cap the read so selecting a
             // multi-GB file doesn't pull it all into memory.
             const TEXT_PREVIEW_MAX_BYTES: u64 = 256 * 1024;
             let mut bytes = Vec::new();
@@ -966,12 +1123,34 @@ impl App {
                 let _ = file.take(TEXT_PREVIEW_MAX_BYTES).read_to_end(&mut bytes);
             }
             let text = String::from_utf8_lossy(&bytes).into_owned();
+            let mut text_lines = text.lines();
             lines.extend(
-                text.lines()
-                    .take(220)
+                text_lines
+                    .by_ref()
+                    .take(TEXT_PREVIEW_MAX_LINES)
                     .enumerate()
-                    .map(|(idx, line)| format!("\x1b[38;5;240m{:>4} │\x1b[0m {}", idx + 1, line)),
+                    .map(|(idx, line)| {
+                        format!(
+                            "\x1b[38;5;240m{:>4} │\x1b[0m {}",
+                            idx + 1,
+                            ui::ansi::expand_tabs(line, 4)
+                        )
+                    }),
             );
+            more_text = text_lines.next().is_some() || size > bytes.len() as u64;
+        }
+
+        if more_text {
+            // Counting is a cheap byte scan; skipped for huge files, which
+            // already carry the "larger than 10MB" header.
+            let total = (size <= 10 * 1024 * 1024)
+                .then(|| Self::count_lines(&path, cancel))
+                .flatten();
+            let detail = match total {
+                Some(total) => format!("showing first {TEXT_PREVIEW_MAX_LINES} of {total} lines"),
+                None => format!("showing first {TEXT_PREVIEW_MAX_LINES} lines"),
+            };
+            lines.push(Self::truncation_marker(&detail));
         }
 
         if lines.is_empty() {
@@ -1024,20 +1203,57 @@ impl App {
         // Detached from the tty (inside `run_preview_tool`): even with stdin
         // null some tools (mmdflux) open /dev/tty for a terminal query whose
         // reply sb's event loop eats, stalling the tool.
-        let out = Self::run_preview_tool(cmd, Some(max_lines), cancel)?;
+        // One extra line is captured to tell whether the output was cut.
+        let out = Self::run_preview_tool(cmd, Some(max_lines + 1), cancel)?;
         if !out.status.success() {
             return None;
         }
         let text = String::from_utf8_lossy(&out.stdout);
-        let lines: Vec<String> = text
-            .lines()
+        let mut text_lines = text.lines();
+        let mut lines: Vec<String> = text_lines
+            .by_ref()
             .take(max_lines)
             .map(|s| s.to_string())
             .collect();
         if lines.iter().all(|l| l.trim().is_empty()) {
             return None;
         }
+        if text_lines.next().is_some() {
+            lines.push(Self::truncation_marker(&format!(
+                "output cut after {max_lines} lines"
+            )));
+        }
         Some(lines)
+    }
+
+    /// A dim closing line telling the user the preview stops short of the
+    /// whole file, so the end of the scroll isn't mistaken for end of file.
+    fn truncation_marker(detail: &str) -> String {
+        format!("\x1b[2;3m… preview truncated: {detail}\x1b[0m")
+    }
+
+    /// Number of lines in a text file (a trailing line without a newline
+    /// counts); None when unreadable or cancelled.
+    fn count_lines(path: &std::path::Path, cancel: &AtomicBool) -> Option<usize> {
+        let mut file = fs::File::open(path).ok()?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut count = 0usize;
+        let mut last = b'\n';
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let n = file.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            count += buf[..n].iter().filter(|&&b| b == b'\n').count();
+            last = buf[n - 1];
+        }
+        if last != b'\n' {
+            count += 1;
+        }
+        Some(count)
     }
 
     /// Wraps captured tool output into a Ready message with the standard size
