@@ -13,20 +13,25 @@
 </p>
 
 
-![Shell Buddy screenshot](docs/images/screenshot-1.png)
+![Shell Buddy in preview mode](docs/images/screenshot-1.png)
 
 <details>
   <summary>Show screenshots</summary>
-  <img src="docs/images/screenshot-2.png" alt="lyrtui screenshot 3" width="926"/>
-  <img src="docs/images/screenshot-3.png" alt="lyrtui screenshot 4" width="926"/>
-  <img src="docs/images/screenshot-4.png" alt="lyrtui screenshot 5" width="926"/>
-  <img src="docs/images/screenshot-5.png" alt="lyrtui screenshot 6" width="926"/>
-  <img src="docs/images/screenshot-6.png" alt="lyrtui screenshot 7" width="926"/>
-  <img src="docs/images/screenshot-7.png" alt="lyrtui screenshot 8" width="926"/>
-  <img src="docs/images/screenshot-8.png" alt="lyrtui screenshot 8" width="926"/>
-  <img src="docs/images/screenshot-9.png" alt="lyrtui screenshot 8" width="926"/>
-  <img src="docs/images/screenshot-10.png" alt="lyrtui screenshot 8" width="926"/>
-  <img src="docs/images/screenshot-11.png" alt="lyrtui screenshot 8" width="926"/>
+  <img src="docs/images/screenshot-2.png" alt="Dual-panel mode" width="926"/>
+  <img src="docs/images/screenshot-3.png" alt="Full listing with tree view and folder sizes" width="926"/>
+  <img src="docs/images/screenshot-4.png" alt="Help overlay" width="926"/>
+  <img src="docs/images/screenshot-5.png" alt="Themes panel" width="926"/>
+  <img src="docs/images/screenshot-12.png" alt="CLI list and tree output (sb -l, sb -t)" width="926"/>
+</details>
+
+<details>
+  <summary>Show themes</summary>
+  <img src="docs/images/screenshot-6.png" alt="Nord theme" width="926"/>
+  <img src="docs/images/screenshot-7.png" alt="Gruvbox theme" width="926"/>
+  <img src="docs/images/screenshot-8.png" alt="Dracula theme" width="926"/>
+  <img src="docs/images/screenshot-9.png" alt="Rosé Pine theme" width="926"/>
+  <img src="docs/images/screenshot-10.png" alt="Catppuccin theme" width="926"/>
+  <img src="docs/images/screenshot-11.png" alt="Synthwave theme" width="926"/>
 </details>
 
 A terminal file manager (TUI) written in Rust using `ratatui` + `crossterm`.

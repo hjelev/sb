@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Screenshots — Shell Buddy</title>
-  <meta name="description" content="Screenshots of Shell Buddy (sb): dual panels, previews, search, remote mounts, themes and CLI list mode." />
+  <meta name="description" content="Screenshots of Shell Buddy (sb): previews, dual panels, tree view, help, themes and CLI list mode." />
   <meta property="og:title" content="Shell Buddy — Screenshots" />
-  <meta property="og:description" content="Dual panels, previews, search, remote mounts and themes." />
-  <meta property="og:image" content="images/screenshot-2.png" />
+  <meta property="og:description" content="Previews, dual panels, tree view and themes." />
+  <meta property="og:image" content="images/screenshot-1.png" />
   <meta property="og:type" content="website" />
   <meta name="theme-color" content="#0e1316" />
   <link rel="icon" type="image/png" href="images/favicon.png" />
@@ -46,46 +46,63 @@
   <main>
     <header class="page-head">
       <h1>See it in action</h1>
-      <p>Dual panels, previews, search, remote mounts and themes. Click any screenshot to enlarge it.</p>
+      <p>Previews, dual panels, tree view and themes. Click any screenshot to enlarge it.</p>
     </header>
 
     <section class="section section--tight" id="gallery">
       <div class="gallery">
         <figure class="shot shot--lead">
-          <button type="button"><img src="images/screenshot-2.png" width="923" height="543" alt="Listing with a syntax-highlighted preview pane" loading="lazy" /></button>
-          <figcaption><strong>Preview pane</strong>Syntax-highlighted file preview next to the listing.</figcaption>
+          <button type="button"><img src="images/screenshot-1.png" width="1026" height="676" alt="Preview mode: the file list next to a syntax-highlighted preview of main.rs" loading="lazy" /></button>
+          <figcaption><strong>Preview pane</strong>Syntax-highlighted file preview next to the listing, with line count and file size.</figcaption>
         </figure>
         <figure class="shot">
-          <button type="button"><img src="images/screenshot-1.png" width="926" height="546" alt="Color-coded directory listing" loading="lazy" /></button>
-          <figcaption><strong>Listing</strong>Color-coded entries with permissions, owner, size and dates.</figcaption>
+          <button type="button"><img src="images/screenshot-2.png" width="1026" height="676" alt="Dual-panel mode with the repository root on the left and src on the right, two files marked" loading="lazy" /></button>
+          <figcaption><strong>Dual panels</strong>Browse two directories side by side and mark files for copy or move.</figcaption>
         </figure>
         <figure class="shot">
-          <button type="button"><img src="images/screenshot-5.png" width="923" height="549" alt="Dual-panel browsing" loading="lazy" /></button>
-          <figcaption><strong>Dual panels</strong>Browse two directories side by side.</figcaption>
+          <button type="button"><img src="images/screenshot-3.png" width="1026" height="676" alt="Full listing with permissions, owner, size, share and date columns, and two folders expanded as a tree" loading="lazy" /></button>
+          <figcaption><strong>Listing and tree</strong>Permissions, owner, folder sizes and dates, with folders expanded in place.</figcaption>
         </figure>
         <figure class="shot">
-          <button type="button"><img src="images/screenshot-4.png" width="923" height="549" alt="Inline image preview" loading="lazy" /></button>
-          <figcaption><strong>Image previews</strong>Rendered inline with sixel.</figcaption>
+          <button type="button"><img src="images/screenshot-4.png" width="1026" height="676" alt="Help overlay listing keyboard shortcuts, with tabs for search, bookmarks, remotes, view, settings and extensions" loading="lazy" /></button>
+          <figcaption><strong>Help</strong>Every shortcut in one place, grouped by what it does.</figcaption>
         </figure>
         <figure class="shot">
-          <button type="button"><img src="images/screenshot-6.png" width="923" height="548" alt="Search overlay" loading="lazy" /></button>
-          <figcaption><strong>Search</strong>Search by file name or by content.</figcaption>
+          <button type="button"><img src="images/screenshot-5.png" width="1026" height="676" alt="Themes panel showing view settings and colour swatches for each theme" loading="lazy" /></button>
+          <figcaption><strong>Themes panel</strong>Pick a theme and see the change immediately.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="themes">
+      <div class="section__head">
+        <h2>Pick a look</h2>
+        <p>Built-in themes plus MC-style skins you can drop into <code>~/.config/sb/skins</code>. Here is the same view in six of them.</p>
+      </div>
+      <div class="gallery">
+        <figure class="shot">
+          <button type="button"><img src="images/screenshot-6.png" width="1026" height="676" alt="Preview mode in the Nord theme" loading="lazy" /></button>
+          <figcaption><strong>Nord</strong>Cool arctic blues.</figcaption>
         </figure>
         <figure class="shot">
-          <button type="button"><img src="images/screenshot-8.png" width="922" height="542" alt="Remote mounts panel" loading="lazy" /></button>
-          <figcaption><strong>Remotes</strong>SSH and rclone picker with live mount status.</figcaption>
+          <button type="button"><img src="images/screenshot-7.png" width="1026" height="676" alt="Preview mode in the Gruvbox theme" loading="lazy" /></button>
+          <figcaption><strong>Gruvbox</strong>Warm retro contrast.</figcaption>
         </figure>
         <figure class="shot">
-          <button type="button"><img src="images/screenshot-9.png" width="922" height="544" alt="Integrations panel" loading="lazy" /></button>
-          <figcaption><strong>Integrations</strong>Turn optional tools on or off, and install missing ones.</figcaption>
+          <button type="button"><img src="images/screenshot-8.png" width="1026" height="676" alt="Preview mode in the Dracula theme" loading="lazy" /></button>
+          <figcaption><strong>Dracula</strong>Dark with vivid accents.</figcaption>
         </figure>
         <figure class="shot">
-          <button type="button"><img src="images/screenshot-7.png" width="923" height="546" alt="Bookmarks panel" loading="lazy" /></button>
-          <figcaption><strong>Bookmarks</strong>Jump to a saved directory with a number key.</figcaption>
+          <button type="button"><img src="images/screenshot-9.png" width="1026" height="676" alt="Preview mode in the Rosé Pine theme" loading="lazy" /></button>
+          <figcaption><strong>Rosé Pine</strong>Soft muted purples.</figcaption>
         </figure>
         <figure class="shot">
-          <button type="button"><img src="images/screenshot-10.png" width="915" height="544" alt="Themes panel" loading="lazy" /></button>
-          <figcaption><strong>Themes</strong>Pick from the built-in themes and see the change immediately.</figcaption>
+          <button type="button"><img src="images/screenshot-10.png" width="1026" height="676" alt="Preview mode in the Catppuccin theme" loading="lazy" /></button>
+          <figcaption><strong>Catppuccin</strong>Pastel colors on a dark base (skin).</figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button"><img src="images/screenshot-11.png" width="1026" height="676" alt="Preview mode in the Synthwave theme" loading="lazy" /></button>
+          <figcaption><strong>Synthwave</strong>Neon pink and cyan (skin).</figcaption>
         </figure>
       </div>
     </section>
@@ -114,7 +131,7 @@
 <span class="prompt">$</span>sb README.md</code></pre>
         </div>
         <figure class="shot">
-          <img src="images/screenshot-11.png" width="922" height="541" alt="Output of sb -l in a terminal" loading="lazy" />
+          <img src="images/screenshot-12.png" width="936" height="472" alt="Output of sb -l and sb -t in a terminal" loading="lazy" />
           <figcaption>Columns match what you see in the TUI.</figcaption>
         </figure>
       </div>
