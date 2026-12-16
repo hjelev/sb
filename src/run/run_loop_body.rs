@@ -308,7 +308,7 @@ pub(crate) fn run_tui_body(
         app.sync_pane_video();
 
         let mut next_key: Option<KeyEvent> = deferred_key.take();
-        if next_key.is_none() && event::poll(Duration::from_millis(80))? {
+        if next_key.is_none() && event::poll(app.event_poll_timeout(Duration::from_millis(80)))? {
             match event::read()? {
                 Event::Key(key) => {
                     app.pause_pane_video_for_input();

@@ -232,6 +232,21 @@ pub(crate) fn render_scrollbar_and_preview(
             };
             f.render_widget(Paragraph::new(rendered_lines), preview_text_area);
 
+            // Position in scrollable text, left of the footer: "41–80/220".
+            if preview_needs_scroll
+                && app.preview.image_rgb.is_none()
+                && preview_footer_area.height > 0
+            {
+                let total = app.preview.lines.len();
+                let last = (offset + visible_rows).min(total);
+                f.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        format!("{}–{}/{}", offset + 1, last, total),
+                        Style::default().fg(active_theme.text_dim),
+                    ))),
+                    preview_footer_area,
+                );
+            }
             if let Some(footer_text) = app.preview.footer.as_ref()
                 && preview_footer_area.height > 0
             {

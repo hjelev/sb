@@ -295,6 +295,10 @@ struct PreviewState {
     /// Scroll offset last used for each previewed path, restored when the
     /// path is previewed again.
     scroll_memory: std::collections::HashMap<PathBuf, usize>,
+    /// When the pending preview build for `target_path` may start: set while
+    /// the selection is still moving, so rapid navigation doesn't spawn a
+    /// build (and its tools) for every entry passed over.
+    start_at: Option<std::time::Instant>,
     target_path: Option<PathBuf>,
     /// File stamp of `target_path` when its preview was requested; a mismatch
     /// with the file's current stamp means it changed on disk and the preview

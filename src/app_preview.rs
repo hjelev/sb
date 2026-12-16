@@ -32,6 +32,9 @@ const HEX_PREVIEW_BYTES: u64 = 1024;
 const DIR_TOTAL_PENDING: &str = "Total: calculating…";
 /// Entries listed in a folder preview; the rest are summarised as "+N more".
 const DIR_PREVIEW_MAX_ENTRIES: usize = 500;
+/// How long the selection must rest on an uncached entry before its preview
+/// build starts. Short enough to feel instant, longer than key repeat.
+const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(60);
 
 impl App {
     pub(crate) fn cycle_view_mode(&mut self) {
@@ -92,6 +95,7 @@ impl App {
 
     fn clear_preview_state(&mut self) {
         self.remember_preview_scroll();
+        self.preview.start_at = None;
         self.discard_pane_video();
         if self.preview.native_last_key.is_some() {
             match Self::terminal_image_protocol().0 {
@@ -310,6 +314,7 @@ impl App {
             .map(|e| e.path())
         else {
             self.remember_preview_scroll();
+            self.preview.start_at = None;
             self.preview.lines = vec!["No selection".to_string()];
             self.preview.line_kinds = vec![crate::PreviewLineKind::Plain];
             self.preview.footer = None;
@@ -345,8 +350,21 @@ impl App {
                 || !self.preview.lines.is_empty()
                 || self.preview.image_rgb.is_some())
         {
+            // The selection has rested here long enough: start the build.
+            if self
+                .preview
+                .start_at
+                .is_some_and(|at| std::time::Instant::now() >= at)
+            {
+                self.preview.start_at = None;
+                self.start_preview_job(path);
+            }
             return;
         }
+        // Only debounce when moving between entries; the first preview (e.g.
+        // on entering preview mode or after a settings change) starts at once.
+        let debounce = self.preview.target_path.is_some();
+        self.preview.start_at = None;
 
         // Leaving a file (or rebuilding it after an edit): remember where
         // its preview was scrolled to.
@@ -376,7 +394,6 @@ impl App {
         }
 
         self.preview.request_id = self.preview.request_id.saturating_add(1);
-        let request_id = self.preview.request_id;
         self.preview.target_path = Some(path.clone());
         self.preview.target_stamp = stamp;
         self.preview.pending = true;
@@ -385,6 +402,31 @@ impl App {
         self.preview.line_kinds = vec![crate::PreviewLineKind::Plain];
         self.preview.footer = None;
 
+        if debounce {
+            // Stop the previous build now; this one starts from a later tick
+            // (see the early return above) if the selection stays put.
+            self.cancel_preview_job();
+            self.preview.start_at = Some(std::time::Instant::now() + PREVIEW_DEBOUNCE);
+            return;
+        }
+        self.start_preview_job(path);
+    }
+
+    /// How long the event loop may block waiting for input: shortened while
+    /// a debounced preview build is due, so it starts on time.
+    pub(crate) fn event_poll_timeout(&self, idle: Duration) -> Duration {
+        match self.preview.start_at {
+            Some(at) => at
+                .saturating_duration_since(std::time::Instant::now())
+                .min(idle),
+            None => idle,
+        }
+    }
+
+    /// Spawn the background build for the current request (`request_id`,
+    /// already set up by `request_preview_for_selected`).
+    fn start_preview_job(&mut self, path: PathBuf) {
+        let request_id = self.preview.request_id;
         // Approximate the preview pane's inner cell size for tools that render
         // to a fixed geometry (timg); falls back to the 67% split of the
         // terminal when the pane layout is unavailable (e.g. overlay active).
@@ -866,8 +908,7 @@ impl App {
             && (App::is_video_file(&path) || (!native_pane && App::is_image_file(&path)))
             && let Some(lines) = App::render_preview_with_timg(&path, pane_cols, pane_rows, cancel)
         {
-            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let footer = Some(format!("Size: {}", App::format_size(size)));
+            let footer = Some(Self::media_footer(&path));
             let line_kinds = vec![PreviewLineKind::Plain; lines.len()];
             return PreviewContentMsg::Ready {
                 request_id,
@@ -910,8 +951,7 @@ impl App {
                 && let Some(lines) =
                     App::render_preview_with_timg(&path, pane_cols, pane_rows, cancel)
             {
-                let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                let footer = Some(format!("Size: {}", App::format_size(size)));
+                let footer = Some(Self::media_footer(&path));
                 let line_kinds = vec![PreviewLineKind::Plain; lines.len()];
                 return PreviewContentMsg::Ready {
                     request_id,
@@ -923,8 +963,7 @@ impl App {
                     image_png: None,
                 };
             }
-            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let footer = Some(format!("Size: {}", App::format_size(size)));
+            let footer = Some(Self::media_footer(&path));
             let lines = if image_rgb.is_none() {
                 vec!["[image could not be decoded]".to_string()]
             } else {
@@ -1382,6 +1421,17 @@ impl App {
             }
             Color::White | Color::Gray => true,
             _ => false,
+        }
+    }
+
+    /// Footer for an image (or video) preview: pixel dimensions when the
+    /// header can be read (no full decode), then the file size.
+    fn media_footer(path: &std::path::Path) -> String {
+        let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let size = format!("Size: {}", App::format_size(size));
+        match image::image_dimensions(path) {
+            Ok((w, h)) => format!("{w}×{h} · {size}"),
+            Err(_) => size,
         }
     }
 
