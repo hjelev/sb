@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-20
+
+### Fixed
+
+- Markdown previews and the `glow` pager work with a snap-installed `glow`: the file is fed on stdin, so paths under `/tmp` or in hidden directories in `$HOME` no longer fail with "no such file or directory"
+
 ## [0.13.0] - 2026-12-16
 
 ### Added
@@ -277,7 +283,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard-driven file manager with no runtime config files
 - CI setup with `cargo-dist`
 
-[Unreleased]: https://github.com/hjelev/sb/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/hjelev/sb/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/hjelev/sb/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/hjelev/sb/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/hjelev/sb/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/hjelev/sb/compare/v0.12.1...v0.12.2
