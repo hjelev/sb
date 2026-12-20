@@ -171,6 +171,15 @@ pub fn status_ignoring_sigint(cmd: &mut Command) -> io::Result<std::process::Exi
     }
 }
 
+/// Give `cmd` the contents of `path` on stdin and pass `-` in place of the
+/// path. For tools that may be sandboxed and unable to open the path sb sees:
+/// a snap-installed `glow` gets a private /tmp and no access to dot-dirs in
+/// $HOME, so `glow /tmp/x.md` fails with "no such file or directory".
+pub fn stdin_from_file<'c>(cmd: &'c mut Command, path: &Path) -> io::Result<&'c mut Command> {
+    let file = std::fs::File::open(path)?;
+    Ok(cmd.arg("-").stdin(file))
+}
+
 /// Run `cmd` detached from the tty with stdout/stderr captured, killing it
 /// (and everything it spawned) if it hasn't exited within `timeout`.
 ///
@@ -198,6 +207,8 @@ pub struct CaptureLimits<'a> {
     pub max_bytes: Option<usize>,
     /// Kill the process group and fail with `Interrupted` once this is set.
     pub cancel: Option<&'a AtomicBool>,
+    /// Feed this file on stdin instead of null (see [`stdin_from_file`]).
+    pub stdin_path: Option<&'a Path>,
 }
 
 impl Default for CaptureLimits<'_> {
@@ -207,6 +218,7 @@ impl Default for CaptureLimits<'_> {
             max_lines: None,
             max_bytes: None,
             cancel: None,
+            stdin_path: None,
         }
     }
 }
@@ -269,8 +281,12 @@ fn read_capped(
 /// pipes open and the reader threads would never finish.
 pub fn output_with_limits(mut cmd: Command, limits: CaptureLimits<'_>) -> io::Result<Output> {
     detach_from_tty(&mut cmd);
+    let stdin = match limits.stdin_path {
+        Some(path) => Stdio::from(std::fs::File::open(path)?),
+        None => Stdio::null(),
+    };
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;

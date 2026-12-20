@@ -11,7 +11,7 @@ use crossterm::terminal::{Clear as TermClear, ClearType, disable_raw_mode, enabl
 use ratatui::prelude::*;
 use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -1114,15 +1114,18 @@ impl App {
         }
         // An explicit style forces ANSI styling when stdout is a pipe (glow's
         // auto style degrades to plain text there).
+        // The file goes in on stdin: a snap glow can't open paths under /tmp
+        // or dot-dirs in $HOME.
         if use_glow
             && App::is_markdown_file(&path)
-            && let Some(lines) = App::capture_preview_tool(
+            && let Some(lines) = App::capture_preview_tool_with_stdin(
                 Command::new("glow")
                     .arg("-s")
                     .arg(Self::glow_style_for(theme_id))
                     .arg("-w")
                     .arg(pane_cols.min(120).to_string())
-                    .arg(&path),
+                    .arg("-"),
+                &path,
                 400,
                 cancel,
             )
@@ -1323,6 +1326,15 @@ impl App {
         max_lines: Option<usize>,
         cancel: &AtomicBool,
     ) -> Option<std::process::Output> {
+        Self::run_preview_tool_inner(cmd, max_lines, cancel, None)
+    }
+
+    fn run_preview_tool_inner(
+        cmd: &mut Command,
+        max_lines: Option<usize>,
+        cancel: &AtomicBool,
+        stdin_path: Option<&Path>,
+    ) -> Option<std::process::Output> {
         let cmd = std::mem::replace(cmd, Command::new("true"));
         crate::util::command::output_with_limits(
             cmd,
@@ -1331,6 +1343,7 @@ impl App {
                 max_lines,
                 max_bytes: Some(PREVIEW_TOOL_MAX_BYTES),
                 cancel: Some(cancel),
+                stdin_path,
             },
         )
         .ok()
@@ -1344,11 +1357,30 @@ impl App {
         max_lines: usize,
         cancel: &AtomicBool,
     ) -> Option<Vec<String>> {
+        Self::capture_preview_tool_inner(cmd, None, max_lines, cancel)
+    }
+
+    /// [`Self::capture_preview_tool`] with `stdin_path` fed on stdin.
+    fn capture_preview_tool_with_stdin(
+        cmd: &mut Command,
+        stdin_path: &Path,
+        max_lines: usize,
+        cancel: &AtomicBool,
+    ) -> Option<Vec<String>> {
+        Self::capture_preview_tool_inner(cmd, Some(stdin_path), max_lines, cancel)
+    }
+
+    fn capture_preview_tool_inner(
+        cmd: &mut Command,
+        stdin_path: Option<&Path>,
+        max_lines: usize,
+        cancel: &AtomicBool,
+    ) -> Option<Vec<String>> {
         // Detached from the tty (inside `run_preview_tool`): even with stdin
         // null some tools (mmdflux) open /dev/tty for a terminal query whose
         // reply sb's event loop eats, stalling the tool.
         // One extra line is captured to tell whether the output was cut.
-        let out = Self::run_preview_tool(cmd, Some(max_lines + 1), cancel)?;
+        let out = Self::run_preview_tool_inner(cmd, Some(max_lines + 1), cancel, stdin_path)?;
         if !out.status.success() {
             return None;
         }

@@ -331,10 +331,10 @@ impl App {
             } else if Self::is_image_file(&tmp_path) && self.integration_active("chafa") {
                 shown = Self::preview_single_image_with_tool(&tmp_path, "chafa");
             } else if Self::is_markdown_file(&tmp_path) && self.integration_active("glow") {
-                shown = Command::new("glow")
-                    .arg("-p")
-                    .arg(&tmp_path)
-                    .status()
+                let mut cmd = Command::new("glow");
+                cmd.arg("-p");
+                shown = crate::util::command::stdin_from_file(&mut cmd, &tmp_path)
+                    .and_then(|cmd| cmd.status())
                     .map(|s| s.success())
                     .unwrap_or(false);
             } else if Self::is_mermaid_file(&tmp_path) && self.integration_active("mmdflux") {

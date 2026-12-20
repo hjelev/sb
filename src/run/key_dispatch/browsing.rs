@@ -829,9 +829,12 @@ fn handle_enter_or_right(
         } else if App::is_markdown_file(&selected_path) && app.integration_active("glow") {
             {
                 let _tui = tui::suspend(ResumeMode::Plain)?;
-                if let Err(msg) = crate::util::command::run_interactive(
-                    Command::new("glow").arg("-p").arg(&selected_path),
-                ) {
+                let mut cmd = Command::new("glow");
+                cmd.arg("-p");
+                let result = crate::util::command::stdin_from_file(&mut cmd, &selected_path)
+                    .map_err(|e| format!("glow: {e}"))
+                    .and_then(crate::util::command::run_interactive);
+                if let Err(msg) = result {
                     app.set_status(msg);
                 }
             }

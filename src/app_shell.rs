@@ -365,7 +365,13 @@ impl App {
             if use_pager {
                 cmd.arg("-p");
             }
-            return run(cmd.arg(path));
+            return match crate::util::command::stdin_from_file(&mut cmd, path) {
+                Ok(cmd) => run(cmd),
+                Err(e) => {
+                    eprintln!("sb: {}: {e}", path.display());
+                    1
+                }
+            };
         }
 
         if Self::is_mermaid_file(path) && Self::integration_probe("mmdflux").0 {
