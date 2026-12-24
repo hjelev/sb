@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Preview pane: `.diff`/`.patch` files through `delta`, and the text of `.cast` recordings through `asciinema` (2.x and 3.x).
 - Preview pane: `chafa` renders images when `timg` is missing, including formats sb can't decode itself. SVGs fall back to `timg`/`chafa`, then to their source, when `resvg` is missing or fails.
+- Preview pane: delimited files (`.csv`, `.tsv`, `.psv`, ...) show as an aligned table; the delimiter is detected.
+- Preview pane: minified JSON is shown indented. Files already spread over lines are shown as they are.
 - `.mermaid` files are recognized as Mermaid diagrams.
 
 ### Fixed

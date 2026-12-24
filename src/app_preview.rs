@@ -1140,6 +1140,11 @@ impl App {
         {
             return Self::tool_preview_ready(request_id, path, lines, "asciinema");
         }
+        if App::is_delimited_text_file(&path)
+            && let Some((lines, label)) = App::render_table_preview(&path)
+        {
+            return Self::tool_preview_ready(request_id, path, lines, &label);
+        }
         if let Some(kind) = App::archive_kind(&path) {
             let listed = match kind {
                 crate::ArchiveKind::Zip if use_zip_list => App::capture_preview_tool(
@@ -1236,6 +1241,21 @@ impl App {
             lines.push("[preview truncated: file larger than 10MB]".to_string());
         }
 
+        // Dense JSON goes through the same steps as an indented temp copy.
+        let indented = App::is_json_file(&path)
+            .then(|| App::indented_json(&path))
+            .flatten()
+            .and_then(|text| {
+                let tmp = crate::util::tmp::private_file("sbrs_json_", ".json").ok()?;
+                if fs::write(&tmp, text).is_err() {
+                    let _ = fs::remove_file(&tmp);
+                    return None;
+                }
+                Some(tmp)
+            });
+        let text_path = indented.clone().unwrap_or_else(|| path.clone());
+        let text_size = fs::metadata(&text_path).map(|m| m.len()).unwrap_or(0);
+
         // Number of leading header lines (e.g. truncation notice) that should
         // not receive a line-number gutter.
         let header_len = lines.len();
@@ -1260,7 +1280,7 @@ impl App {
                             .map(|theme| vec!["--theme".to_string(), theme])
                             .unwrap_or_default(),
                     )
-                    .arg(&path),
+                    .arg(&text_path),
                 Some(probe_lines),
                 cancel,
             )
@@ -1284,7 +1304,7 @@ impl App {
             // multi-GB file doesn't pull it all into memory.
             const TEXT_PREVIEW_MAX_BYTES: u64 = 256 * 1024;
             let mut bytes = Vec::new();
-            if let Ok(file) = fs::File::open(&path) {
+            if let Ok(file) = fs::File::open(&text_path) {
                 let _ = file.take(TEXT_PREVIEW_MAX_BYTES).read_to_end(&mut bytes);
             }
             let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -1302,14 +1322,14 @@ impl App {
                         )
                     }),
             );
-            more_text = text_lines.next().is_some() || size > bytes.len() as u64;
+            more_text = text_lines.next().is_some() || text_size > bytes.len() as u64;
         }
 
         if more_text {
             // Counting is a cheap byte scan; skipped for huge files, which
             // already carry the "larger than 10MB" header.
             let total = (size <= 10 * 1024 * 1024)
-                .then(|| Self::count_lines(&path, cancel))
+                .then(|| Self::count_lines(&text_path, cancel))
                 .flatten();
             let detail = match total {
                 Some(total) => format!("showing first {TEXT_PREVIEW_MAX_LINES} of {total} lines"),
@@ -1318,11 +1338,20 @@ impl App {
             lines.push(Self::truncation_marker(&detail));
         }
 
+        if let Some(tmp) = &indented {
+            let _ = fs::remove_file(tmp);
+        }
+
         if lines.is_empty() {
             lines.push("[no preview output]".to_string());
         }
 
-        let footer = Some(format!("Size: {}", App::format_size(size)));
+        let label = if indented.is_some() {
+            "JSON, indented · "
+        } else {
+            ""
+        };
+        let footer = Some(format!("{label}Size: {}", App::format_size(size)));
         let line_kinds = vec![PreviewLineKind::Plain; lines.len()];
         PreviewContentMsg::Ready {
             request_id,
@@ -1541,7 +1570,7 @@ impl App {
 
     /// A dim closing line telling the user the preview stops short of the
     /// whole file, so the end of the scroll isn't mistaken for end of file.
-    fn truncation_marker(detail: &str) -> String {
+    pub(crate) fn truncation_marker(detail: &str) -> String {
         format!("\x1b[2;3m… preview truncated: {detail}\x1b[0m")
     }
 

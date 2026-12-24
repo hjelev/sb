@@ -47,6 +47,7 @@ mod app_notes;
 mod app_organize;
 mod app_plugins;
 mod app_preview;
+mod app_preview_data;
 mod app_remote;
 mod app_render_cache;
 mod app_rendering;
