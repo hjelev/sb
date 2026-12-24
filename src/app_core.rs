@@ -367,11 +367,54 @@ impl App {
         }
     }
 
-    pub(crate) fn active_panel_dir(&self) -> PathBuf {
+    /// The panel actions apply to: the right one only while it is active in
+    /// dual-panel mode.
+    pub(crate) fn active_panel_state(&self) -> &PanelState {
         if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            self.right.dir.clone()
+            &self.right
         } else {
-            self.left.dir.clone()
+            &self.left
+        }
+    }
+
+    pub(crate) fn active_panel_dir(&self) -> PathBuf {
+        self.active_panel_state().dir.clone()
+    }
+
+    /// Refresh whichever panels show `dir`, e.g. when a background job that
+    /// wrote there finishes (the active panel may have changed meanwhile), and
+    /// put their cursor on `select`.
+    pub(crate) fn refresh_panels_showing(&mut self, dir: &std::path::Path, select: Option<&str>) {
+        if self.left.dir == dir
+            && self.refresh_entries_or_report()
+            && let Some(name) = select
+        {
+            self.select_entry_named(name);
+        }
+        if self.is_dual_panel_mode()
+            && self.right.dir == dir
+            && self.refresh_right_panel_or_report()
+            && let Some(name) = select
+        {
+            self.select_right_entry_named(name);
+        }
+    }
+
+    pub(crate) fn select_active_index(&mut self, index: usize) {
+        let panel = if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+            &mut self.right
+        } else {
+            &mut self.left
+        };
+        panel.selected_index = index;
+        panel.table_state.select(Some(index));
+    }
+
+    pub(crate) fn select_active_entry_named(&mut self, name: &str) {
+        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+            self.select_right_entry_named(name);
+        } else {
+            self.select_entry_named(name);
         }
     }
 

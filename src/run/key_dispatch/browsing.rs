@@ -218,7 +218,8 @@ pub(crate) fn run_plugin_entry(
                         };
                         terminal.clear()?;
                         app.clear_status();
-                        app.refresh_entries_or_status();
+                        app.refresh_active_panel_entries_or_status();
+                        app.sync_inactive_panel_if_same_dir();
                         if let Err(msg) = edited {
                             app.set_status(msg);
                         }
@@ -491,18 +492,12 @@ fn dispatch_action(
             });
         }
         Action::Rename => {
-            if app.left.marked_indices.len() > 1 {
+            let marked = &app.active_panel_state().marked_indices;
+            if marked.len() > 1 {
                 if !app.integration_active("vidir") {
                     app.status_tool_not_found("vidir");
                 } else {
-                    let targets: Vec<PathBuf> = app
-                        .left
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| app.left.marked_indices.contains(i))
-                        .map(|(_, e)| e.path())
-                        .collect();
+                    let targets = app.delete_targets();
                     if targets.is_empty() {
                         app.set_status("no selected item to rename");
                     } else {
@@ -517,23 +512,19 @@ fn dispatch_action(
                         if let Err(msg) = renamed {
                             app.set_status(msg);
                         }
-                        app.refresh_entries_or_status();
+                        app.refresh_active_panel_entries_or_status();
+                        app.sync_inactive_panel_if_same_dir();
                     }
                 }
             } else {
-                let target_idx = if app.left.marked_indices.len() == 1 {
-                    *app.left
-                        .marked_indices
-                        .iter()
-                        .next()
-                        .unwrap_or(&app.left.selected_index)
-                } else {
-                    app.left.selected_index
-                };
-                if let Some(e) = app.left.entries.get(target_idx) {
-                    app.left.selected_index = target_idx;
-                    app.left.table_state.select(Some(target_idx));
-                    let current_name = crate::util::classify::entry_name(e);
+                // The only marked item, or else the one under the cursor. The
+                // cursor moves there too: Enter renames the item it is on.
+                if let Some(path) = app.delete_targets().first() {
+                    let current_name = crate::util::classify::display_name(path);
+                    let marked_idx = marked.iter().next().copied();
+                    if let Some(idx) = marked_idx {
+                        app.select_active_index(idx);
+                    }
                     app.begin_input_edit(AppMode::Renaming, current_name);
                 }
             }
@@ -1077,7 +1068,8 @@ fn handle_edit_key(
             };
             terminal.clear()?;
             app.clear_status();
-            app.refresh_entries_or_status();
+            app.refresh_active_panel_entries_or_status();
+            app.sync_inactive_panel_if_same_dir();
             if let Err(msg) = edited {
                 app.set_status(msg);
             }

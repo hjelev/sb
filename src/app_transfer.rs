@@ -66,7 +66,11 @@ impl App {
             self.set_status("clipboard is empty");
             return;
         }
-        self.begin_transfer_from_sources(self.clipboard.clone(), self.left.dir.clone(), move_mode);
+        self.begin_transfer_from_sources(
+            self.clipboard.clone(),
+            self.active_panel_dir(),
+            move_mode,
+        );
     }
 
     pub(crate) fn begin_dual_panel_transfer(&mut self, move_mode: bool) {

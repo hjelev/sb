@@ -128,6 +128,7 @@ struct TransferState {
     download_pending_name: Option<String>,
     download_resume_input: Option<String>,
     download_active_name: String,
+    download_dir: PathBuf,
 }
 
 /// Bookmarks overlay UI state: the selected slot, in-progress edit/delete slot
@@ -425,6 +426,8 @@ struct SearchState {
 struct ArchiveOperation {
     create_targets: Vec<PathBuf>,
     extract_targets: Vec<PathBuf>,
+    /// Folder the running job creates its archive in.
+    dir: PathBuf,
     rx: Option<Receiver<ArchiveProgressMsg>>,
     total_bytes: u64,
     done_bytes: u64,

@@ -115,7 +115,7 @@ impl App {
         self.transfer.download_pending_name = Some(file_name.clone());
         self.transfer.download_resume_input = Some(resume_input);
 
-        if self.left.dir.join(&file_name).exists() {
+        if self.active_panel_dir().join(&file_name).exists() {
             self.clear_input_edit();
             self.mode = AppMode::ConfirmDownloadOverwrite;
             self.set_status(format!("target exists: overwrite {}?", file_name));
@@ -212,7 +212,9 @@ impl App {
             return;
         };
 
-        let output_path = self.left.dir.join(&file_name);
+        let dir = self.active_panel_dir();
+        let output_path = dir.join(&file_name);
+        self.transfer.download_dir = dir;
         self.transfer.download_active_name = file_name.clone();
         self.transfer.download_pending_url = None;
         self.transfer.download_pending_name = None;
@@ -262,11 +264,11 @@ impl App {
         if let Some((file_name, result)) = finished {
             self.transfer.download_rx = None;
             self.transfer.download_active_name.clear();
-            self.refresh_entries_or_status();
-            self.sync_inactive_panel_if_same_dir();
+            let dir = std::mem::take(&mut self.transfer.download_dir);
+            let select = result.is_ok().then_some(file_name.as_str());
+            self.refresh_panels_showing(&dir, select);
             match result {
                 Ok(()) => {
-                    self.select_entry_named(&file_name);
                     self.set_status(format!("downloaded {}", file_name));
                 }
                 Err(error) => {

@@ -317,7 +317,8 @@ impl App {
         };
         let mut archive_name = format!("{}.zip", base_name);
         let mut n = 2usize;
-        while self.left.dir.join(&archive_name).exists() {
+        let dir = self.active_panel_dir();
+        while dir.join(&archive_name).exists() {
             archive_name = format!("{}-{}.zip", base_name, n);
             n += 1;
         }
@@ -350,7 +351,7 @@ impl App {
             return;
         }
 
-        if self.left.dir.join(&archive_name).exists() {
+        if self.active_panel_dir().join(&archive_name).exists() {
             self.set_status("archive already exists: choose another name");
             return;
         }
@@ -413,6 +414,7 @@ impl App {
             return;
         }
 
+        let dir = self.active_panel_dir();
         let mut ok_count = 0usize;
         let mut fail_count = 0usize;
         let mut first_error: Option<String> = None;
@@ -423,10 +425,10 @@ impl App {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "extracted".to_string());
 
-            let mut out_dir = self.left.dir.join(&base);
+            let mut out_dir = dir.join(&base);
             let mut n = 2usize;
             while out_dir.exists() {
-                out_dir = self.left.dir.join(format!("{}-{}", base, n));
+                out_dir = dir.join(format!("{}-{}", base, n));
                 n += 1;
             }
 
@@ -443,7 +445,7 @@ impl App {
             }
         }
 
-        self.refresh_entries_or_status();
+        self.refresh_active_panel_entries_or_status();
         self.sync_inactive_panel_if_same_dir();
         if fail_count == 0 {
             self.set_status(format!("extracted {} archive(s)", ok_count));
@@ -525,7 +527,8 @@ impl App {
             return;
         }
 
-        let cwd = self.left.dir.clone();
+        let cwd = self.active_panel_dir();
+        self.archive.dir = cwd.clone();
         let archive_path = cwd.join(&archive_name);
         self.archive.total_bytes = 0;
         self.archive.done_bytes = 0;
@@ -614,9 +617,8 @@ impl App {
             self.archive.name.clear();
             match result {
                 Ok(name) => {
-                    self.refresh_entries_or_status();
-                    self.select_entry_named(&name);
-                    self.sync_inactive_panel_if_same_dir();
+                    let dir = std::mem::take(&mut self.archive.dir);
+                    self.refresh_panels_showing(&dir, Some(&name));
                     self.set_status(format!("archive created: {}", name));
                 }
                 Err(e) => {

@@ -257,7 +257,7 @@ impl App {
                         "encrypted copy created, but the UNPROTECTED original could not be removed: {e}"
                     )),
                 }
-                self.refresh_entries_or_status();
+                self.refresh_active_panel_entries_or_status();
                 self.sync_inactive_panel_if_same_dir();
             }
             Err(e) => {
@@ -294,7 +294,7 @@ impl App {
                         "decrypted, but the .age file could not be removed: {e}"
                     )),
                 }
-                self.refresh_entries_or_status();
+                self.refresh_active_panel_entries_or_status();
                 self.sync_inactive_panel_if_same_dir();
             }
             Err(e) => {
@@ -486,7 +486,7 @@ impl App {
             Ok(()) if unchanged => self.set_status("no changes to protected file"),
             Ok(()) => self.set_status("protected file updated"),
         }
-        self.refresh_entries_or_status();
+        self.refresh_active_panel_entries_or_status();
         self.sync_inactive_panel_if_same_dir();
         Ok(true)
     }

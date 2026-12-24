@@ -147,7 +147,7 @@ impl App {
             }
 
             if changed > 0 {
-                self.refresh_entries_or_status();
+                self.refresh_active_panel_entries_or_status();
                 self.sync_inactive_panel_if_same_dir();
             }
 

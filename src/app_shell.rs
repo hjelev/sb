@@ -6,8 +6,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::App;
 use crate::util::tui::{self, ResumeMode};
-use crate::{App, DualPanelSide};
 
 impl App {
     /// The user's login shell from `$SHELL`, falling back to `/bin/sh`.
@@ -37,19 +37,18 @@ impl App {
             return Ok(());
         };
 
-        let Some(entry) = self.left.entries.get(self.left.selected_index) else {
+        let Some(selected_path) = self.active_selected_entry_path() else {
             self.set_status("no selected item");
             return Ok(());
         };
 
-        let selected_path = entry.path();
         if selected_path.is_dir() {
             self.set_status("split shell preview works on files only");
             return Ok(());
         }
 
         let shell = Self::login_shell();
-        let current_dir = self.left.dir.to_string_lossy().into_owned();
+        let current_dir = self.active_panel_dir().to_string_lossy().into_owned();
         let selected_file = selected_path.to_string_lossy().into_owned();
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -67,12 +66,11 @@ impl App {
             return Ok(());
         };
 
-        let Some(entry) = self.left.entries.get(self.left.selected_index) else {
+        let Some(selected_path) = self.active_selected_entry_path() else {
             self.set_status("no selected item");
             return Ok(());
         };
 
-        let selected_path = entry.path();
         if selected_path.is_dir() {
             self.set_status("split shell edit works on files only");
             return Ok(());
@@ -80,7 +78,7 @@ impl App {
 
         let shell = Self::login_shell();
         let editor = crate::util::command::editor_command();
-        let current_dir = self.left.dir.to_string_lossy().into_owned();
+        let current_dir = self.active_panel_dir().to_string_lossy().into_owned();
         let selected_file = selected_path.to_string_lossy().into_owned();
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -114,7 +112,7 @@ impl App {
             Ok(()) => self.set_status("returned from split shell"),
             Err(e) => self.set_status(format!("split shell failed: {}", e)),
         }
-        self.refresh_entries_or_status();
+        self.refresh_active_panel_entries_or_status();
         self.sync_inactive_panel_if_same_dir();
         Ok(())
     }
@@ -260,7 +258,7 @@ impl App {
             // suspend sb when returning from the command runner.
             cmd.args(["-c", trimmed]);
 
-            let status = cmd.current_dir(&self.left.dir).status();
+            let status = cmd.current_dir(self.active_panel_dir()).status();
 
             match status {
                 Ok(s) => {
@@ -282,7 +280,7 @@ impl App {
         }
 
         self.set_status(format!("ran command: {}", trimmed));
-        self.refresh_entries_or_status();
+        self.refresh_active_panel_entries_or_status();
         self.sync_inactive_panel_if_same_dir();
         Ok(())
     }
@@ -291,14 +289,16 @@ impl App {
         let shell = Self::login_shell();
         let status = {
             let _tui = tui::suspend_showing_cursor(ResumeMode::Cleared)?;
-            Command::new(&shell).current_dir(&self.left.dir).status()
+            Command::new(&shell)
+                .current_dir(self.active_panel_dir())
+                .status()
         };
         // Its exit code is just that of the last command typed.
         match status {
             Ok(_) => self.set_status("returned from shell"),
             Err(e) => self.set_status(format!("failed to start {shell}: {e}")),
         }
-        self.refresh_entries_or_status();
+        self.refresh_active_panel_entries_or_status();
         self.sync_inactive_panel_if_same_dir();
         Ok(())
     }
@@ -478,22 +478,17 @@ impl App {
             return Ok(());
         }
 
-        if self.left.marked_indices.len() != 1 {
+        let panel = self.active_panel_state();
+        let marked = panel.marked_indices.iter().next().copied();
+        let (Some(marked_idx), 1) = (marked, panel.marked_indices.len()) else {
             self.set_status("mark exactly one file, then move cursor to another file and press C");
             return Ok(());
-        }
-
-        let marked_idx = *self
-            .left
-            .marked_indices
-            .iter()
-            .next()
-            .unwrap_or(&self.left.selected_index);
-        let Some(marked_entry) = self.left.entries.get(marked_idx) else {
+        };
+        let Some(marked_entry) = panel.entries.get(marked_idx) else {
             self.set_status("marked file not found");
             return Ok(());
         };
-        let Some(cursor_entry) = self.left.entries.get(self.left.selected_index) else {
+        let Some(cursor_entry) = panel.entries.get(panel.selected_index) else {
             self.set_status("cursor file not found");
             return Ok(());
         };
@@ -527,17 +522,10 @@ impl App {
     }
 
     pub(crate) fn open_selected_with_default_app(&mut self) -> io::Result<()> {
-        let entry = if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            self.right.entries.get(self.right.selected_index)
-        } else {
-            self.left.entries.get(self.left.selected_index)
-        };
-        let Some(entry) = entry else {
+        let Some(path) = self.active_selected_entry_path() else {
             self.set_status("no selected item");
             return Ok(());
         };
-
-        let path = entry.path();
         let display_name = crate::util::classify::display_name(path.as_path());
 
         #[cfg(target_os = "macos")]

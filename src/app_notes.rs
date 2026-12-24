@@ -320,7 +320,7 @@ impl App {
             let _tui = tui::suspend_showing_cursor(ResumeMode::Plain)?;
             crate::util::command::run_interactive(crate::util::command::editor().arg(&todo_path))
         };
-        self.refresh_entries_or_status();
+        self.refresh_active_panel_entries_or_status();
         match edited {
             Ok(()) => self.set_status("opened ~/.todo"),
             Err(msg) => self.set_status(msg),

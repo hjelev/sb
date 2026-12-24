@@ -226,16 +226,16 @@ impl App {
     /// untracked files) for AI commit-message generation. Bounded via
     /// [`crate::app_ai::truncate_diff`] so a huge changeset stays request-sized.
     pub(crate) fn collect_commit_diff(&self) -> String {
-        let mut diff = CommandBuilder::git_command(&self.left.dir, &["diff", "HEAD"])
+        let dir = self.active_panel_dir();
+        let mut diff = CommandBuilder::git_command(&dir, &["diff", "HEAD"])
             .ok()
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
             .unwrap_or_default();
 
-        if let Ok(out) = CommandBuilder::git_command(
-            &self.left.dir,
-            &["ls-files", "--others", "--exclude-standard"],
-        ) {
+        if let Ok(out) =
+            CommandBuilder::git_command(&dir, &["ls-files", "--others", "--exclude-standard"])
+        {
             let untracked = String::from_utf8_lossy(&out.stdout);
             let untracked = untracked.trim();
             if !untracked.is_empty() {
@@ -265,9 +265,8 @@ impl App {
     }
 
     pub(crate) fn latest_git_tag(&self) -> Option<String> {
-        let out =
-            CommandBuilder::git_command(&self.left.dir, &["describe", "--tags", "--abbrev=0"])
-                .ok()?;
+        let dir = self.active_panel_dir();
+        let out = CommandBuilder::git_command(&dir, &["describe", "--tags", "--abbrev=0"]).ok()?;
 
         if !out.status.success() {
             return None;
@@ -278,19 +277,20 @@ impl App {
     }
 
     pub(crate) fn preview_git_diff_and_confirm_commit(&mut self) -> io::Result<bool> {
+        let dir = self.active_panel_dir();
         let _tui = tui::suspend(ResumeMode::Plain)?;
         execute!(io::stdout(), TermClear(ClearType::All), MoveTo(0, 0))?;
 
         // diffnav reads the diff on stdin and opens its own full-screen UI, so
         // only hand off to it when `git diff` actually has output; otherwise it
         // would open an empty navigator the user has to quit manually.
-        let has_unstaged_diff = CommandBuilder::git_command(&self.left.dir, &["diff", "--quiet"])
+        let has_unstaged_diff = CommandBuilder::git_command(&dir, &["diff", "--quiet"])
             .map(|out| !out.status.success())
             .unwrap_or(false);
         let mut shown = false;
         if has_unstaged_diff && self.integration_active("diffnav") {
             println!("$ git diff | diffnav   (press q to close the diff and continue)");
-            shown = pipe_git_to_tool(&self.left.dir, &["diff"], "diffnav", &[]);
+            shown = pipe_git_to_tool(&dir, &["diff"], "diffnav", &[]);
         }
 
         if !shown {
@@ -299,7 +299,7 @@ impl App {
                     "$ git -c core.pager=delta -c delta.side-by-side=true -c delta.features=side-by-side diff"
                 );
                 CommandBuilder::git_interactive(
-                    &self.left.dir,
+                    &dir,
                     &[
                         "-c",
                         "core.pager=delta",
@@ -312,13 +312,13 @@ impl App {
                 );
             } else {
                 println!("$ git -c color.ui=always diff");
-                CommandBuilder::git_interactive(&self.left.dir, &["-c", "color.ui=always", "diff"]);
+                CommandBuilder::git_interactive(&dir, &["-c", "color.ui=always", "diff"]);
                 println!("\nTip: install diffnav or delta for a nicer diff preview.");
             }
         }
 
         println!("\n$ git status");
-        CommandBuilder::git_interactive(&self.left.dir, &["status"]);
+        CommandBuilder::git_interactive(&dir, &["status"]);
 
         print!("\nDo you really want to commit these changes? [y/N]: ");
         let _ = io::stdout().flush();
@@ -337,26 +337,25 @@ impl App {
         commit_message: &str,
         amend: bool,
     ) -> io::Result<()> {
+        let dir = self.active_panel_dir();
         let _tui = tui::suspend(ResumeMode::Cleared)?;
 
         let mut failed_step: Option<String> = None;
         let mut push_forced = false;
         println!("$ git add --all");
-        if let Err(e) = git_step(&self.left.dir, &["add", "--all"]) {
+        if let Err(e) = git_step(&dir, &["add", "--all"]) {
             failed_step = Some(format!("git add --all failed: {e}"));
         }
 
         if failed_step.is_none() {
             if amend {
                 println!("$ git commit -m \"{}\" --amend", commit_message);
-                if let Err(e) =
-                    git_step(&self.left.dir, &["commit", "-m", commit_message, "--amend"])
-                {
+                if let Err(e) = git_step(&dir, &["commit", "-m", commit_message, "--amend"]) {
                     failed_step = Some(format!("git commit --amend failed: {e}"));
                 }
             } else {
                 println!("$ git commit -m \"{}\"", commit_message);
-                if let Err(e) = git_step(&self.left.dir, &["commit", "-m", commit_message]) {
+                if let Err(e) = git_step(&dir, &["commit", "-m", commit_message]) {
                     failed_step = Some(format!("git commit failed: {e}"));
                 }
             }
@@ -366,21 +365,21 @@ impl App {
             if amend {
                 println!("$ git push origin HEAD -f");
                 push_forced = true;
-                if let Err(e) = git_step(&self.left.dir, &["push", "origin", "HEAD", "-f"]) {
+                if let Err(e) = git_step(&dir, &["push", "origin", "HEAD", "-f"]) {
                     failed_step = Some(format!("git push -f failed: {e}"));
                 }
             } else {
                 println!("$ git push origin HEAD");
-                if let Err(push_error) = git_step(&self.left.dir, &["push", "origin", "HEAD"]) {
+                if let Err(push_error) = git_step(&dir, &["push", "origin", "HEAD"]) {
                     println!("git push failed, pulling with --rebase and retrying...");
                     println!("$ git pull --rebase");
-                    if let Err(e) = git_step(&self.left.dir, &["pull", "--rebase"]) {
+                    if let Err(e) = git_step(&dir, &["pull", "--rebase"]) {
                         failed_step = Some(format!(
                             "git push failed: {push_error}; pull --rebase failed (resolve conflicts manually): {e}"
                         ));
                     } else {
                         println!("$ git push origin HEAD");
-                        if let Err(e) = git_step(&self.left.dir, &["push", "origin", "HEAD"]) {
+                        if let Err(e) = git_step(&dir, &["push", "origin", "HEAD"]) {
                             failed_step = Some(format!("git push failed: {e}"));
                         }
                     }
@@ -438,25 +437,27 @@ impl App {
             }
         }
 
-        self.refresh_entries_or_status();
+        self.refresh_active_panel_entries_or_status();
+        self.sync_inactive_panel_if_same_dir();
         self.git.info_cache = None;
         self.request_git_info_for_current_dir_once();
         Ok(())
     }
 
     pub(crate) fn run_git_tag_and_push(&mut self, tag: &str) -> io::Result<()> {
+        let dir = self.active_panel_dir();
         let _tui = tui::suspend(ResumeMode::Plain)?;
 
         let mut failed_step: Option<String> = None;
 
         println!("$ git tag {}", tag);
-        if let Err(e) = git_step(&self.left.dir, &["tag", tag]) {
+        if let Err(e) = git_step(&dir, &["tag", tag]) {
             failed_step = Some(format!("git tag failed: {e}"));
         }
 
         if failed_step.is_none() {
             println!("$ git push origin {}", tag);
-            if let Err(e) = git_step(&self.left.dir, &["push", "origin", tag]) {
+            if let Err(e) = git_step(&dir, &["push", "origin", tag]) {
                 failed_step = Some(format!("git push tag failed: {e}"));
             }
         }
@@ -475,7 +476,8 @@ impl App {
             self.set_status(format!("tag pushed: {}", tag));
         }
 
-        self.refresh_entries_or_status();
+        self.refresh_active_panel_entries_or_status();
+        self.sync_inactive_panel_if_same_dir();
         self.git.info_cache = None;
         self.request_git_info_for_current_dir_once();
         Ok(())

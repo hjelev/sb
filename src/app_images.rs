@@ -103,7 +103,7 @@ impl App {
     }
 
     fn slideshow_images(&self) -> Vec<PathBuf> {
-        self.left
+        self.active_panel_state()
             .entries
             .iter()
             .map(|e| e.path())
@@ -210,7 +210,7 @@ impl App {
             Ok(idx) => {
                 let selected = images[idx].clone();
                 if let Some(name) = selected.file_name() {
-                    self.select_entry_named(&name.to_string_lossy());
+                    self.select_active_entry_named(&name.to_string_lossy());
                 }
                 Ok(true)
             }
@@ -705,7 +705,7 @@ impl App {
             Ok(idx) => {
                 let selected = images[idx].clone();
                 if let Some(name) = selected.file_name() {
-                    self.select_entry_named(&name.to_string_lossy());
+                    self.select_active_entry_named(&name.to_string_lossy());
                 }
                 Ok(true)
             }
@@ -920,7 +920,7 @@ impl App {
         viewer_invocation: &str,
     ) -> io::Result<()> {
         let images: Vec<PathBuf> = self
-            .left
+            .active_panel_state()
             .entries
             .iter()
             .map(|e| e.path())
@@ -1028,7 +1028,7 @@ printf '%s\n' "${paths[$idx]}" > "$out_file"
         Self::drain_pending_terminal_events();
 
         if let Some(name) = images[idx].file_name() {
-            self.select_entry_named(&name.to_string_lossy());
+            self.select_active_entry_named(&name.to_string_lossy());
         }
 
         Ok(())
