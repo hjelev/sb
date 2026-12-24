@@ -18,10 +18,7 @@ impl App {
     pub(crate) fn refresh_active_panel_entries_or_status(&mut self) -> bool {
         if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
             match self.refresh_right_panel_entries() {
-                Ok(()) => {
-                    self.right_status_message.clear();
-                    true
-                }
+                Ok(()) => true,
                 Err(e) => {
                     self.set_status(format!("refresh failed: {}", e));
                     false
@@ -162,6 +159,7 @@ impl App {
                 .expansion_levels
                 .insert(path, current.saturating_add(step).min(max_expand));
         }
+        self.clear_status();
         self.refresh_active_panel_entries_or_status();
     }
 
@@ -180,11 +178,13 @@ impl App {
                 self.tree.expansion_levels.insert(path, next);
             }
         }
+        self.clear_status();
         self.refresh_active_panel_entries_or_status();
     }
 
     pub(crate) fn collapse_all_tree_expansions(&mut self) {
         self.tree.expansion_levels.clear();
+        self.clear_status();
         self.refresh_active_panel_entries_or_status();
     }
 
@@ -198,6 +198,7 @@ impl App {
             let max_expand = self.max_expand_level_for_dir(&path);
             self.tree.expansion_levels.insert(path, max_expand);
         }
+        self.clear_status();
         self.refresh_active_panel_entries_or_status();
     }
 

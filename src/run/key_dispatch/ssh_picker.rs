@@ -111,13 +111,12 @@ pub(crate) fn handle_ssh_picker_key(
                     RemoteEntry::ArchiveMount {
                         mount_path,
                         archive_name,
-                    } => {
-                        if app.unmount_archive_mount_by_path(&mount_path) {
-                            app.set_status(format!("unmounted {}", archive_name));
-                        } else {
-                            app.set_status(format!("not mounted: {}", archive_name));
+                    } => match app.unmount_archive_mount_by_path(&mount_path) {
+                        Ok(()) => app.set_status(format!("unmounted {}", archive_name)),
+                        Err(e) => {
+                            app.set_status(format!("unmount failed for {}: {}", archive_name, e))
                         }
-                    }
+                    },
                     RemoteEntry::LocalMount { name, .. } => {
                         app.set_status(format!("external mount: {} (unmount outside sb)", name));
                     }

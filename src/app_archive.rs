@@ -12,7 +12,6 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 
-use crate::util::cleanup::safe_cleanup_path;
 use crate::util::command::CommandBuilder;
 use crate::{App, AppMode, ArchiveKind, ArchiveMount, ArchiveProgressMsg};
 
@@ -71,7 +70,8 @@ impl App {
                 true
             }
             other => {
-                let _ = safe_cleanup_path(&mount_path);
+                // remove_dir, never recursive: the tool may have mounted anyway.
+                let _ = fs::remove_dir(&mount_path);
                 let reason = match other {
                     Ok(status) => format!("exited with {status}"),
                     Err(e) => e.to_string(),
@@ -151,11 +151,6 @@ impl App {
         shown
     }
 
-    pub(crate) fn unmount_archive_path(path: &PathBuf) {
-        // Best-effort unmount — ignore failure since we'll remove the dir anyway.
-        let _ = CommandBuilder::unmount_archive(path);
-    }
-
     pub(crate) fn try_leave_archive(&mut self) -> bool {
         if self.is_dual_panel_mode() && self.active_panel == crate::DualPanelSide::Right {
             let Some(mount_idx) = self
@@ -187,6 +182,7 @@ impl App {
         let return_dir = self.archive_mounts[mount_idx].return_dir.clone();
         let archive_name = self.archive_mounts[mount_idx].archive_name.clone();
         self.left.dir = return_dir;
+        self.clear_status();
         if self.refresh_entries_or_status() {
             self.select_entry_named(&archive_name);
         }
@@ -209,33 +205,37 @@ impl App {
         while let Some(mount) = self.archive_mounts.pop() {
             let _ = mount.archive_path;
             crate::util::cleanup::unregister_mount(&mount.mount_path);
-            Self::unmount_archive_path(&mount.mount_path);
-            let _ = safe_cleanup_path(&mount.mount_path);
+            // remove_dir, never recursive: if the unmount failed, a recursive
+            // delete would go through the live mount and empty the archive.
+            let _ = CommandBuilder::unmount_archive(&mount.mount_path);
+            let _ = fs::remove_dir(&mount.mount_path);
         }
     }
 
-    pub(crate) fn unmount_archive_mount_by_path(&mut self, mount_path: &PathBuf) -> bool {
-        let Some(idx) = self
+    /// Unmount the archive mounted at `mount_path`. On failure the mount stays
+    /// tracked, so it can be retried and is cleaned up again on exit.
+    pub(crate) fn unmount_archive_mount_by_path(&mut self, mount_path: &PathBuf) -> io::Result<()> {
+        let idx = self
             .archive_mounts
             .iter()
             .rposition(|m| &m.mount_path == mount_path)
-        else {
-            return false;
-        };
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not mounted"))?;
 
-        let mount = self.archive_mounts.remove(idx);
-        crate::util::cleanup::unregister_mount(&mount.mount_path);
-        let was_inside =
-            self.left.dir == mount.mount_path || self.left.dir.starts_with(&mount.mount_path);
-        if was_inside {
-            self.left.dir = mount.return_dir.clone();
+        let return_dir = self.archive_mounts[idx].return_dir.clone();
+        let archive_name = self.archive_mounts[idx].archive_name.clone();
+        if self.left.dir.starts_with(mount_path) {
+            self.left.dir = return_dir;
+            self.clear_status();
             if self.refresh_entries_or_status() {
-                self.select_entry_named(&mount.archive_name);
+                self.select_entry_named(&archive_name);
             }
         }
-        Self::unmount_archive_path(&mount.mount_path);
-        let _ = safe_cleanup_path(&mount.mount_path);
-        true
+        CommandBuilder::unmount_archive(mount_path)?;
+        self.archive_mounts.remove(idx);
+        crate::util::cleanup::unregister_mount(mount_path);
+        // Unmounted, so only an empty mount point is left; never recursive.
+        let _ = fs::remove_dir(mount_path);
+        Ok(())
     }
 
     pub(crate) fn archive_targets(&self) -> Vec<PathBuf> {

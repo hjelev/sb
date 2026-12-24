@@ -48,10 +48,14 @@ impl App {
         Some(out)
     }
 
-    pub(crate) fn load_notes_map_for_dir(dir: &Path) -> HashMap<String, String> {
-        let path = Self::notes_file_path(dir);
-        let Ok(raw) = fs::read_to_string(path) else {
-            return HashMap::new();
+    /// Read the notes of `dir`. A missing notes file means no notes; any other
+    /// failure is an error, so callers never mistake unreadable notes for none
+    /// and overwrite them.
+    pub(crate) fn load_notes_map_for_dir(dir: &Path) -> io::Result<HashMap<String, String>> {
+        let raw = match fs::read_to_string(Self::notes_file_path(dir)) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+            Err(e) => return Err(e),
         };
 
         let mut notes = HashMap::new();
@@ -77,7 +81,7 @@ impl App {
             }
             notes.insert(name, note);
         }
-        notes
+        Ok(notes)
     }
 
     pub(crate) fn request_notes_for_current_dir_once(&mut self) {
@@ -107,7 +111,10 @@ impl App {
     pub(crate) fn pump_notes_progress(&mut self) {
         for NotesLoadMsg::Finished(scan_id, path, notes) in drain_channel(&mut self.notes.rx) {
             if scan_id == self.notes.scan_id && path == self.left.dir {
-                self.notes.by_name = notes;
+                self.notes.by_name = notes.unwrap_or_else(|e| {
+                    self.status_message = format!("failed to read notes: {e}");
+                    HashMap::new()
+                });
                 self.notes.loaded_for = Some(path);
             }
         }
@@ -148,10 +155,13 @@ impl App {
         }
 
         let active_dir = self.active_panel_dir();
-        let notes_map = if active_dir != self.left.dir {
-            Self::load_notes_map_for_dir(&active_dir)
-        } else {
-            self.notes.by_name.clone()
+        // Read from disk rather than the panel's map, which may still be loading.
+        let notes_map = match Self::load_notes_map_for_dir(&active_dir) {
+            Ok(notes) => notes,
+            Err(e) => {
+                self.set_status(format!("failed to read notes: {e}"));
+                return;
+            }
         };
 
         let initial = if targets.len() == 1 {
@@ -165,19 +175,16 @@ impl App {
         self.begin_input_edit(AppMode::NoteEditing, initial);
     }
 
-    pub(crate) fn entry_names_in_dir(dir: &PathBuf) -> HashSet<String> {
+    pub(crate) fn entry_names_in_dir(dir: &Path) -> io::Result<HashSet<String>> {
         let mut names = HashSet::new();
-        let Ok(entries) = fs::read_dir(dir) else {
-            return names;
-        };
-        for entry in entries.flatten() {
-            let name = crate::util::classify::entry_name(&entry);
+        for entry in fs::read_dir(dir)? {
+            let name = crate::util::classify::entry_name(&entry?);
             if name == ".sb" {
                 continue;
             }
             names.insert(name);
         }
-        names
+        Ok(names)
     }
 
     pub(crate) fn write_notes_map(
@@ -187,10 +194,10 @@ impl App {
     ) -> io::Result<()> {
         let notes_path = Self::notes_file_path(dir);
         if notes.is_empty() {
-            match fs::remove_file(&notes_path) {
-                Ok(()) | Err(_) => {}
-            }
-            return Ok(());
+            return match fs::remove_file(&notes_path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
         }
         let mut keys: Vec<&String> = notes.keys().collect();
         keys.sort();
@@ -212,14 +219,24 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn save_notes_for_current_dir(&mut self) -> io::Result<()> {
-        let existing = Self::entry_names_in_dir(&self.left.dir);
-        self.notes
-            .by_name
-            .retain(|name, note| existing.contains(name) && !note.trim().is_empty());
-        Self::write_notes_map(&self.left.dir, &self.notes.by_name, self.notes.scan_id)?;
-        self.notes.loaded_for = Some(self.left.dir.clone());
-        Ok(())
+    /// Set (or, when `note` is blank, clear) the note of each target in `dir`,
+    /// dropping notes of entries that no longer exist. Works on a fresh copy
+    /// from disk and writes nothing if the notes or the directory can't be
+    /// read. Returns the saved notes.
+    fn update_notes_in_dir(
+        dir: &Path,
+        targets: &[String],
+        note: &str,
+        scan_id: u64,
+    ) -> io::Result<HashMap<String, String>> {
+        let mut notes = Self::load_notes_map_for_dir(dir)?;
+        let existing = Self::entry_names_in_dir(dir)?;
+        for target in targets {
+            notes.insert(target.clone(), note.to_string());
+        }
+        notes.retain(|name, n| existing.contains(name) && !n.trim().is_empty());
+        Self::write_notes_map(dir, &notes, scan_id)?;
+        Ok(notes)
     }
 
     pub(crate) fn commit_note_edit(&mut self) {
@@ -234,40 +251,27 @@ impl App {
         let count = self.notes.edit_targets.len();
         let edit_dir = self.notes.edit_dir.clone();
 
-        let save_result = if edit_dir == self.left.dir || edit_dir == PathBuf::new() {
-            for target in &self.notes.edit_targets {
-                if is_empty {
-                    self.notes.by_name.remove(target);
-                } else {
-                    self.notes.by_name.insert(target.clone(), note.clone());
-                }
-            }
-            self.save_notes_for_current_dir()
-        } else {
-            let mut notes = Self::load_notes_map_for_dir(&edit_dir);
-            let existing = Self::entry_names_in_dir(&edit_dir);
-            notes.retain(|name, n| existing.contains(name) && !n.trim().is_empty());
-            for target in &self.notes.edit_targets {
-                if is_empty {
-                    notes.remove(target);
-                } else {
-                    notes.insert(target.clone(), note.clone());
-                }
-            }
-            Self::write_notes_map(&edit_dir, &notes, self.notes.scan_id)
-        };
+        // Also discards any load still in flight: it may predate this save.
+        self.notes.scan_id = self.notes.scan_id.wrapping_add(1);
+        let save_result = Self::update_notes_in_dir(
+            &edit_dir,
+            &self.notes.edit_targets,
+            &note,
+            self.notes.scan_id,
+        );
 
         match save_result {
-            Ok(()) => {
+            Ok(saved) => {
                 // Keep both panels consistent: in dual-panel mode the same
                 // directory can be shown in both halves, so any panel whose dir
                 // matches the edited dir must pick up the just-saved note.
-                let saved = Self::load_notes_map_for_dir(&edit_dir);
                 if self.left.dir == edit_dir {
+                    self.notes.rx = None;
                     self.notes.by_name = saved.clone();
                     self.notes.loaded_for = Some(edit_dir.clone());
                 }
                 if self.is_dual_panel_mode() && self.right.dir == edit_dir {
+                    self.notes.right_rx = None;
                     self.notes.right_by_name = saved;
                     self.notes.right_loaded_for = Some(edit_dir.clone());
                 }
@@ -322,5 +326,42 @@ impl App {
             Err(msg) => self.set_status(msg),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(dir: &Path, name: &str, note: &str) -> io::Result<HashMap<String, String>> {
+        App::update_notes_in_dir(dir, &[name.to_string()], note, 1)
+    }
+
+    #[test]
+    fn note_update_keeps_other_notes_and_drops_stale_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        for f in ["a", "b"] {
+            fs::write(tmp.path().join(f), "").unwrap();
+        }
+        fs::write(tmp.path().join(".sb"), "b\tkeep\ngone\tstale\n").unwrap();
+
+        set(tmp.path(), "a", "new").unwrap();
+        let notes = App::load_notes_map_for_dir(tmp.path()).unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!((&*notes["a"], &*notes["b"]), ("new", "keep"));
+
+        set(tmp.path(), "a", " ").unwrap();
+        set(tmp.path(), "b", "").unwrap();
+        assert!(!tmp.path().join(".sb").exists());
+    }
+
+    #[test]
+    fn note_update_leaves_unreadable_notes_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a"), "").unwrap();
+        let raw = b"a\tcaf\xe9\n";
+        fs::write(tmp.path().join(".sb"), raw).unwrap();
+        assert!(set(tmp.path(), "a", "new").is_err());
+        assert_eq!(fs::read(tmp.path().join(".sb")).unwrap(), raw);
     }
 }

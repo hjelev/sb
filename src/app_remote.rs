@@ -414,6 +414,7 @@ impl App {
         let return_dir = self.remote.ssh_mounts[idx].return_dir.clone();
         // Navigate back without unmounting — mount stays active, shown as mounted in S picker
         self.left.dir = return_dir;
+        self.clear_status();
         self.refresh_entries_or_status();
         true
     }
@@ -449,6 +450,7 @@ impl App {
         crate::util::cleanup::unregister_mount(&mount.mount_path);
         if self.left.dir == mount.mount_path || self.left.dir.starts_with(&mount.mount_path) {
             self.left.dir = mount.return_dir.clone();
+            self.clear_status();
             self.refresh_entries_or_status();
         }
 

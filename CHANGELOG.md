@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Renaming to a name that already exists no longer silently replaces the other file.
+- A config file that can't be read is no longer overwritten with defaults on exit (losing API keys, bookmarks and shortcuts); saves are now atomic.
+- Notes that can't be read are no longer overwritten when another note is saved.
+- A failed archive unmount can no longer delete files inside the mounted archive.
+- Protecting a file with `age` reports when the unencrypted original could not be removed.
+- Error messages such as "rename failed" are no longer cleared by the directory refresh that follows.
+
 ## [0.14.0] - 2026-12-20
 
 ### Fixed

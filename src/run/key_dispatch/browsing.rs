@@ -217,6 +217,7 @@ pub(crate) fn run_plugin_entry(
                             )
                         };
                         terminal.clear()?;
+                        app.clear_status();
                         app.refresh_entries_or_status();
                         if let Err(msg) = edited {
                             app.set_status(msg);
@@ -505,15 +506,17 @@ fn dispatch_action(
                     if targets.is_empty() {
                         app.set_status("no selected item to rename");
                     } else {
-                        {
+                        let renamed = {
                             let _tui = tui::suspend(ResumeMode::Plain)?;
-                            let mut cmd = Command::new("vidir");
-                            for p in &targets {
-                                cmd.arg(p);
-                            }
-                            let _ = cmd.status();
-                        }
+                            crate::util::command::run_interactive(
+                                Command::new("vidir").args(&targets),
+                            )
+                        };
                         terminal.clear()?;
+                        app.clear_status();
+                        if let Err(msg) = renamed {
+                            app.set_status(msg);
+                        }
                         app.refresh_entries_or_status();
                     }
                 }
@@ -1062,7 +1065,7 @@ fn handle_edit_key(
                 crate::util::command::run_interactive(cmd.arg(&path))
             };
             terminal.clear()?;
-            // Refresh first: on success it clears the status line.
+            app.clear_status();
             app.refresh_entries_or_status();
             if let Err(msg) = edited {
                 app.set_status(msg);

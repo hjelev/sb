@@ -195,7 +195,7 @@ pub(crate) enum RecursiveMtimeMsg {
 }
 
 pub(crate) enum NotesLoadMsg {
-    Finished(u64, PathBuf, HashMap<String, String>),
+    Finished(u64, PathBuf, std::io::Result<HashMap<String, String>>),
 }
 
 /// Result of a background AI commit-message generation request.

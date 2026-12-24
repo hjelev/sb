@@ -135,6 +135,17 @@ impl App {
         }
     }
 
+    /// Clear the active panel's status line, e.g. when an action starts and any
+    /// older message is stale. Progress of a running copy/archive job (shown on
+    /// the left) is kept.
+    pub(crate) fn clear_status(&mut self) {
+        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+            self.right_status_message.clear();
+        } else if self.copy.rx.is_none() && self.archive.rx.is_none() {
+            self.status_message.clear();
+        }
+    }
+
     /// Set a status message reporting that a required external tool is missing.
     pub(crate) fn status_tool_not_found(&mut self, tool: &str) {
         self.set_status(format!("{} not found in PATH", tool));

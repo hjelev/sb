@@ -135,7 +135,7 @@ pub fn runtime_dir() -> std::path::PathBuf {
 
 /// Returns the path to the persistent config file: `$XDG_CONFIG_HOME/sb/config`
 /// or `~/.config/sb/config` if the env var is unset.
-fn persist_config_path() -> std::path::PathBuf {
+pub fn persist_config_path() -> std::path::PathBuf {
     config_dir().join("config")
 }
 
@@ -146,22 +146,6 @@ fn persist_config_path() -> std::path::PathBuf {
 /// guessable path.
 pub fn last_path_file() -> std::path::PathBuf {
     runtime_dir().join("last_path")
-}
-
-/// Restrict `path` to owner-only read/write (`0600`) on Unix. Used for files
-/// that may contain secrets (API keys) or otherwise shouldn't be readable by
-/// other local users. No-op on non-Unix platforms.
-fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(())
-    }
 }
 
 /// Persistent (file-based) configuration stored in `~/.config/sb/config`.
@@ -259,14 +243,30 @@ fn split_list(val: &str) -> Vec<String> {
 }
 
 impl SbPersistConfig {
-    /// Load persistent config from disk. Falls back to defaults on any error.
-    /// Preserves any unknown settings for future compatibility.
+    /// Load persistent config for reading only, falling back to defaults on any
+    /// error. Never save the result: that would replace a config that merely
+    /// couldn't be read. Use [`Self::update`] to change settings.
     pub fn load() -> Self {
-        let path = persist_config_path();
-        let content = match std::fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(_) => return Self::default(),
-        };
+        Self::try_load().unwrap_or_default()
+    }
+
+    /// Load persistent config from disk. A missing file yields the defaults;
+    /// any other failure (permissions, I/O, invalid UTF-8) is an error.
+    pub fn try_load() -> std::io::Result<Self> {
+        Self::load_from(&persist_config_path())
+    }
+
+    fn load_from(path: &std::path::Path) -> std::io::Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(content) => Ok(Self::parse(&content)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Parse the `key = value` config format. Unknown settings are preserved
+    /// for forward compatibility.
+    fn parse(content: &str) -> Self {
         let mut cfg = Self::default();
         // Legacy single `ai_api_key`/`ai_model` values, resolved to a provider
         // after the parse loop (so they are independent of line order
@@ -393,9 +393,11 @@ impl SbPersistConfig {
     }
 
     /// Save persistent config to disk. Creates parent directories as needed.
-    /// Only updates view_mode; all other settings are preserved.
     pub fn save(&self) -> std::io::Result<()> {
-        let path = persist_config_path();
+        self.save_to(&persist_config_path())
+    }
+
+    fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -480,21 +482,24 @@ impl SbPersistConfig {
             lines.push(format!("{} = {}", key, val));
         }
         let content = lines.join("\n") + "\n";
-        std::fs::write(&path, content)?;
-        // Config may contain plaintext AI provider API keys; keep it unreadable
-        // by other local users regardless of the process umask.
-        restrict_to_owner(&path)
+        // Owner-only: the config may contain plaintext AI provider API keys.
+        crate::util::fsops::write_private_atomic(path, content.as_bytes())
     }
 
     /// Load the persisted config, apply `f` to it, and save the result back to
     /// disk. Centralizes the common load → mutate → save dance so callers that
     /// only flip a single field don't have to repeat it. Returns the save
     /// result; callers persisting cosmetic state may ignore it, but anything
-    /// the user typed (e.g. API keys) should surface a failure.
+    /// the user typed (e.g. API keys) should surface a failure. If the existing
+    /// config can't be read, nothing is written.
     pub fn update(f: impl FnOnce(&mut Self)) -> std::io::Result<()> {
-        let mut cfg = Self::load();
+        Self::update_at(&persist_config_path(), f)
+    }
+
+    fn update_at(path: &std::path::Path, f: impl FnOnce(&mut Self)) -> std::io::Result<()> {
+        let mut cfg = Self::load_from(path)?;
         f(&mut cfg);
-        cfg.save()
+        cfg.save_to(path)
     }
 }
 
@@ -503,17 +508,30 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(unix)]
-    fn test_restrict_to_owner_sets_0600() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn test_update_leaves_unreadable_config_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config");
-        std::fs::write(&path, "ai_api_key_groq = secret\n").unwrap();
-        restrict_to_owner(&path).unwrap();
+        let raw = b"ai_api_key_groq = secret\nbookmark_1 = /tmp/caf\xe9\n";
+        std::fs::write(&path, raw).unwrap();
 
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        let result = SbPersistConfig::update_at(&path, |cfg| cfg.view_mode = "Preview".to_string());
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+    }
+
+    #[test]
+    fn test_update_creates_and_preserves_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sb/config");
+        SbPersistConfig::update_at(&path, |cfg| {
+            cfg.ai_api_keys
+                .insert("groq".to_string(), "secret".to_string());
+        })
+        .unwrap();
+        SbPersistConfig::update_at(&path, |cfg| cfg.hide_notes = true).unwrap();
+        let cfg = SbPersistConfig::load_from(&path).unwrap();
+        assert!(cfg.hide_notes);
+        assert_eq!(cfg.ai_api_keys["groq"], "secret");
     }
 
     #[test]

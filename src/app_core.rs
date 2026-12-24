@@ -171,7 +171,10 @@ impl App {
         app.request_notes_for_right_panel_once();
         app.request_git_info_for_current_dir_once();
         // Restore persisted view mode from ~/.config/sb/config
-        let mut persist = util::config::SbPersistConfig::load();
+        let (mut persist, config_error) = match util::config::SbPersistConfig::try_load() {
+            Ok(persist) => (persist, None),
+            Err(e) => (util::config::SbPersistConfig::default(), Some(e)),
+        };
         match persist.view_mode.as_str() {
             "Preview" => app.cycle_view_mode(),
             "DualPanel" => {
@@ -226,7 +229,11 @@ impl App {
         // Load Lua plugins and fire their on_start hooks. Load/hook errors
         // are recorded per-plugin and surfaced in the Plugins panel.
         let plugins_dir = plugin::discovery::plugins_dir();
-        if plugin::discovery::seed_bundled_plugins(&plugins_dir, &mut persist) {
+        // With an unreadable config we don't know which plugins were already
+        // seeded (or deleted by the user), so leave the directory alone.
+        if config_error.is_none()
+            && plugin::discovery::seed_bundled_plugins(&plugins_dir, &mut persist)
+        {
             let _ = persist.save();
         }
         let sources = plugin::discovery::discover(&plugins_dir);
@@ -241,6 +248,12 @@ impl App {
                 let effects = app.plugins.run_hook(plugin::runtime::Hook::Start, &ctx);
                 app.apply_plugin_effects(effects, false);
             }
+        }
+        if let Some(e) = config_error {
+            app.set_status(format!(
+                "config not loaded, settings won't be saved: {e} ({})",
+                util::config::persist_config_path().display()
+            ));
         }
         Ok(app)
     }
@@ -297,14 +310,13 @@ impl App {
         ui::search::search_spans_with_ranges(text, ranges, base_style, match_style)
     }
 
+    /// Refresh the left panel, reporting a failure on the active panel's
+    /// status line. Never clears the status on success, so a message set
+    /// before the refresh survives it; actions that should drop a stale
+    /// message call [`Self::clear_status`] themselves.
     pub(crate) fn refresh_entries_or_status(&mut self) -> bool {
         match self.refresh_entries() {
-            Ok(()) => {
-                if self.copy.rx.is_none() && self.archive.rx.is_none() {
-                    self.status_message.clear();
-                }
-                true
-            }
+            Ok(()) => true,
             Err(e) => {
                 self.set_status(format!("refresh failed: {}", e));
                 false
@@ -312,10 +324,8 @@ impl App {
         }
     }
 
-    /// Refresh the left panel, reporting a failure on its status line but
-    /// leaving the status untouched on success (unlike
-    /// [`Self::refresh_entries_or_status`]) — for callers that keep or just
-    /// set their own message, e.g. "copied 3 items".
+    /// Like [`Self::refresh_entries_or_status`], but a failure always goes to
+    /// the left panel's own status line, even when the right panel is active.
     pub(crate) fn refresh_entries_or_report(&mut self) -> bool {
         match self.refresh_entries() {
             Ok(()) => true,
@@ -342,6 +352,7 @@ impl App {
         let previous_filter = self.left.folder_filter.clone();
         let changed_dir = target != previous_dir;
         self.remember_current_selection();
+        self.clear_status();
         self.left.dir = target;
         if changed_dir {
             self.left.folder_filter = None;
@@ -456,6 +467,7 @@ impl App {
             self.right.table_state = TableState::default().with_selected(Some(0));
         } else {
             self.left.folder_filter = new_filter;
+            self.clear_status();
             self.refresh_entries_or_status();
             // Park the cursor on the first match so leaving the box with
             // Down lands there instead of wherever the cursor was before.
@@ -474,6 +486,7 @@ impl App {
                 self.refresh_right_panel_or_report();
             }
         } else if self.left.folder_filter.take().is_some() {
+            self.clear_status();
             self.refresh_entries_or_status();
         }
     }
@@ -914,7 +927,10 @@ impl App {
             match rx.try_recv() {
                 Ok(NotesLoadMsg::Finished(_, path, notes)) => {
                     if path == self.right.dir {
-                        self.notes.right_by_name = notes;
+                        self.notes.right_by_name = notes.unwrap_or_else(|e| {
+                            self.right_status_message = format!("failed to read notes: {e}");
+                            HashMap::new()
+                        });
                         self.notes.right_loaded_for = Some(path);
                         keep_rx = false;
                     }
@@ -1001,13 +1017,8 @@ impl App {
             }
         }
         self.mode = AppMode::Browsing;
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            if let Err(e) = self.refresh_right_panel_entries() {
-                self.set_status(format!("refresh failed: {e}"));
-            }
-        } else {
-            self.refresh_entries_or_status();
-        }
+        self.clear_status();
+        self.refresh_active_panel_entries_or_status();
         self.sync_inactive_panel_if_same_dir();
         // Surface delete failures (e.g. permission denied) instead of silently
         // leaving the item in place; this status takes priority over refresh's.

@@ -217,10 +217,21 @@ pub(crate) fn handle_app_key_event_body(
         AppMode::InternalSearch => return handle_internal_search_key(app, key),
         AppMode::Renaming => match key.code {
             KeyCode::Enter => {
+                if app.input_buffer.is_empty() {
+                    app.set_status("name cannot be empty");
+                    return Ok(KeyDispatchOutcome::ContinueLoop);
+                }
+                app.clear_status();
                 if let Some(old_path) = app.active_selected_entry_path() {
                     let new_path = app.active_panel_dir().join(&app.input_buffer);
-                    if let Err(e) = fs::rename(&old_path, &new_path) {
-                        app.set_status(format!("rename failed: {}", e));
+                    match crate::util::fsops::rename_noreplace(&old_path, &new_path) {
+                        Ok(()) => {}
+                        // Keep the dialog open so the name can be corrected.
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                            app.set_status("target exists: choose another name");
+                            return Ok(KeyDispatchOutcome::ContinueLoop);
+                        }
+                        Err(e) => app.set_status(format!("rename failed: {}", e)),
                     }
                 }
                 app.clear_input_edit();

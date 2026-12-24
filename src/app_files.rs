@@ -263,8 +263,12 @@ impl App {
 
         match result {
             Ok(()) => {
-                let _ = crate::util::cleanup::safe_cleanup_path(input);
-                self.set_status("file protected with age password");
+                match fs::remove_file(input) {
+                    Ok(()) => self.set_status("file protected with age password"),
+                    Err(e) => self.set_status(format!(
+                        "encrypted copy created, but the UNPROTECTED original could not be removed: {e}"
+                    )),
+                }
                 self.refresh_entries_or_status();
                 self.sync_inactive_panel_if_same_dir();
             }
@@ -296,8 +300,12 @@ impl App {
 
         match result {
             Ok(()) => {
-                let _ = crate::util::cleanup::safe_cleanup_path(input);
-                self.set_status("password protection removed");
+                match fs::remove_file(input) {
+                    Ok(()) => self.set_status("password protection removed"),
+                    Err(e) => self.set_status(format!(
+                        "decrypted, but the .age file could not be removed: {e}"
+                    )),
+                }
                 self.refresh_entries_or_status();
                 self.sync_inactive_panel_if_same_dir();
             }
