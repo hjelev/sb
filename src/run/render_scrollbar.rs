@@ -81,14 +81,13 @@ pub(crate) fn render_scrollbar_and_preview(
                     .filter(|n| !n.is_empty())
                     .unwrap_or("Preview")
                     .to_string();
-                let is_symlink = crate::util::classify::is_symlink(&path);
-                let (icon_glyph, icon_style) = App::icon_for_path(
-                    &path,
-                    app.show_icons,
-                    app.nerd_font_active,
-                    is_symlink,
-                    app.active_theme,
-                );
+                // From the list row: drawing must not touch the filesystem.
+                let (icon_glyph, icon_style) = app
+                    .left
+                    .entry_render_cache
+                    .get(app.left.selected_index)
+                    .map(|row| (row.icon_glyph.clone(), row.icon_style))
+                    .unwrap_or_default();
                 let title_width = preview_area.width.saturating_sub(2) as usize;
                 let icon_width = if icon_glyph.is_empty() {
                     0
@@ -152,12 +151,7 @@ pub(crate) fn render_scrollbar_and_preview(
 
             let is_image = app.preview.image_rgb.is_some();
             let wrap = app.preview.wrap && !is_image;
-            let is_directory_preview = app
-                .preview
-                .target_path
-                .as_ref()
-                .map(|path| path.is_dir())
-                .unwrap_or(false);
+            let is_directory_preview = app.preview.target_is_dir;
             // Every content line as styled spans; previews are capped at a
             // few hundred lines, so laying them all out per draw is cheap and
             // gives exact wrapped-row counts and the widest line.

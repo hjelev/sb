@@ -1,6 +1,6 @@
 use crate::ui;
 use crate::util::background::{drain_channel, spawn_worker};
-use crate::{App, DualPanelSide, EntryRenderConfig, PreviewPaneFocus, ViewMode};
+use crate::{App, DualPanelSide, PreviewPaneFocus, ViewMode};
 use crate::{
     FilenameColorMode, PreviewBuildOptions, PreviewContentMsg, PreviewIconSpan, PreviewLineKind,
 };
@@ -129,90 +129,7 @@ impl App {
     }
 
     pub(crate) fn refresh_right_panel_entries(&mut self) -> std::io::Result<()> {
-        let folder_size_cache = if self.size.folder_size_enabled {
-            Some(&self.size.folder_size_cache)
-        } else {
-            None
-        };
-        let entries: Vec<_> = if !self.tree.expansion_levels.is_empty() {
-            let rows = crate::ui::tree::collect_tree_rows_with_expansions(
-                &self.right.dir,
-                self.right.show_hidden,
-                self.right.sort_mode,
-                folder_size_cache,
-                &self.tree.expansion_levels,
-            )?;
-            self.right.tree_row_prefixes = rows.iter().map(|row| row.prefix.clone()).collect();
-            rows.into_iter().map(|row| row.entry).collect()
-        } else {
-            let mut direct_entries: Vec<_> = std::fs::read_dir(&self.right.dir)?
-                .filter_map(|res| res.ok())
-                .filter(|e| self.right.show_hidden || !crate::util::classify::is_hidden_entry(e))
-                .collect();
-            Self::sort_entries_by_mode(
-                &mut direct_entries,
-                self.right.sort_mode,
-                folder_size_cache,
-            );
-            self.right.tree_row_prefixes = vec![String::new(); direct_entries.len()];
-            direct_entries
-        };
-        let mut entries = entries;
-        if let Some(filter) = self.right.folder_filter.as_ref() {
-            let filter_regex = Self::build_path_filter_regex(filter)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-            let keep: Vec<bool> = entries
-                .iter()
-                .map(|entry| {
-                    let name = crate::util::classify::entry_name(entry);
-                    Self::entry_name_matches_path_filter(&name, &filter_regex)
-                })
-                .collect();
-            let mut iter = keep.iter();
-            entries.retain(|_| *iter.next().unwrap_or(&true));
-            if self.right.tree_row_prefixes.len() == keep.len() {
-                let mut iter = keep.iter();
-                self.right
-                    .tree_row_prefixes
-                    .retain(|_| *iter.next().unwrap_or(&true));
-            }
-        }
-        let config = EntryRenderConfig {
-            nerd_font_active: self.nerd_font_active,
-            show_icons: self.show_icons,
-            theme_id: self.active_theme,
-            filename_color_mode: self.filename_color_mode,
-        };
-        let uid_cache = App::build_uid_cache(&entries);
-        let gid_cache = App::build_gid_cache(&entries);
-        self.right.entry_render_cache = entries
-            .iter()
-            .map(|entry| App::build_entry_render_cache(entry, config, &uid_cache, &gid_cache))
-            .collect();
-        self.right.entries = entries;
-        self.recompute_list_aggregates();
-        if self.size.folder_size_enabled {
-            self.apply_cached_folder_size_columns();
-            self.start_folder_size_scan();
-            self.refresh_current_dir_free_space();
-            self.start_current_dir_total_size_scan();
-        } else if self.disable_clock {
-            // Disk pill follows the active panel even without folder sizes.
-            self.refresh_current_dir_free_space();
-        }
-        self.right.marked_indices.clear();
-        self.clear_selected_total_size_state_for(DualPanelSide::Right);
-        if self.right.entries.is_empty() {
-            self.right.selected_index = 0;
-            self.right.table_state.select(None);
-        } else {
-            self.right.selected_index = self.right.selected_index.min(self.right.entries.len() - 1);
-            self.right
-                .table_state
-                .select(Some(self.right.selected_index));
-        }
-        self.request_notes_for_right_panel_once();
-        Ok(())
+        self.refresh_panel_now(DualPanelSide::Right)
     }
 
     pub(crate) fn toggle_preview_mode(&mut self) {
@@ -396,7 +313,14 @@ impl App {
             self.preview.view_key = Some(view_key);
         }
 
-        let stamp = crate::app_model::FileStamp::of(&path);
+        self.preview.target_is_dir = self.left.cursor_on_dir();
+        // This runs on every tick: for a folder on a network, make do with
+        // what its listing said instead of asking the server each time.
+        let stamp = if self.left_is_slow() {
+            self.left.cursor_stamp()
+        } else {
+            crate::app_model::FileStamp::of(&path)
+        };
         if self.preview.target_path.as_ref() == Some(&path)
             && self.preview.target_stamp == stamp
             && (self.preview.pending

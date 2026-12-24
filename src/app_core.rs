@@ -44,6 +44,8 @@ impl App {
                 sort_mode: SortMode::NameAsc,
                 show_hidden: false,
                 folder_filter: None,
+                on_network: false,
+                pending_listing: None,
                 list_scroll_dragging: false,
                 list_scroll_grab_offset: 0,
                 list_last_click: None,
@@ -156,6 +158,8 @@ impl App {
                 sort_mode: SortMode::NameAsc,
                 show_hidden: false,
                 folder_filter: None,
+                on_network: false,
+                pending_listing: None,
                 list_scroll_dragging: false,
                 list_scroll_grab_offset: 0,
                 list_last_click: None,
@@ -284,6 +288,9 @@ impl App {
             || self.copy.total_rx.is_some()
             || self.archive.rx.is_some()
             || self.archive.extract_rx.is_some()
+            || self.left.pending_listing.is_some()
+            || self.right.pending_listing.is_some()
+            || self.size.free_space_rx.is_some()
             || self.search.candidates_rx.is_some()
             || self.search.content_rx.is_some()
             || self.transfer.download_rx.is_some()
@@ -319,6 +326,9 @@ impl App {
     /// before the refresh survives it; actions that should drop a stale
     /// message call [`Self::clear_status`] themselves.
     pub(crate) fn refresh_entries_or_status(&mut self) -> bool {
+        if self.refresh_slow_panel(DualPanelSide::Left, false) {
+            return true;
+        }
         match self.refresh_entries() {
             Ok(()) => true,
             Err(e) => {
@@ -333,6 +343,9 @@ impl App {
     /// Used when something other than the user's own action changed the list,
     /// so the cursor and marks stay on the same items.
     pub(crate) fn refresh_entries_or_report(&mut self) -> bool {
+        if self.refresh_slow_panel(DualPanelSide::Left, true) {
+            return true;
+        }
         let kept = self.left.cursor_and_marks();
         match self.refresh_entries() {
             Ok(()) => {
@@ -346,8 +359,25 @@ impl App {
         }
     }
 
+    /// Right-panel counterpart of [`Self::refresh_entries_or_status`].
+    pub(crate) fn refresh_right_panel_or_status(&mut self) -> bool {
+        if self.refresh_slow_panel(DualPanelSide::Right, false) {
+            return true;
+        }
+        match self.refresh_right_panel_entries() {
+            Ok(()) => true,
+            Err(e) => {
+                self.set_status(format!("refresh failed: {e}"));
+                false
+            }
+        }
+    }
+
     /// Right-panel counterpart of [`Self::refresh_entries_or_report`].
     pub(crate) fn refresh_right_panel_or_report(&mut self) -> bool {
+        if self.refresh_slow_panel(DualPanelSide::Right, true) {
+            return true;
+        }
         let kept = self.right.cursor_and_marks();
         match self.refresh_right_panel_entries() {
             Ok(()) => {
@@ -362,23 +392,7 @@ impl App {
     }
 
     pub(crate) fn try_enter_dir(&mut self, target: PathBuf) {
-        let previous_dir = self.left.dir.clone();
-        let previous_filter = self.left.folder_filter.clone();
-        let changed_dir = target != previous_dir;
-        self.remember_current_selection();
-        self.clear_status();
-        self.left.dir = target;
-        if changed_dir {
-            self.left.folder_filter = None;
-            self.folder_filter_visible = false;
-        }
-        if !self.refresh_entries_or_status() {
-            self.left.dir = previous_dir;
-            self.left.folder_filter = previous_filter;
-        } else {
-            self.restore_selection_for_current_dir();
-            self.request_git_info_for_current_dir_once();
-        }
+        self.enter_dir(DualPanelSide::Left, target, None);
     }
 
     /// The panel actions apply to: the right one only while it is active in
@@ -428,27 +442,6 @@ impl App {
         panel.table_state.select(Some(index));
     }
 
-    pub(crate) fn select_active_entry_named(&mut self, name: &str) {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            self.select_right_entry_named(name);
-        } else {
-            self.select_entry_named(name);
-        }
-    }
-
-    /// Put the active panel's cursor on `path`. Unlike a name, this is exact
-    /// for items inside expanded folders.
-    pub(crate) fn select_active_entry_path(&mut self, path: &std::path::Path) {
-        let index = self
-            .active_panel_state()
-            .entries
-            .iter()
-            .position(|e| e.path() == path);
-        if let Some(index) = index {
-            self.select_active_index(index);
-        }
-    }
-
     /// Open the rename dialog for `path`.
     pub(crate) fn begin_rename(&mut self, path: PathBuf) {
         let current_name = crate::util::classify::display_name(&path);
@@ -496,24 +489,7 @@ impl App {
     }
 
     pub(crate) fn try_enter_dir_on_active_panel(&mut self, target: PathBuf) {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            let previous_dir = self.right.dir.clone();
-            let previous_filter = self.right.folder_filter.clone();
-            // Changing directory clears any active folder filter on the right panel.
-            if target != self.right.dir {
-                self.right.folder_filter = None;
-                self.folder_filter_visible = false;
-            }
-            self.right.dir = target;
-            if let Err(e) = self.refresh_right_panel_entries() {
-                // Stay put: the list still shows the previous folder.
-                self.right.dir = previous_dir;
-                self.right.folder_filter = previous_filter;
-                self.set_status(format!("refresh failed: {e}"));
-            }
-        } else {
-            self.try_enter_dir(target);
-        }
+        self.enter_dir(self.active_side(), target, None);
     }
 
     /// Whether the folder-filter box currently applies to the left/main panel.
@@ -563,20 +539,15 @@ impl App {
         };
         if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
             self.right.folder_filter = new_filter;
-            if let Err(e) = self.refresh_right_panel_entries() {
-                self.set_status(format!("refresh failed: {e}"));
-            }
-            self.right.selected_index = 0;
-            self.right.table_state = TableState::default().with_selected(Some(0));
+            self.refresh_active_filter();
         } else {
             self.left.folder_filter = new_filter;
             self.clear_status();
-            self.refresh_entries_or_status();
-            // Park the cursor on the first match so leaving the box with
-            // Down lands there instead of wherever the cursor was before.
-            self.left.selected_index = 0;
-            self.left.table_state = TableState::default().with_selected(Some(0));
+            self.refresh_active_filter();
         }
+        // Park the cursor on the first match so leaving the box with
+        // Down lands there instead of wherever the cursor was before.
+        self.select_active_first_entry();
     }
 
     /// Hide the folder-filter box and clear the filter on the active panel.
@@ -662,30 +633,6 @@ impl App {
         self.left.table_state.select(Some(index));
     }
 
-    pub(crate) fn select_entry_named(&mut self, name: &str) {
-        if let Some(index) = self
-            .left
-            .entries
-            .iter()
-            .position(|entry| entry.file_name().to_string_lossy() == name)
-        {
-            self.left.selected_index = index;
-            self.left.table_state.select(Some(index));
-        }
-    }
-
-    pub(crate) fn select_right_entry_named(&mut self, name: &str) {
-        if let Some(index) = self
-            .right
-            .entries
-            .iter()
-            .position(|entry| entry.file_name().to_string_lossy() == name)
-        {
-            self.right.selected_index = index;
-            self.right.table_state.select(Some(index));
-        }
-    }
-
     pub(crate) fn try_enter_parent_dir(&mut self) {
         let child_name = self
             .left
@@ -755,9 +702,7 @@ impl App {
             return;
         }
 
-        self.try_enter_dir(base_target);
-        self.left.folder_filter = Some(filter);
-        self.refresh_entries_or_status();
+        self.enter_dir(DualPanelSide::Left, base_target, Some(filter));
         self.mode = AppMode::Browsing;
         self.clear_input_edit();
     }
@@ -851,19 +796,11 @@ impl App {
         self.mode = AppMode::Browsing;
         self.clear_input_edit();
         if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            if let Err(e) = self.refresh_right_panel_entries() {
-                self.set_status(format!("refresh failed: {e}"));
+            if !self.refresh_right_panel_or_status() {
                 return;
             }
-            if let Some(name) = last_created
-                && let Some(index) = self
-                    .right
-                    .entries
-                    .iter()
-                    .position(|entry| entry.file_name().to_string_lossy() == name)
-            {
-                self.right.selected_index = index;
-                self.right.table_state.select(Some(index));
+            if let Some(name) = last_created {
+                self.select_right_entry_named(&name);
             }
         } else {
             self.refresh_entries_or_status();
@@ -905,98 +842,7 @@ impl App {
     }
 
     pub(crate) fn refresh_entries(&mut self) -> io::Result<()> {
-        let folder_size_cache = if self.size.folder_size_enabled {
-            Some(&self.size.folder_size_cache)
-        } else {
-            None
-        };
-        let mut tree_row_prefixes = Vec::new();
-        let mut entries: Vec<_> = if !self.tree.expansion_levels.is_empty() {
-            let rows = ui::tree::collect_tree_rows_with_expansions(
-                &self.left.dir,
-                self.left.show_hidden,
-                self.left.sort_mode,
-                folder_size_cache,
-                &self.tree.expansion_levels,
-            )?;
-            tree_row_prefixes = rows.iter().map(|row| row.prefix.clone()).collect();
-            rows.into_iter().map(|row| row.entry).collect()
-        } else {
-            let mut direct_entries: Vec<_> = fs::read_dir(&self.left.dir)?
-                .filter_map(|res| res.ok())
-                .filter(|e| self.left.show_hidden || !crate::util::classify::is_hidden_entry(e))
-                .collect();
-            Self::sort_entries_by_mode(&mut direct_entries, self.left.sort_mode, folder_size_cache);
-            direct_entries
-        };
-        if let Some(filter) = self.left.folder_filter.as_ref() {
-            let filter_regex = Self::build_path_filter_regex(filter)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-            if !self.tree.expansion_levels.is_empty() {
-                let mut filtered_entries = Vec::new();
-                let mut filtered_prefixes = Vec::new();
-                for (entry, prefix) in entries.into_iter().zip(tree_row_prefixes) {
-                    let name = crate::util::classify::entry_name(&entry);
-                    if Self::entry_name_matches_path_filter(&name, &filter_regex) {
-                        filtered_entries.push(entry);
-                        filtered_prefixes.push(prefix);
-                    }
-                }
-                entries = filtered_entries;
-                tree_row_prefixes = filtered_prefixes;
-            } else {
-                entries.retain(|entry| {
-                    let name = crate::util::classify::entry_name(entry);
-                    Self::entry_name_matches_path_filter(&name, &filter_regex)
-                });
-            }
-        }
-        self.left.entries = entries;
-        self.left.tree_row_prefixes = if !self.tree.expansion_levels.is_empty() {
-            tree_row_prefixes
-        } else {
-            vec![String::new(); self.left.entries.len()]
-        };
-        let config = EntryRenderConfig {
-            nerd_font_active: self.nerd_font_active,
-            show_icons: self.show_icons,
-            theme_id: self.active_theme,
-            filename_color_mode: self.filename_color_mode,
-        };
-        let uid_cache = App::build_uid_cache(&self.left.entries);
-        let gid_cache = App::build_gid_cache(&self.left.entries);
-        self.left.entry_render_cache = self
-            .left
-            .entries
-            .iter()
-            .map(|entry| App::build_entry_render_cache(entry, config, &uid_cache, &gid_cache))
-            .collect();
-        self.apply_cached_folder_size_columns();
-        self.refresh_meta_identity_widths();
-        self.refresh_current_dir_free_space();
-        self.size.folder_size.next_scan_id();
-        self.size.folder_size.clear_rx();
-        self.size.recursive_mtime.clear_rx();
-        self.clear_current_dir_total_size_state();
-        self.clear_selected_total_size_state();
-        self.left.marked_indices.clear();
-
-        if self.left.entries.is_empty() {
-            self.left.selected_index = 0;
-            self.left.table_state.select(None);
-        } else {
-            self.left.selected_index = self.left.selected_index.min(self.left.entries.len() - 1);
-            self.left.table_state.select(Some(self.left.selected_index));
-        }
-
-        if self.size.folder_size_enabled {
-            self.start_folder_size_scan();
-            self.start_current_dir_total_size_scan();
-        }
-        self.start_recursive_mtime_scan();
-        self.request_notes_for_current_dir_once();
-        self.request_notes_for_right_panel_once();
-        Ok(())
+        self.refresh_panel_now(DualPanelSide::Left)
     }
 
     pub(crate) fn request_notes_for_right_panel_once(&mut self) {
@@ -1444,7 +1290,7 @@ impl App {
 }
 
 impl PanelState {
-    fn cursor_and_marks(&self) -> (Option<PathBuf>, HashSet<PathBuf>) {
+    pub(crate) fn cursor_and_marks(&self) -> (Option<PathBuf>, HashSet<PathBuf>) {
         let path_at = |idx: &usize| self.entries.get(*idx).map(|e| e.path());
         (
             path_at(&self.selected_index),
@@ -1452,7 +1298,10 @@ impl PanelState {
         )
     }
 
-    fn restore_cursor_and_marks(&mut self, (cursor, marks): (Option<PathBuf>, HashSet<PathBuf>)) {
+    pub(crate) fn restore_cursor_and_marks(
+        &mut self,
+        (cursor, marks): (Option<PathBuf>, HashSet<PathBuf>),
+    ) {
         for (idx, entry) in self.entries.iter().enumerate() {
             let path = entry.path();
             if marks.contains(&path) {

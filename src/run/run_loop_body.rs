@@ -21,6 +21,8 @@ pub(crate) fn run_tui_body(
         }
         app.pump_archive_progress();
         app.pump_extract_progress();
+        app.pump_listings();
+        app.pump_free_space();
         if app.pump_remote_mount()? {
             terminal.clear()?;
         }

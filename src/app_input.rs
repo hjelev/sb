@@ -17,13 +17,7 @@ impl App {
 
     pub(crate) fn refresh_active_panel_entries_or_status(&mut self) -> bool {
         if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            match self.refresh_right_panel_entries() {
-                Ok(()) => true,
-                Err(e) => {
-                    self.set_status(format!("refresh failed: {}", e));
-                    false
-                }
-            }
+            self.refresh_right_panel_or_status()
         } else {
             self.refresh_entries_or_status()
         }

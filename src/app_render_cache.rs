@@ -21,6 +21,8 @@ pub(crate) struct EntryRenderCache {
     pub(crate) size_bytes: Option<u64>,
     pub(crate) date_col: String,
     pub(crate) modified_unix: Option<u64>,
+    /// A folder, or a link to one.
+    pub(crate) leads_to_dir: bool,
 }
 
 /// Aggregate values for one file list that depend only on the entry set, not on
@@ -220,8 +222,10 @@ impl App {
             None
         };
 
-        let (icon_glyph, icon_style) = Self::icon_for_path(
-            &path,
+        let leads_to_dir = is_dir || (is_symlink && path.is_dir());
+        let (icon_glyph, icon_style) = Self::icon_for_name(
+            path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            leads_to_dir,
             config.show_icons,
             config.nerd_font_active,
             is_symlink,
@@ -379,6 +383,7 @@ impl App {
             size_bytes,
             date_col,
             modified_unix,
+            leads_to_dir,
         }
     }
 

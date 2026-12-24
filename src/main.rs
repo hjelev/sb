@@ -41,6 +41,7 @@ mod app_git;
 mod app_images;
 mod app_init;
 mod app_input;
+mod app_listing;
 mod app_meta;
 mod app_mouse;
 mod app_notes;
@@ -82,6 +83,10 @@ struct PanelState {
     sort_mode: SortMode,
     show_hidden: bool,
     folder_filter: Option<PathInputFilter>,
+    /// The rows shown come from a network file system.
+    on_network: bool,
+    /// Listing still being read from a slow server.
+    pending_listing: Option<app_listing::PendingListing>,
     list_scroll_dragging: bool,
     list_scroll_grab_offset: u16,
     list_last_click: Option<(PathBuf, usize, Instant)>,
@@ -331,6 +336,8 @@ struct PreviewState {
     /// with the file's current stamp means it changed on disk and the preview
     /// must be rebuilt.
     target_stamp: Option<crate::app_model::FileStamp>,
+    /// The previewed item is a folder or a link to one.
+    target_is_dir: bool,
     lines: Vec<String>,
     line_kinds: Vec<PreviewLineKind>,
     footer: Option<String>,
@@ -464,6 +471,8 @@ struct SizeState {
     current_dir_total_size_bytes: Option<u64>,
     current_dir_total_space_bytes: Option<u64>,
     current_dir_free_bytes: Option<u64>,
+    /// Running lookup of the two above: total and free bytes.
+    free_space_rx: Option<Receiver<Option<(u64, u64)>>>,
     recursive_mtime: AsyncJobState<RecursiveMtimeMsg>,
 }
 
@@ -681,6 +690,8 @@ fn main() -> io::Result<()> {
         // Not eprintln!, which panics when the terminal is gone.
         use std::io::Write;
         let _ = writeln!(io::stderr(), "sb: failed to restore terminal: {e}");
+        // Dropping it would report that too, but with eprintln!.
+        std::mem::forget(terminal);
     }
     if result.is_ok() && leave_result.is_ok() {
         let _ = execute!(io::stdout(), TermClear(ClearType::All), MoveTo(0, 0));

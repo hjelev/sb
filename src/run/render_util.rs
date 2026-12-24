@@ -58,12 +58,13 @@ pub(crate) fn build_panel_title(
     title_width: u16,
     style: &TitleStyle,
 ) -> Line<'static> {
-    let is_symlink = crate::util::classify::is_symlink(path);
-    let (folder_icon, folder_icon_style) = App::icon_for_path(
-        path,
+    // Always a folder; drawing must not ask a possibly slow server about it.
+    let (folder_icon, folder_icon_style) = App::icon_for_name(
+        path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+        true,
         style.show_icons,
         style.nerd_font,
-        is_symlink,
+        false,
         style.theme_id,
     );
     let title_inner_width = title_width.saturating_sub(2) as usize;

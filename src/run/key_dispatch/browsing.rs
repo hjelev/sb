@@ -159,8 +159,12 @@ pub(crate) fn handle_browsing_key(
                 if !app.try_leave_archive()
                     && let Some(parent) = app.right.dir.parent()
                 {
-                    app.right.dir = parent.to_path_buf();
-                    app.refresh_right_panel_or_report();
+                    let parent = parent.to_path_buf();
+                    let child = app.right.dir.file_name().map(|n| n.to_os_string());
+                    app.try_enter_dir_on_active_panel(parent);
+                    if let Some(name) = child {
+                        app.select_right_entry_named(&name.to_string_lossy());
+                    }
                 }
                 return Ok(KeyDispatchOutcome::ContinueLoop);
             }
@@ -731,7 +735,7 @@ fn handle_enter_or_right(
             .entries
             .get(app.right.selected_index)
             .map(|e| e.path())
-            && selected_path.is_dir()
+            && app.right.cursor_on_dir()
         {
             app.try_enter_dir_on_active_panel(selected_path);
         }
@@ -751,7 +755,7 @@ fn handle_enter_or_right(
     };
 
     if let Some(selected_path) = selected_path {
-        if selected_path.is_dir() {
+        if app.active_panel_state().cursor_on_dir() {
             app.try_enter_dir_on_active_panel(selected_path);
         } else if App::is_age_protected_file(&selected_path) {
             if !app.integration_active("age") {

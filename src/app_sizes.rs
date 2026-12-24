@@ -1,4 +1,4 @@
-use crate::util::background::{drain_channel, spawn_worker};
+use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use std::{
     collections::HashSet,
     fs, io,
@@ -417,14 +417,19 @@ impl App {
         ))
     }
 
+    /// Look up the free space in the background; asking a server may take
+    /// long. The previous figures stay until then.
     pub(crate) fn refresh_current_dir_free_space(&mut self) {
         let context_dir = self.active_size_context_dir();
-        if let Some((total, free)) = Self::filesystem_space_info(&context_dir) {
-            self.size.current_dir_total_space_bytes = Some(total);
-            self.size.current_dir_free_bytes = Some(free);
-        } else {
-            self.size.current_dir_total_space_bytes = None;
-            self.size.current_dir_free_bytes = None;
+        self.size.free_space_rx = Some(spawn_worker(move |tx| {
+            let _ = tx.send(Self::filesystem_space_info(&context_dir));
+        }));
+    }
+
+    pub(crate) fn pump_free_space(&mut self) {
+        if let Some(space) = pump_once(&mut self.size.free_space_rx) {
+            self.size.current_dir_total_space_bytes = space.map(|(total, _)| total);
+            self.size.current_dir_free_bytes = space.map(|(_, free)| free);
         }
     }
 
@@ -548,28 +553,15 @@ impl App {
     }
 
     pub(crate) fn apply_cached_folder_size_columns(&mut self) {
-        for (idx, entry) in self.left.entries.iter().enumerate() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-
-            if let Some(size) = self.size.folder_size_cache.get(&path).copied() {
-                self.left.entry_render_cache[idx].size_col =
-                    format!("{:>width$}", Self::format_size(size), width = 6);
-                self.left.entry_render_cache[idx].size_bytes = Some(size);
-            }
-        }
-        for (idx, entry) in self.right.entries.iter().enumerate() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-
-            if let Some(size) = self.size.folder_size_cache.get(&path).copied() {
-                self.right.entry_render_cache[idx].size_col =
-                    format!("{:>width$}", Self::format_size(size), width = 6);
-                self.right.entry_render_cache[idx].size_bytes = Some(size);
+        let sizes = &self.size.folder_size_cache;
+        for panel in [&mut self.left, &mut self.right] {
+            for (entry, row) in panel.entries.iter().zip(&mut panel.entry_render_cache) {
+                if row.leads_to_dir
+                    && let Some(size) = sizes.get(&entry.path()).copied()
+                {
+                    row.size_col = format!("{:>width$}", Self::format_size(size), width = 6);
+                    row.size_bytes = Some(size);
+                }
             }
         }
         self.recompute_list_aggregates();

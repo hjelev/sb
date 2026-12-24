@@ -124,18 +124,17 @@ impl App {
     }
 
     pub(crate) fn apply_sort_to_current_entries(&mut self) {
-        if !self.tree.expansion_levels.is_empty() {
+        // Sorting looks at every item again, which a slow server must not
+        // hold up: re-list such a folder like an expanded one.
+        if !self.tree.expansion_levels.is_empty() || self.left_is_slow() {
             let selected_path = self
                 .left
                 .entries
                 .get(self.left.selected_index)
                 .map(|e| e.path());
             self.refresh_entries_or_report();
-            if let Some(path) = selected_path
-                && let Some(idx) = self.left.entries.iter().position(|e| e.path() == path)
-            {
-                self.left.selected_index = idx;
-                self.left.table_state.select(Some(idx));
+            if let Some(path) = selected_path {
+                self.select_left_entry_path(&path);
             }
             return;
         }
