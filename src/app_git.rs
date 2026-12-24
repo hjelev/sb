@@ -6,7 +6,7 @@ use crossterm::{
 };
 use std::{
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -14,6 +14,52 @@ use crate::util::background::{pump_once, spawn_worker};
 use crate::util::command::{CommandBuilder, pipe_git_to_tool};
 use crate::util::tui::{self, ResumeMode};
 use crate::{App, AppMode, GitInfo, GitInfoCache, GitInfoRef};
+
+/// Run one step of the commit/tag flow with the TUI suspended, echoing git's
+/// output so hook and push messages can be read. On failure returns the line
+/// that best states the cause.
+fn git_step(dir: &Path, args: &[&str]) -> Result<(), String> {
+    let out = CommandBuilder::git_command(dir, args).map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    print!("{stdout}{stderr}");
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(git_failure_reason(&stdout, &stderr))
+    }
+}
+
+fn git_failure_reason(stdout: &str, stderr: &str) -> String {
+    let starting_with = |prefixes: &[&str]| {
+        stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| prefixes.iter().any(|p| l.starts_with(p)))
+            .map(str::to_string)
+    };
+    // A rejected push names the ref and cause in "! [rejected] …"; the
+    // "error: failed to push some refs" after it says less.
+    starting_with(&["! ["])
+        .or_else(|| starting_with(&["fatal:", "error:"]))
+        // Hooks print free-form text.
+        .or_else(|| {
+            stderr
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with("hint:"))
+                .map(str::to_string)
+        })
+        // "nothing to commit, working tree clean" goes to stdout, last.
+        .or_else(|| {
+            stdout
+                .lines()
+                .map(str::trim)
+                .rfind(|l| !l.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "no reason given".to_string())
+}
 
 impl App {
     pub(crate) fn pump_git_info(&mut self) {
@@ -295,26 +341,23 @@ impl App {
 
         let mut failed_step: Option<String> = None;
         let mut push_forced = false;
-        let run_step = |args: &[&str], dir: &PathBuf| -> io::Result<bool> {
-            let out = CommandBuilder::git_command(dir, args)?;
-            Ok(out.status.success())
-        };
-
         println!("$ git add --all");
-        if !run_step(&["add", "--all"], &self.left.dir)? {
-            failed_step = Some("git add --all failed".to_string());
+        if let Err(e) = git_step(&self.left.dir, &["add", "--all"]) {
+            failed_step = Some(format!("git add --all failed: {e}"));
         }
 
         if failed_step.is_none() {
             if amend {
                 println!("$ git commit -m \"{}\" --amend", commit_message);
-                if !run_step(&["commit", "-m", commit_message, "--amend"], &self.left.dir)? {
-                    failed_step = Some("git commit --amend failed".to_string());
+                if let Err(e) =
+                    git_step(&self.left.dir, &["commit", "-m", commit_message, "--amend"])
+                {
+                    failed_step = Some(format!("git commit --amend failed: {e}"));
                 }
             } else {
                 println!("$ git commit -m \"{}\"", commit_message);
-                if !run_step(&["commit", "-m", commit_message], &self.left.dir)? {
-                    failed_step = Some("git commit failed".to_string());
+                if let Err(e) = git_step(&self.left.dir, &["commit", "-m", commit_message]) {
+                    failed_step = Some(format!("git commit failed: {e}"));
                 }
             }
         }
@@ -323,22 +366,22 @@ impl App {
             if amend {
                 println!("$ git push origin HEAD -f");
                 push_forced = true;
-                if !run_step(&["push", "origin", "HEAD", "-f"], &self.left.dir)? {
-                    failed_step = Some("git push -f failed".to_string());
+                if let Err(e) = git_step(&self.left.dir, &["push", "origin", "HEAD", "-f"]) {
+                    failed_step = Some(format!("git push -f failed: {e}"));
                 }
             } else {
                 println!("$ git push origin HEAD");
-                if !run_step(&["push", "origin", "HEAD"], &self.left.dir)? {
+                if let Err(push_error) = git_step(&self.left.dir, &["push", "origin", "HEAD"]) {
                     println!("git push failed, pulling with --rebase and retrying...");
                     println!("$ git pull --rebase");
-                    if !run_step(&["pull", "--rebase"], &self.left.dir)? {
-                        failed_step = Some(
-                            "git pull --rebase failed (resolve conflicts manually)".to_string(),
-                        );
+                    if let Err(e) = git_step(&self.left.dir, &["pull", "--rebase"]) {
+                        failed_step = Some(format!(
+                            "git push failed: {push_error}; pull --rebase failed (resolve conflicts manually): {e}"
+                        ));
                     } else {
                         println!("$ git push origin HEAD");
-                        if !run_step(&["push", "origin", "HEAD"], &self.left.dir)? {
-                            failed_step = Some("git push failed".to_string());
+                        if let Err(e) = git_step(&self.left.dir, &["push", "origin", "HEAD"]) {
+                            failed_step = Some(format!("git push failed: {e}"));
                         }
                     }
                 }
@@ -404,22 +447,17 @@ impl App {
     pub(crate) fn run_git_tag_and_push(&mut self, tag: &str) -> io::Result<()> {
         let _tui = tui::suspend(ResumeMode::Plain)?;
 
-        let run_step = |args: &[&str], dir: &PathBuf| -> io::Result<bool> {
-            let out = CommandBuilder::git_command(dir, args)?;
-            Ok(out.status.success())
-        };
-
         let mut failed_step: Option<String> = None;
 
         println!("$ git tag {}", tag);
-        if !run_step(&["tag", tag], &self.left.dir)? {
-            failed_step = Some("git tag failed".to_string());
+        if let Err(e) = git_step(&self.left.dir, &["tag", tag]) {
+            failed_step = Some(format!("git tag failed: {e}"));
         }
 
         if failed_step.is_none() {
             println!("$ git push origin {}", tag);
-            if !run_step(&["push", "origin", tag], &self.left.dir)? {
-                failed_step = Some("git push tag failed".to_string());
+            if let Err(e) = git_step(&self.left.dir, &["push", "origin", tag]) {
+                failed_step = Some(format!("git push tag failed: {e}"));
             }
         }
 
@@ -441,5 +479,33 @@ impl App {
         self.git.info_cache = None;
         self.request_git_info_for_current_dir_once();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::git_failure_reason;
+
+    #[test]
+    fn git_failure_reason_picks_the_cause() {
+        let push = "To /srv/r.git\n ! [rejected]  HEAD -> master (fetch first)\n\
+                    error: failed to push some refs\nhint: Updates were rejected\n";
+        assert_eq!(
+            git_failure_reason("", push),
+            "! [rejected]  HEAD -> master (fetch first)"
+        );
+        assert_eq!(
+            git_failure_reason("", "warning: x\nfatal: no remote\n"),
+            "fatal: no remote"
+        );
+        assert_eq!(
+            git_failure_reason("checked\n", "\nlint failed\n"),
+            "lint failed"
+        );
+        assert_eq!(
+            git_failure_reason("On branch master\nnothing to commit\n", ""),
+            "nothing to commit"
+        );
+        assert_eq!(git_failure_reason("", ""), "no reason given");
     }
 }

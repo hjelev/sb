@@ -5,9 +5,8 @@ use crate::{
     FilenameColorMode, PreviewBuildOptions, PreviewContentMsg, PreviewIconSpan, PreviewLineKind,
 };
 use crossterm::cursor::MoveTo;
-use crossterm::event::{self, Event, KeyCode};
 use crossterm::execute;
-use crossterm::terminal::{Clear as TermClear, ClearType, disable_raw_mode, enable_raw_mode};
+use crossterm::terminal::{Clear as TermClear, ClearType};
 use ratatui::prelude::*;
 use std::fs;
 use std::io::{self, Read};
@@ -1601,30 +1600,11 @@ impl App {
         Some(lines)
     }
 
-    pub(crate) fn preview_json_with_jnv(path: &PathBuf) -> io::Result<bool> {
-        let mut child = Command::new("jnv").arg(path).spawn();
-        if let Ok(ref mut proc) = child {
-            println!("Viewing JSON: {}", path.display());
-            println!("Press q, Esc, or Left to close preview.");
-            enable_raw_mode()?;
-            loop {
-                if proc.try_wait()?.is_some() {
-                    break;
-                }
-                if event::poll(Duration::from_millis(120))?
-                    && let Event::Key(k) = event::read()?
-                    && matches!(k.code, KeyCode::Char('q') | KeyCode::Esc | KeyCode::Left)
-                {
-                    let _ = proc.kill();
-                    let _ = proc.wait();
-                    break;
-                }
-            }
-            disable_raw_mode()?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+    pub(crate) fn preview_json_with_jnv(path: &PathBuf) -> io::Result<()> {
+        let mut child = Command::new("jnv").arg(path).spawn()?;
+        println!("Viewing JSON: {}", path.display());
+        println!("Press q, Esc, or Left to close preview.");
+        crate::util::tui::wait_child_or_stop_key(&mut child)
     }
 
     pub(crate) fn preview_single_image_with_tool(path: &PathBuf, tool: &str) -> bool {
@@ -1653,37 +1633,15 @@ IFS= read -rsn1 _
             .unwrap_or(false)
     }
 
-    pub(crate) fn preview_cast_with_asciinema(path: &PathBuf) -> io::Result<bool> {
+    pub(crate) fn preview_cast_with_asciinema(path: &PathBuf) -> io::Result<()> {
         execute!(io::stdout(), TermClear(ClearType::All), MoveTo(0, 0))?;
-
-        let mut child = match Command::new("asciinema")
+        let mut child = Command::new("asciinema")
             .arg("play")
             .arg(path)
             .stdin(Stdio::null())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(_) => return Ok(false),
-        };
-
+            .spawn()?;
         println!("Playing cast: {}", path.display());
-        println!("Press q or Esc to stop playback.");
-
-        enable_raw_mode()?;
-        loop {
-            if child.try_wait()?.is_some() {
-                break;
-            }
-            if event::poll(Duration::from_millis(120))?
-                && let Event::Key(k) = event::read()?
-                && matches!(k.code, KeyCode::Char('q') | KeyCode::Esc)
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-        }
-        disable_raw_mode()?;
-        Ok(true)
+        println!("Press q, Esc, or Left to stop playback.");
+        crate::util::tui::wait_child_or_stop_key(&mut child)
     }
 }

@@ -1002,18 +1002,16 @@ impl App {
     }
 
     pub(crate) fn confirm_delete_selected_targets(&mut self) {
-        let to_delete = self.delete_targets();
+        // Delete exactly what the dialog listed, not the current selection.
+        let to_delete = std::mem::take(&mut self.confirm_delete.targets);
         let mut failed = 0usize;
-        let mut last_err: Option<String> = None;
-        for path in to_delete {
-            let result = if path.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
-            if let Err(e) = result {
+        let mut first_err: Option<String> = None;
+        for target in to_delete {
+            if let Err(e) = crate::util::fsops::remove_entry(&target.path) {
                 failed += 1;
-                last_err = Some(e.to_string());
+                first_err.get_or_insert_with(|| {
+                    format!("{}: {e}", crate::util::classify::display_name(&target.path))
+                });
             }
         }
         self.mode = AppMode::Browsing;
@@ -1022,7 +1020,7 @@ impl App {
         self.sync_inactive_panel_if_same_dir();
         // Surface delete failures (e.g. permission denied) instead of silently
         // leaving the item in place; this status takes priority over refresh's.
-        if let Some(err) = last_err {
+        if let Some(err) = first_err {
             self.set_status(format!("delete failed for {} item(s): {}", failed, err));
         }
     }

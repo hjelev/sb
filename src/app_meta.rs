@@ -106,11 +106,18 @@ impl App {
             let mut changed = 0usize;
             let mut skipped_dirs = 0usize;
             let mut failed = 0usize;
+            let mut first_error: Option<String> = None;
+            let mut record = |path: &std::path::Path, e: std::io::Error| {
+                first_error.get_or_insert_with(|| {
+                    format!("{}: {e}", crate::util::classify::display_name(path))
+                });
+            };
 
             for path in targets {
                 let meta = match fs::metadata(&path) {
                     Ok(m) => m,
-                    Err(_) => {
+                    Err(e) => {
+                        record(&path, e);
                         failed += 1;
                         continue;
                     }
@@ -130,10 +137,12 @@ impl App {
 
                 let mut perms = meta.permissions();
                 perms.set_mode(new_mode);
-                if fs::set_permissions(&path, perms).is_ok() {
-                    changed += 1;
-                } else {
-                    failed += 1;
+                match fs::set_permissions(&path, perms) {
+                    Ok(()) => changed += 1,
+                    Err(e) => {
+                        record(&path, e);
+                        failed += 1;
+                    }
                 }
             }
 
@@ -142,17 +151,18 @@ impl App {
                 self.sync_inactive_panel_if_same_dir();
             }
 
-            if changed > 0 && failed == 0 && skipped_dirs == 0 {
+            if let Some(error) = first_error {
+                self.set_status(format!(
+                    "toggled {changed} file(s), skipped {skipped_dirs} dir(s), {failed} failed: {error}"
+                ));
+            } else if changed > 0 && skipped_dirs == 0 {
                 self.set_status(format!("toggled executable bit on {} file(s)", changed));
             } else if changed > 0 {
                 self.set_status(format!(
-                    "toggled {} file(s), skipped {} dir(s), {} failed",
-                    changed, skipped_dirs, failed
+                    "toggled {changed} file(s), skipped {skipped_dirs} dir(s)"
                 ));
-            } else if skipped_dirs > 0 && failed == 0 {
-                self.set_status("no files changed (directories skipped)");
             } else {
-                self.set_status("failed to toggle executable permissions");
+                self.set_status("no files changed (directories skipped)");
             }
         }
     }

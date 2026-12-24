@@ -436,27 +436,27 @@ impl App {
         }
     }
 
-    pub(crate) fn unmount_ssh_mount_by_alias(&mut self, alias: &str) -> bool {
-        let Some(idx) = self
+    pub(crate) fn unmount_ssh_mount_by_alias(&mut self, alias: &str) -> io::Result<()> {
+        let idx = self
             .remote
             .ssh_mounts
             .iter()
             .rposition(|m| m.host_alias == alias)
-        else {
-            return false;
-        };
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not mounted"))?;
 
-        let mount = self.remote.ssh_mounts.remove(idx);
-        crate::util::cleanup::unregister_mount(&mount.mount_path);
-        if self.left.dir == mount.mount_path || self.left.dir.starts_with(&mount.mount_path) {
-            self.left.dir = mount.return_dir.clone();
+        let mount_path = self.remote.ssh_mounts[idx].mount_path.clone();
+        if self.left.dir.starts_with(&mount_path) {
+            self.left.dir = self.remote.ssh_mounts[idx].return_dir.clone();
             self.clear_status();
             self.refresh_entries_or_status();
         }
 
-        let _ = CommandBuilder::unmount_archive(&mount.mount_path);
-        let _ = fs::remove_dir(&mount.mount_path);
-        true
+        // On failure the mount stays tracked, so it can be retried.
+        CommandBuilder::unmount_archive(&mount_path)?;
+        self.remote.ssh_mounts.remove(idx);
+        crate::util::cleanup::unregister_mount(&mount_path);
+        let _ = fs::remove_dir(&mount_path);
+        Ok(())
     }
 
     pub(crate) fn open_ssh_shell_session(&mut self, host: &SshHost) -> io::Result<()> {

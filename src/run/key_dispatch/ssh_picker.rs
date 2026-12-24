@@ -1,6 +1,23 @@
 use super::*;
 use crate::util::tui::{self, ResumeMode};
 
+/// The mount tool explains a failure on the plain screen, which resuming the
+/// TUI wipes; wait for Enter so it can be read. (Its stderr isn't captured:
+/// that could hide passphrase and security-key prompts.)
+fn hold_screen_on_error(result: &io::Result<()>) {
+    if let Err(e) = result {
+        println!("\n{e}\nPress Enter to return to shell buddy...");
+        let _ = io::stdin().read_line(&mut String::new());
+    }
+}
+
+fn unmount_remote(app: &mut App, alias: &str) {
+    match app.unmount_ssh_mount_by_alias(alias) {
+        Ok(()) => app.set_status(format!("unmounted {alias}")),
+        Err(e) => app.set_status(format!("unmount failed for {alias}: {e}")),
+    }
+}
+
 pub(crate) fn handle_ssh_picker_key(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
@@ -36,7 +53,9 @@ pub(crate) fn handle_ssh_picker_key(
                         } else {
                             let result = {
                                 let _tui = tui::suspend(ResumeMode::Plain)?;
-                                app.mount_ssh_host(&host)
+                                let result = app.mount_ssh_host(&host);
+                                hold_screen_on_error(&result);
+                                result
                             };
                             terminal.clear()?;
                             if let Err(e) = result {
@@ -54,7 +73,9 @@ pub(crate) fn handle_ssh_picker_key(
                             let result = {
                                 let _tui = tui::suspend(ResumeMode::Plain)?;
                                 println!("Connecting to rclone remote: {}…", name);
-                                app.mount_rclone_remote(&name, &rtype)
+                                let result = app.mount_rclone_remote(&name, &rtype);
+                                hold_screen_on_error(&result);
+                                result
                             };
                             terminal.clear()?;
                             if let Err(e) = result {
@@ -95,18 +116,10 @@ pub(crate) fn handle_ssh_picker_key(
             if let Some(entry) = app.remote.entries.get(app.remote.picker_selection).cloned() {
                 match entry {
                     RemoteEntry::Ssh(host) => {
-                        if app.unmount_ssh_mount_by_alias(&host.alias) {
-                            app.set_status(format!("unmounted {}", host.alias));
-                        } else {
-                            app.set_status(format!("not mounted: {}", host.alias));
-                        }
+                        unmount_remote(app, &host.alias);
                     }
                     RemoteEntry::Rclone { name, .. } => {
-                        if app.unmount_ssh_mount_by_alias(&name) {
-                            app.set_status(format!("unmounted {}", name));
-                        } else {
-                            app.set_status(format!("not mounted: {}", name));
-                        }
+                        unmount_remote(app, &name);
                     }
                     RemoteEntry::ArchiveMount {
                         mount_path,

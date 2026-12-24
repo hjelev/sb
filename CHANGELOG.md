@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Failed transfers, extractions, archive creation and organize runs say why they failed.
 - Failing to save a setting is reported.
 - Error messages such as "rename failed" are no longer cleared by the directory refresh that follows.
+- Git commit, push and tag failures show git's own output and the reason.
+- Deleting removes exactly the items listed in the confirmation, and a failure names the item.
+- A failed SSH/rclone unmount is reported and can be retried; a failed mount leaves the tool's message on screen until Enter is pressed.
+- The decrypted copy of a previewed `.age` file is removed even if the viewer fails.
+- Failures to start a shell or viewer, or to toggle the executable bit, are reported with the reason.
 
 ## [0.14.0] - 2026-12-20
 

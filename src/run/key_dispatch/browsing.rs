@@ -304,8 +304,8 @@ fn dispatch_action(
             app.begin_note_edit();
         }
         Action::DropShell => {
-            let _ = app.drop_to_shell();
-            let _ = terminal.clear();
+            app.drop_to_shell()?;
+            terminal.clear()?;
         }
         Action::Copy => {
             if app.is_dual_panel_mode() {
@@ -825,7 +825,9 @@ fn handle_enter_or_right(
                 execute!(io::stdout(), TermClear(ClearType::All), MoveTo(0, 0))?;
                 let mut cmd = Command::new("timg");
                 cmd.args(["-C", "--loops=1"]).arg(&selected_path);
-                let _ = crate::util::command::status_ignoring_sigint(&mut cmd);
+                if let Err(msg) = crate::util::command::run_interactive(&mut cmd) {
+                    app.set_status(msg);
+                }
             }
             App::drain_pending_terminal_events();
             terminal.clear()?;
@@ -849,7 +851,9 @@ fn handle_enter_or_right(
                 // Explicit --color skips mmdflux's OSC 11 tty query,
                 // whose reply `less` would swallow, hanging mmdflux.
                 cmd.args(["--color", "always"]).arg(&selected_path);
-                let _ = crate::util::command::pipe_to_pager(cmd);
+                if !crate::util::command::pipe_to_pager(cmd) {
+                    app.set_status("failed to show the file with mmdflux");
+                }
             }
             terminal.clear()?;
         } else if App::is_html_file(&selected_path) && app.integration_active("links") {
@@ -866,7 +870,9 @@ fn handle_enter_or_right(
             {
                 let _tui = tui::suspend(ResumeMode::Plain)?;
                 execute!(io::stdout(), TermClear(ClearType::All), MoveTo(0, 0))?;
-                let _ = App::preview_json_with_jnv(&selected_path);
+                if let Err(e) = App::preview_json_with_jnv(&selected_path) {
+                    app.set_status(format!("jnv: {e}"));
+                }
             }
             terminal.clear()?;
         } else if App::is_delimited_text_file(&selected_path) && app.integration_active("csvlens") {
@@ -895,12 +901,13 @@ fn handle_enter_or_right(
                 } else {
                     ("sox", &["-d"])
                 };
-                let mut child = crate::util::command::spawn_detached(player, &selected_path, extra);
-
-                if let Ok(ref mut proc) = child {
-                    println!("Playing: {}", selected_path.display());
-                    println!("Press q, Esc, or Left to stop playback.");
-                    tui::wait_child_or_stop_key(proc)?;
+                match crate::util::command::spawn_detached(player, &selected_path, extra) {
+                    Ok(mut child) => {
+                        println!("Playing: {}", selected_path.display());
+                        println!("Press q, Esc, or Left to stop playback.");
+                        tui::wait_child_or_stop_key(&mut child)?;
+                    }
+                    Err(e) => app.set_status(format!("{player}: {e}")),
                 }
             }
 
@@ -920,7 +927,9 @@ fn handle_enter_or_right(
         } else if App::is_cast_file(&selected_path) && app.integration_active("asciinema") {
             {
                 let _tui = tui::suspend(ResumeMode::Plain)?;
-                let _ = App::preview_cast_with_asciinema(&selected_path)?;
+                if let Err(e) = App::preview_cast_with_asciinema(&selected_path) {
+                    app.set_status(format!("asciinema: {e}"));
+                }
             }
 
             terminal.clear()?;
@@ -930,7 +939,9 @@ fn handle_enter_or_right(
                 if App::is_binary_file(&selected_path) && app.integration_active("hexyl") {
                     let mut cmd = Command::new("hexyl");
                     cmd.arg(&selected_path);
-                    let _ = crate::util::command::pipe_to_pager(cmd);
+                    if !crate::util::command::pipe_to_pager(cmd) {
+                        app.set_status("failed to show the file with hexyl");
+                    }
                 } else if app.integration_active("bat") {
                     let bat_cmd = App::bat_tool().unwrap_or_else(|| "bat".to_string());
                     if let Err(msg) = crate::util::command::run_interactive(

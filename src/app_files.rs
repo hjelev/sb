@@ -318,6 +318,8 @@ impl App {
         let _tui = tui::suspend(ResumeMode::Cleared)?;
         let decrypted = Self::age_decrypt_file_interactive(input, &tmp_path);
 
+        // No `?` from here to the cleanup below: it would leave the decrypted
+        // copy behind.
         let mut shown = false;
         if decrypted.is_ok() {
             if Self::is_image_file(&tmp_path) && self.integration_active("timg") {
@@ -344,7 +346,7 @@ impl App {
                     .map(|s| s.success())
                     .unwrap_or(false);
             } else if Self::is_json_file(&tmp_path) && self.integration_active("jnv") {
-                shown = Self::preview_json_with_jnv(&tmp_path)?;
+                shown = Self::preview_json_with_jnv(&tmp_path).is_ok();
             } else if Self::is_delimited_text_file(&tmp_path) && self.integration_active("csvlens")
             {
                 shown = Command::new("csvlens")
@@ -373,11 +375,10 @@ impl App {
                 if let Ok(ref mut proc) = child {
                     println!("Playing decrypted audio: {}", input.display());
                     println!("Press q, Esc, or Left to stop playback.");
-                    tui::wait_child_or_stop_key(proc)?;
-                    shown = true;
+                    shown = tui::wait_child_or_stop_key(proc).is_ok();
                 }
             } else if Self::is_cast_file(&tmp_path) && self.integration_active("asciinema") {
-                shown = Self::preview_cast_with_asciinema(&tmp_path)?;
+                shown = Self::preview_cast_with_asciinema(&tmp_path).is_ok();
             } else if Self::is_excel_file(&tmp_path) && self.integration_active("xleak") {
                 shown = Command::new("xleak")
                     .arg("-i")
@@ -426,6 +427,13 @@ impl App {
         if let Err(e) = decrypted {
             self.set_status(format!("decrypt failed: {}", e));
             return Ok(false);
+        }
+        // The archive listing sets its own message.
+        if !shown && !Self::is_supported_archive(&tmp_path) {
+            self.set_status(format!(
+                "failed to preview {}",
+                crate::util::classify::display_name(input)
+            ));
         }
         Ok(shown)
     }

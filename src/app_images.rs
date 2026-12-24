@@ -933,7 +933,14 @@ impl App {
 
         let mut idx = images.iter().position(|p| *p == start_path).unwrap_or(0);
 
-        let result_file = crate::util::tmp::private_file(&format!("sbrs_{tool_tag}_sel_"), "")?;
+        let result_file = match crate::util::tmp::private_file(&format!("sbrs_{tool_tag}_sel_"), "")
+        {
+            Ok(path) => path,
+            Err(e) => {
+                self.set_status(format!("failed to create temporary file: {e}"));
+                return Ok(());
+            }
+        };
 
         let _tui = tui::suspend(ResumeMode::Plain)?;
 

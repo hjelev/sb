@@ -289,11 +289,15 @@ impl App {
 
     pub(crate) fn drop_to_shell(&mut self) -> io::Result<()> {
         let shell = Self::login_shell();
-        {
+        let status = {
             let _tui = tui::suspend_showing_cursor(ResumeMode::Cleared)?;
-            let _ = Command::new(&shell).current_dir(&self.left.dir).status();
+            Command::new(&shell).current_dir(&self.left.dir).status()
+        };
+        // Its exit code is just that of the last command typed.
+        match status {
+            Ok(_) => self.set_status("returned from shell"),
+            Err(e) => self.set_status(format!("failed to start {shell}: {e}")),
         }
-        self.set_status("returned from shell");
         self.refresh_entries_or_status();
         self.sync_inactive_panel_if_same_dir();
         Ok(())
