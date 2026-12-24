@@ -227,7 +227,10 @@ pub(crate) fn handle_app_key_event_body(
                     // The item may sit in an expanded subfolder: keep it there.
                     let new_path = old_path.with_file_name("").join(&app.input_buffer);
                     match crate::util::fsops::rename_noreplace(&old_path, &new_path) {
-                        Ok(()) => renamed = Some(new_path),
+                        Ok(()) => {
+                            app.follow_moved_in_clipboard(&old_path, &new_path);
+                            renamed = Some(new_path);
+                        }
                         // Keep the dialog open so the name can be corrected.
                         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                             app.set_status("target exists: choose another name");

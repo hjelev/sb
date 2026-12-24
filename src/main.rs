@@ -107,6 +107,7 @@ struct CopyOperation {
     started_at: Option<Instant>,
     item_name: String,
     current_src: Option<PathBuf>,
+    current_dest: Option<PathBuf>,
     from_remote: bool,
 }
 

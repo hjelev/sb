@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dual panel: fuzzy and content search select the result in the active panel, the rename dialog names the right file, unmounting also leaves the mount in the right panel, and a folder that can't be opened there no longer changes the panel's path.
 - Connecting to an SSH host or rclone remote no longer blocks sb: it runs in the background and can be cancelled with `u` in the Remote Mounts list. The terminal is handed over only when the server asks for a password or about its host key, and failures show ssh's own reason.
 - SSH hosts are mounted by their alias, so all their settings in `~/.ssh/config` apply (e.g. `ProxyJump`). A mount whose connection died reports errors after about a minute instead of hanging forever.
+- Items stay in the clipboard after being moved or renamed and can be pasted again; the second paste used to fail because it looked for them in the old place.
 - Content search (`g`) without `fzf` opens the built-in search instead of jumping to an arbitrary file.
 - Links to parent folders no longer repeat endlessly in the tree or fill the search index, and typing in content search stops the previous query.
 

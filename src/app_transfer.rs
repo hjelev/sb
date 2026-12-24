@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Instant,
 };
@@ -10,6 +10,17 @@ use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use crate::util::fsops;
 use crate::util::tui::{self, ResumeMode};
 use crate::{App, AppMode, CopyProgressMsg, DualPanelSide, util};
+
+/// Where `path` is after `old` became `new`; `None` if it wasn't affected.
+fn path_after_move(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(old).ok()?;
+    // Joining an empty path would add a trailing slash.
+    Some(if rest.as_os_str().is_empty() {
+        new.to_path_buf()
+    } else {
+        new.join(rest)
+    })
+}
 
 impl App {
     pub(crate) fn is_path_inside_remote_mount(&self, path: &PathBuf) -> bool {
@@ -127,6 +138,16 @@ impl App {
     pub(crate) fn pump_copy_total_prescan(&mut self) {
         if let Some(total) = pump_once(&mut self.copy.total_rx) {
             self.copy.total_bytes = total;
+        }
+    }
+
+    /// Keep the clipboard pointing at an item that moved from `old` to `new`,
+    /// so that it can be pasted again.
+    pub(crate) fn follow_moved_in_clipboard(&mut self, old: &Path, new: &Path) {
+        for path in &mut self.clipboard {
+            if let Some(moved) = path_after_move(path, old, new) {
+                *path = moved;
+            }
         }
     }
 
@@ -392,6 +413,7 @@ impl App {
         self.copy.job_total_bytes = 0;
         self.copy.item_name = display_name;
         self.copy.current_src = Some(src.clone());
+        self.copy.current_dest = Some(dest.clone());
         self.copy.from_remote = self.is_path_inside_remote_mount(&src);
         self.update_copy_status();
 
@@ -444,10 +466,20 @@ impl App {
             self.copy.rx = None;
             match result {
                 Ok(()) => {
-                    if self.transfer.paste_move_mode
+                    let removed = if self.transfer.paste_move_mode
                         && let Some(src) = self.copy.current_src.take()
-                        && let Err(e) = fsops::remove_entry(&src)
                     {
+                        let removed = fsops::remove_entry(&src);
+                        if removed.is_ok()
+                            && let Some(dest) = self.copy.current_dest.take()
+                        {
+                            self.follow_moved_in_clipboard(&src, &dest);
+                        }
+                        removed
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(e) = removed {
                         let name = self.copy.item_name.clone();
                         self.record_transfer_failure(
                             &name,
@@ -521,6 +553,7 @@ impl App {
         if self.transfer.paste_move_mode {
             match fsops::try_move(&src, &dest) {
                 Ok(true) => {
+                    self.follow_moved_in_clipboard(&src, &dest);
                     self.transfer.paste_ok_items += 1;
                     self.refresh_entries_or_report();
                     if self.is_dual_panel_mode() {
@@ -602,5 +635,19 @@ impl App {
                 self.transfer.paste_ok_items, self.transfer.paste_failed_items, reason
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_after_move_follows_the_item_and_its_contents() {
+        let moved = |p: &str| path_after_move(Path::new(p), Path::new("/a/dir"), Path::new("/b/x"));
+        assert_eq!(moved("/a/dir").unwrap().as_os_str(), "/b/x");
+        assert_eq!(moved("/a/dir/in/f").unwrap().as_os_str(), "/b/x/in/f");
+        assert_eq!(moved("/a/dir2"), None);
+        assert_eq!(moved("/a"), None);
     }
 }
