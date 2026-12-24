@@ -33,7 +33,8 @@ impl App {
             self.set_status("archive creation in progress");
             return;
         }
-        if self.copy.rx.is_some() {
+        // paste_target_dir stays set while an item waits to be renamed.
+        if self.copy.rx.is_some() || self.transfer.paste_target_dir.is_some() {
             self.set_status("copy already in progress");
             return;
         }
@@ -118,6 +119,8 @@ impl App {
             }
         };
 
+        // Refreshes during the transfer keep marks, so drop the used ones now.
+        self.active_panel_state_mut().marked_indices.clear();
         self.begin_transfer_from_sources(sources, target_dir, move_mode);
     }
 
@@ -407,6 +410,14 @@ impl App {
 
     pub(crate) fn pump_copy_progress(&mut self) {
         if self.copy.rx.is_none() {
+            // A name conflict came up while another dialog was open: ask now.
+            if self.mode == AppMode::Browsing
+                && self.transfer.paste_current_src.is_none()
+                && !self.transfer.paste_queue.is_empty()
+            {
+                self.advance_paste_queue();
+                self.needs_redraw = true;
+            }
             return;
         }
 
@@ -546,6 +557,12 @@ impl App {
             let dest = target_dir.join(&name);
             // symlink_metadata: a dangling symlink occupies the name too.
             if fs::symlink_metadata(&dest).is_ok() {
+                if self.mode != AppMode::Browsing {
+                    // Don't take over a dialog the user is typing in; see
+                    // `pump_copy_progress`.
+                    self.transfer.paste_queue.push_front(src);
+                    return;
+                }
                 self.transfer.paste_current_src = Some(src);
                 self.begin_input_edit(AppMode::PasteRenaming, name);
                 self.set_status("target exists: edit name and press Enter");
@@ -560,12 +577,10 @@ impl App {
         self.transfer.paste_current_src = None;
         self.transfer.paste_move_mode = false;
         self.transfer.paste_target_dir = None;
-        self.clear_input_edit();
-        self.mode = AppMode::Browsing;
         self.copy.started_at = None;
         self.copy.total_rx = None;
         self.copy.current_src = None;
-        self.refresh_entries_or_status();
+        self.refresh_entries_or_report();
         if self.is_dual_panel_mode() {
             self.refresh_right_panel_or_report();
         }

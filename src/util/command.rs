@@ -558,10 +558,16 @@ fn searched_in_path(cmd: &Command) -> bool {
 /// Detached from the tty, so a tool that wants to ask something (e.g. `unzip`
 /// for a password) fails instead of prompting over the TUI.
 pub fn run_captured(cmd: &mut Command) -> Result<(), String> {
+    run_captured_allowing(cmd, None)
+}
+
+/// [`run_captured`], also treating exit code `ok_code` as success.
+pub fn run_captured_allowing(cmd: &mut Command, ok_code: Option<i32>) -> Result<(), String> {
     detach_from_tty(cmd);
     let tool = program_name(cmd);
     let via_path = searched_in_path(cmd);
     match cmd.stdin(Stdio::null()).stdout(Stdio::null()).output() {
+        Ok(out) if ok_code.is_some() && out.status.code() == ok_code => Ok(()),
         Ok(out) => describe_exit(&tool, via_path, Ok(out.status))
             .map_err(|exit| first_message_line(&out.stderr).unwrap_or(exit)),
         Err(e) => describe_exit(&tool, via_path, Err(e)),
@@ -700,9 +706,11 @@ impl CommandBuilder {
                     .arg(url);
             }
             "curl" => {
-                cmd.args(["--location", "--fail", "--output"])
+                // --globoff: brackets in a URL are part of it, not a range.
+                cmd.args(["--location", "--fail", "--globoff", "--output"])
                     .arg(output_path)
                     .arg("--progress-bar")
+                    .arg("--url")
                     .arg(url);
             }
             other => return Err(format!("unsupported download tool: {}", other)),
@@ -710,11 +718,39 @@ impl CommandBuilder {
         Ok(())
     }
 
+    /// Download `url` and put it at `output_path` once complete, so a failed
+    /// download neither leaves a partial file nor destroys an existing one.
+    pub fn download_with_progress<F>(
+        tool: &str,
+        url: &str,
+        output_path: &Path,
+        on_progress: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(&str),
+    {
+        let dir = output_path.parent().ok_or("no target folder")?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".sbrs_download_");
+        // Normal new-file permissions (the umask still applies), not 0600.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o666));
+        }
+        let tmp = builder
+            .tempfile_in(dir)
+            .map_err(|e| e.to_string())?
+            .into_temp_path();
+        Self::download_to(tool, url, &tmp, on_progress)?;
+        tmp.persist(output_path).map_err(|e| e.error.to_string())
+    }
+
     /// Download from `url` to `output_path` using `wget` or `curl`, streaming stderr for progress.
     ///
     /// `on_progress` receives a short snippet suitable for a status/footer line. Callbacks are
     /// throttled and coalesced so callers can forward them to a UI without flooding.
-    pub fn download_with_progress<F>(
+    fn download_to<F>(
         tool: &str,
         url: &str,
         output_path: &Path,
@@ -749,6 +785,7 @@ impl CommandBuilder {
         let mut cmd = Command::new(tool);
         Self::apply_download_args(&mut cmd, tool, url, output_path)?;
 
+        cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::null());
         cmd.stderr(Stdio::piped());
 
@@ -779,7 +816,11 @@ impl CommandBuilder {
                     let chunk = String::from_utf8_lossy(&read_buf[..n]);
                     err_accum.push_str(&chunk);
                     if err_accum.len() > 48 * 1024 {
-                        err_accum.drain(..err_accum.len().saturating_sub(48 * 1024));
+                        let mut cut = err_accum.len().saturating_sub(48 * 1024);
+                        while !err_accum.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        err_accum.drain(..cut);
                     }
 
                     if let Some(s) = stderr_progress_tail(&raw_buf) {

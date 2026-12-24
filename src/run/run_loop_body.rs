@@ -16,7 +16,14 @@ pub(crate) fn run_tui_body(
         // final result must still draw. One trailing idle frame is harmless.
         let had_async_work = app.has_active_async_work();
         let clock_changed = app.refresh_header_clock_if_needed();
+        if crate::util::signals::quit_requested() {
+            break;
+        }
         app.pump_archive_progress();
+        app.pump_extract_progress();
+        if app.pump_remote_mount()? {
+            terminal.clear()?;
+        }
         app.pump_copy_total_prescan();
         app.pump_copy_progress();
         app.pump_download_progress();
@@ -308,7 +315,9 @@ pub(crate) fn run_tui_body(
         app.sync_pane_video();
 
         let mut next_key: Option<KeyEvent> = deferred_key.take();
-        if next_key.is_none() && event::poll(app.event_poll_timeout(Duration::from_millis(80)))? {
+        if next_key.is_none()
+            && crate::util::signals::poll_event(app.event_poll_timeout(Duration::from_millis(80)))?
+        {
             match event::read()? {
                 Event::Key(key) => {
                     app.pause_pane_video_for_input();

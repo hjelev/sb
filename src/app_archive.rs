@@ -1,8 +1,8 @@
-use crate::util::background::{drain_channel, spawn_worker};
+use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use std::{
     fs,
     io::{self, Read, Seek},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -13,7 +13,9 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 
-use crate::util::command::{CommandBuilder, first_message_line, run_captured};
+use crate::util::command::{
+    CommandBuilder, first_message_line, run_captured, run_captured_allowing,
+};
 use crate::{App, AppMode, ArchiveKind, ArchiveMount, ArchiveProgressMsg};
 
 impl App {
@@ -52,12 +54,10 @@ impl App {
             }
         };
 
-        match Command::new(tool)
-            .arg(&archive_path)
-            .arg(&mount_path)
-            .status()
-        {
-            Ok(status) if status.success() => {
+        // Captured: the TUI is on screen, so the tool must neither print over it
+        // nor wait for a passphrase.
+        match run_captured(Command::new(tool).arg(&archive_path).arg(&mount_path)) {
+            Ok(()) => {
                 let archive_name = crate::util::classify::display_name(&archive_path);
                 let return_dir = self.active_panel_dir();
                 crate::util::cleanup::register_mount(&mount_path);
@@ -70,13 +70,9 @@ impl App {
                 self.try_enter_dir_on_active_panel(mount_path);
                 true
             }
-            other => {
+            Err(reason) => {
                 // remove_dir, never recursive: the tool may have mounted anyway.
                 let _ = fs::remove_dir(&mount_path);
-                let reason = match other {
-                    Ok(status) => format!("exited with {status}"),
-                    Err(e) => e.to_string(),
-                };
                 self.set_status(format!("failed to mount archive with {tool}: {reason}"));
                 false
             }
@@ -86,7 +82,7 @@ impl App {
     pub(crate) fn preview_archive_contents(&mut self, archive_path: &PathBuf) -> bool {
         let archive_name = crate::util::classify::display_name(archive_path);
 
-        let mut cmd = match Self::archive_kind(archive_path) {
+        let cmd = match Self::archive_kind(archive_path) {
             Some(ArchiveKind::Zip)
                 if self.integration_enabled("zip") && Self::integration_probe("unzip").0 =>
             {
@@ -127,18 +123,7 @@ impl App {
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), LeaveAlternateScreen);
 
-        let mut shown = false;
-        if let Ok(mut child) = cmd.stdout(Stdio::piped()).spawn() {
-            if let Some(stdout) = child.stdout.take() {
-                shown = Command::new("less")
-                    .arg("-R")
-                    .stdin(stdout)
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-            }
-            let _ = child.wait();
-        }
+        let shown = crate::util::command::pipe_to_pager(cmd);
 
         let _ = execute!(io::stdout(), EnterAlternateScreen);
         let _ = enable_raw_mode();
@@ -194,13 +179,10 @@ impl App {
         // If current_dir is inside an archive mount, switch back to that mount's
         // return directory before unmounting so shell integration doesn't keep
         // a now-removed temp path.
-        if let Some(mount) = self
-            .archive_mounts
-            .iter()
-            .rev()
-            .find(|m| self.left.dir == m.mount_path || self.left.dir.starts_with(&m.mount_path))
-        {
-            self.left.dir = mount.return_dir.clone();
+        for idx in (0..self.archive_mounts.len()).rev() {
+            let mount = &self.archive_mounts[idx];
+            let (path, back) = (mount.mount_path.clone(), mount.return_dir.clone());
+            self.leave_mount_dirs(&path, &back);
         }
 
         while let Some(mount) = self.archive_mounts.pop() {
@@ -224,8 +206,11 @@ impl App {
 
         let return_dir = self.archive_mounts[idx].return_dir.clone();
         let archive_name = self.archive_mounts[idx].archive_name.clone();
-        if self.left.dir.starts_with(mount_path) {
-            self.left.dir = return_dir;
+        let (left, right) = self.leave_mount_dirs(mount_path, &return_dir);
+        if right && self.is_dual_panel_mode() && self.refresh_right_panel_or_report() {
+            self.select_right_entry_named(&archive_name);
+        }
+        if left {
             self.clear_status();
             if self.refresh_entries_or_status() {
                 self.select_entry_named(&archive_name);
@@ -356,20 +341,6 @@ impl App {
             return;
         }
 
-        let mut item_names: Vec<String> = Vec::new();
-        for t in &targets {
-            if let Some(name) = t.file_name() {
-                item_names.push(name.to_string_lossy().into_owned());
-            }
-        }
-        if item_names.is_empty() {
-            self.mode = AppMode::Browsing;
-            self.archive.create_targets.clear();
-            self.clear_input_edit();
-            self.set_status("nothing to archive");
-            return;
-        }
-
         self.mode = AppMode::Browsing;
         let targets = std::mem::take(&mut self.archive.create_targets);
         self.clear_input_edit();
@@ -404,7 +375,9 @@ impl App {
             None => return Err("not a supported archive".to_string()),
         };
         fs::create_dir_all(out_dir).map_err(|e| format!("can't create folder: {e}"))?;
-        run_captured(&mut cmd)
+        // unzip exits with 1 when it extracted everything but had warnings.
+        let ok_code = matches!(Self::archive_kind(archive), Some(ArchiveKind::Zip)).then_some(1);
+        run_captured_allowing(&mut cmd, ok_code)
     }
 
     pub(crate) fn extract_archives_confirmed(&mut self) {
@@ -414,16 +387,44 @@ impl App {
             return;
         }
 
+        if self.archive.extract_rx.is_some() {
+            self.set_status("extraction already in progress");
+            return;
+        }
+
         let dir = self.active_panel_dir();
+        self.archive.extract_dir = dir.clone();
+        self.set_status(format!("extracting {} archive(s)...", targets.len()));
+        self.archive.extract_rx = Some(spawn_worker(move |tx| {
+            let _ = tx.send(Self::extract_archives(&dir, &targets));
+        }));
+    }
+
+    /// Report a finished extraction and show its result.
+    pub(crate) fn pump_extract_progress(&mut self) {
+        if self.archive.extract_rx.is_none() {
+            return;
+        }
+        let summary = match pump_once(&mut self.archive.extract_rx) {
+            Some(summary) => summary,
+            None if self.archive.extract_rx.is_none() => {
+                "extract failed: worker stopped unexpectedly".to_string()
+            }
+            None => return,
+        };
+        let dir = std::mem::take(&mut self.archive.extract_dir);
+        self.refresh_panels_showing(&dir, None);
+        self.set_status(summary);
+    }
+
+    /// Extract each archive into its own new folder under `dir`; returns the
+    /// summary for the status line. Runs on a worker thread.
+    fn extract_archives(dir: &Path, targets: &[PathBuf]) -> String {
         let mut ok_count = 0usize;
         let mut fail_count = 0usize;
         let mut first_error: Option<String> = None;
-        for archive in &targets {
-            let base = archive
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "extracted".to_string());
+        for archive in targets {
+            let base = Self::archive_base_name(archive);
 
             let mut out_dir = dir.join(&base);
             let mut n = 2usize;
@@ -445,17 +446,15 @@ impl App {
             }
         }
 
-        self.refresh_active_panel_entries_or_status();
-        self.sync_inactive_panel_if_same_dir();
         if fail_count == 0 {
-            self.set_status(format!("extracted {} archive(s)", ok_count));
+            format!("extracted {} archive(s)", ok_count)
         } else {
-            self.set_status(format!(
+            format!(
                 "extract finished: {} ok, {} failed: {}",
                 ok_count,
                 fail_count,
                 first_error.unwrap_or_default()
-            ));
+            )
         }
     }
 
@@ -515,19 +514,26 @@ impl App {
         ));
     }
 
+    /// `targets` as `zip` arguments relative to `cwd`. The `./` (which zip
+    /// drops from stored names) keeps names like `-m` from being read as
+    /// options: that one deletes the files it archives.
+    fn zip_item_args(cwd: &Path, targets: &[PathBuf]) -> Vec<PathBuf> {
+        targets
+            .iter()
+            .filter_map(|t| t.strip_prefix(cwd).ok())
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .map(|rel| Path::new(".").join(rel))
+            .collect()
+    }
+
     pub(crate) fn start_archive_job(&mut self, archive_name: String, targets: Vec<PathBuf>) {
-        let mut item_names: Vec<String> = Vec::new();
-        for t in &targets {
-            if let Some(name) = t.file_name() {
-                item_names.push(name.to_string_lossy().into_owned());
-            }
-        }
-        if item_names.is_empty() {
+        let cwd = self.active_panel_dir();
+        let items = Self::zip_item_args(&cwd, &targets);
+        if items.is_empty() {
             self.set_status("nothing to archive");
             return;
         }
 
-        let cwd = self.active_panel_dir();
         self.archive.dir = cwd.clone();
         let archive_path = cwd.join(&archive_name);
         self.archive.total_bytes = 0;
@@ -545,8 +551,8 @@ impl App {
 
             let mut cmd = Command::new("zip");
             cmd.arg("-qr")
-                .arg(&archive_name)
-                .args(&item_names)
+                .arg(&archive_path)
+                .args(&items)
                 .current_dir(&cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -628,5 +634,20 @@ impl App {
         } else if self.archive.rx.is_some() {
             self.update_archive_status();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zip_items_are_relative_and_never_options() {
+        let cwd = Path::new("/d");
+        let targets = ["/d/-m", "/d/sub/a.txt", "/other/x"].map(PathBuf::from);
+        assert_eq!(
+            App::zip_item_args(cwd, &targets),
+            [PathBuf::from("./-m"), PathBuf::from("./sub/a.txt")]
+        );
     }
 }

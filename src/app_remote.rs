@@ -1,18 +1,174 @@
 use std::{
     collections::HashSet,
-    env, fs, io,
+    env, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::TryRecvError,
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use ratatui::style::Color;
-
 use crate::ui;
-use crate::util::command::CommandBuilder;
+use crate::util::background::{drain_channel, spawn_worker};
+use crate::util::command::{CommandBuilder, detach_from_tty, first_message_line};
 use crate::util::tui::{self, ResumeMode};
-use crate::{App, AppMode, PathFilterMode, RemoteEntry, SshHost, SshMount};
+use crate::{
+    App, AppMode, PathFilterMode, RemoteEntry, RemoteMountError, RemoteMountJob, RemoteMountMsg,
+    SshHost, SshMount,
+};
+
+/// How long a background connection may take. rclone itself waits up to a
+/// minute for its daemon.
+const REMOTE_MOUNT_TIMEOUT: Duration = Duration::from_secs(75);
+
+/// The command mounting `mount`; unless `interactive`, one that fails instead
+/// of asking anything. ssh logs its errors to `log`, as sshfs discards them.
+fn remote_mount_command(mount: &SshMount, is_ssh: bool, interactive: bool, log: &Path) -> Command {
+    let mut cmd = Command::new(if is_ssh { "sshfs" } else { "rclone" });
+    // The alias, not the parsed host name: ssh then applies everything
+    // configured for the host (user, port, keys, jump hosts, ...).
+    let remote = format!("{}:", mount.host_alias);
+    if is_ssh {
+        let log = log
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace(' ', "\\ ");
+        cmd.args(["-o", &format!("ssh_command=ssh -E {log}")]);
+        // Give up on a dead connection instead of blocking every access to it.
+        cmd.args(["-o", "ServerAliveInterval=15"]);
+        if !interactive {
+            cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]);
+        }
+        cmd.arg(remote).arg(&mount.mount_path);
+    } else {
+        cmd.arg("mount").arg(remote).arg(&mount.mount_path);
+        cmd.args(["--daemon", "--vfs-cache-mode", "writes"]);
+        if !interactive {
+            cmd.arg("--ask-password=false");
+        }
+    }
+    cmd
+}
+
+/// Run a mount command that puts itself in the background when ready.
+/// Its output is added to `log`, a file rather than a pipe because the process
+/// left behind keeps it open.
+fn run_mount_tool(
+    mut cmd: Command,
+    log: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), RemoteMountError> {
+    let failed = |e: io::Error| RemoteMountError::Failed(e.to_string());
+    let log_file = fs::OpenOptions::new()
+        .append(true)
+        .open(log)
+        .map_err(failed)?;
+    detach_from_tty(&mut cmd);
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log_file)
+        .spawn()
+        .map_err(failed)?;
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            break status;
+        }
+        let cancelled = cancel.load(Ordering::Relaxed);
+        if cancelled || started.elapsed() > REMOTE_MOUNT_TIMEOUT {
+            // The whole group (see `detach_from_tty`): sshfs runs ssh.
+            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+            let _ = child.wait();
+            let reason = if cancelled { "cancelled" } else { "timed out" };
+            return Err(RemoteMountError::Failed(reason.to_string()));
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let output = fs::read(log).unwrap_or_default();
+    Err(mount_error(&output).unwrap_or_else(|| RemoteMountError::Failed(status.to_string())))
+}
+
+/// Run `f` with an empty log file that is deleted afterwards.
+fn with_mount_log<T>(f: impl FnOnce(&Path) -> T) -> io::Result<T> {
+    let log = crate::util::tmp::private_file("sbrs_mount_", ".log")?;
+    let result = f(&log);
+    let _ = fs::remove_file(&log);
+    Ok(result)
+}
+
+/// Interpret what a failed mount command printed.
+fn mount_error(output: &[u8]) -> Option<RemoteMountError> {
+    let text = String::from_utf8_lossy(output);
+    let login_needed = ["Permission denied (", "Host key verification failed"]
+        .iter()
+        .any(|m| text.contains(m));
+    if login_needed {
+        return Some(RemoteMountError::LoginNeeded);
+    }
+    let errors: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.starts_with("Warning:"))
+        .collect();
+    first_message_line(errors.join("\n").as_bytes()).map(RemoteMountError::Failed)
+}
+
+/// Whether a file system is mounted at `path`.
+fn is_mounted(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(path), path.parent().map(fs::metadata)) {
+        (Ok(dir), Some(Ok(parent))) => dir.dev() != parent.dev(),
+        // A mount whose connection broke can't be read.
+        (Err(e), _) => e.kind() != io::ErrorKind::NotFound,
+        _ => false,
+    }
+}
+
+/// Wait until the mount answers. Reading its top folder here means a slow
+/// server delays this thread and not the UI.
+fn check_mount(path: &Path, cancel: &AtomicBool) -> Result<(), RemoteMountError> {
+    let started = Instant::now();
+    while !is_mounted(path) {
+        if cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(5) {
+            return Err(RemoteMountError::Failed("nothing was mounted".to_string()));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let entries = fs::read_dir(path).map_err(|e| RemoteMountError::Failed(e.to_string()))?;
+    for entry in entries.flatten() {
+        let _ = entry.metadata();
+    }
+    Ok(())
+}
+
+fn discard_mount_dir(path: &Path) {
+    crate::util::cleanup::unregister_mount(path);
+    let _ = fs::remove_dir(path);
+}
+
+/// Ask the host itself for its distro; only its home folder is mounted.
+fn ssh_remote_os_icon(alias: &str) -> Option<(&'static str, (u8, u8, u8))> {
+    let mut cmd = Command::new("ssh");
+    detach_from_tty(&mut cmd);
+    let output = cmd
+        .args(["-o", "ConnectTimeout=5", "-o", "BatchMode=yes"])
+        .args([alias, "cat", "/etc/os-release"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    ui::icons::os_nerd_icon_from_os_release_content(&String::from_utf8_lossy(&output.stdout))
+}
 
 impl App {
     pub(crate) fn parse_ssh_config() -> Vec<SshHost> {
@@ -60,7 +216,6 @@ impl App {
                         alias,
                         user: None,
                         port: None,
-                        identity_file: None,
                     });
                 }
             } else if let Some(ref mut h) = current {
@@ -68,7 +223,6 @@ impl App {
                     "hostname" => h.hostname = val,
                     "user" => h.user = Some(val),
                     "port" => h.port = val.parse().ok(),
-                    "identityfile" => h.identity_file = Some(val),
                     _ => {}
                 }
             }
@@ -84,7 +238,9 @@ impl App {
 
     pub(crate) fn parse_rclone_remotes() -> Vec<RemoteEntry> {
         let out = match Command::new("rclone")
-            .args(["listremotes", "--long"])
+            // Never ask for the config password over the TUI.
+            .args(["listremotes", "--long", "--ask-password=false"])
+            .stdin(Stdio::null())
             .output()
         {
             Ok(o) if o.status.success() => o,
@@ -146,22 +302,6 @@ impl App {
 
         mounts.sort_by(|a, b| a.alias().cmp(b.alias()));
         mounts
-    }
-
-    pub(crate) fn wait_for_mount_ready(path: &Path) {
-        // Some backends (notably rclone --daemon) return before the mount is fully ready.
-        // Poll briefly so the first directory read after enter is accurate.
-        for _ in 0..20 {
-            let ready = Command::new("mountpoint")
-                .args(["-q", path.to_string_lossy().as_ref()])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if ready {
-                break;
-            }
-            thread::sleep(Duration::from_millis(120));
-        }
     }
 
     pub(crate) fn refresh_remote_entries(&mut self) {
@@ -242,164 +382,218 @@ impl App {
         Self::path_with_filter_suffix(base, self.path_filter_suffix_text())
     }
 
-    pub(crate) fn mount_rclone_remote(&mut self, name: &str, rtype: &str) -> io::Result<()> {
+    /// Open the mount of an SSH host or rclone remote, connecting first if
+    /// needed. Connecting runs in the background without prompts; see
+    /// [`Self::pump_remote_mount`] for how it ends. Returns whether the
+    /// terminal was handed out and needs a full repaint.
+    pub(crate) fn open_remote(&mut self, entry: &RemoteEntry) -> io::Result<bool> {
+        let alias = entry.alias().to_string();
         let return_dir = self.active_panel_dir();
-        // If already mounted, just navigate there
-        if let Some(existing) = self
+        self.mode = AppMode::Browsing;
+        if let Some(mount) = self
             .remote
             .ssh_mounts
             .iter_mut()
-            .find(|m| m.host_alias == name)
+            .find(|m| m.host_alias == alias)
         {
-            existing.return_dir = return_dir.clone();
-            let mount_path = existing.mount_path.clone();
-            self.mode = AppMode::Browsing;
+            mount.return_dir = return_dir;
+            let mount_path = mount.mount_path.clone();
             self.try_enter_dir_on_active_panel(mount_path);
-            return Ok(());
+            return Ok(false);
         }
-        let _ = rtype; // informational only
-        let mount_dir = crate::util::config::runtime_dir().join(format!("mnt_rclone_{}", name));
-        if mount_dir.exists() {
-            let _ = fs::remove_dir(&mount_dir);
+        if let Some(job) = &self.remote.job {
+            let busy = job.mount.host_alias.clone();
+            self.set_status(format!("still connecting to {busy} (S, then u cancels)"));
+            return Ok(false);
         }
-        fs::create_dir_all(&mount_dir)?;
-        let remote_spec = format!("{}:", name);
-        let status = Command::new("rclone")
-            .args(["mount", &remote_spec])
-            .arg(&mount_dir)
-            .args(["--daemon", "--vfs-cache-mode", "writes"])
-            .status()?;
-        if status.success() {
-            Self::wait_for_mount_ready(&mount_dir);
-            let remote_os_icon = ui::icons::remote_os_nerd_icon(&mount_dir)
-                .map(|(g, _)| (g, ui::theme::theme_spec(self.active_theme).icon_os));
-            crate::util::cleanup::register_mount(&mount_dir);
-            self.remote.ssh_mounts.push(SshMount {
-                host_alias: name.to_string(),
-                mount_path: mount_dir.clone(),
-                return_dir,
-                remote_label: name.to_string(),
-                remote_root: "/".to_string(),
-                remote_os_icon,
-            });
-            self.mode = AppMode::Browsing;
-            self.try_enter_dir_on_active_panel(mount_dir);
-            Ok(())
-        } else {
-            let _ = fs::remove_dir(&mount_dir);
-            Err(io::Error::other("rclone mount failed"))
+
+        let (is_ssh, remote_label, remote_root) = match entry {
+            RemoteEntry::Ssh(host) => (
+                true,
+                match &host.user {
+                    Some(user) => format!("{}@{}", user, host.hostname),
+                    None => host.hostname.clone(),
+                },
+                "~",
+            ),
+            _ => (false, alias.clone(), "/"),
+        };
+        let mount_path = crate::util::tmp::private_dir("sbrs_remote_")?;
+        // From here on every way out of sb unmounts it.
+        crate::util::cleanup::register_mount(&mount_path);
+        let mount = SshMount {
+            host_alias: alias.clone(),
+            mount_path,
+            return_dir,
+            remote_label,
+            remote_root: remote_root.to_string(),
+            remote_os_icon: None,
+        };
+        if self.remote.login_needed.take().as_ref() == Some(&alias) {
+            self.login_to_remote(mount, is_ssh)?;
+            return Ok(true);
         }
+        self.start_remote_job(mount, is_ssh, false);
+        Ok(false)
     }
 
-    /// Expand a leading `~` in an ssh_config IdentityFile path. Only the
-    /// leading tilde is a home reference; if `HOME` is unset the path is kept
-    /// literal rather than silently becoming `/.ssh/...`.
-    fn expand_identity_file(idf: &str) -> String {
-        let Some(rest) = idf.strip_prefix('~') else {
-            return idf.to_string();
-        };
-        match env::var("HOME") {
-            Ok(home) if !home.is_empty() => format!("{}{}", home, rest),
-            _ => idf.to_string(),
-        }
-    }
-
-    pub(crate) fn detect_ssh_remote_os_icon(
-        host: &SshHost,
-        theme_id: ui::theme::ThemeId,
-    ) -> Option<(&'static str, Color)> {
-        let target = match &host.user {
-            Some(u) => format!("{}@{}", u, host.hostname),
-            None => host.hostname.clone(),
-        };
-        let mut cmd = Command::new("ssh");
-        // Runs synchronously on the UI thread: bound the connect and refuse
-        // interactive prompts so an unreachable host can't hang the TUI.
-        cmd.args(["-o", "ConnectTimeout=3", "-o", "BatchMode=yes"]);
-        if let Some(port) = host.port {
-            cmd.args(["-p", &port.to_string()]);
-        }
-        if let Some(idf) = &host.identity_file {
-            cmd.args(["-i", &Self::expand_identity_file(idf)]);
-        }
-        let output = cmd
-            .args([&target, "cat", "/etc/os-release"])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let content = String::from_utf8_lossy(&output.stdout);
-        ui::icons::os_nerd_icon_from_os_release_content(content.as_ref())
-            .map(|(g, _)| (g, ui::theme::theme_spec(theme_id).icon_os))
-    }
-
-    pub(crate) fn mount_ssh_host(&mut self, host: &SshHost) -> io::Result<()> {
-        let return_dir = self.active_panel_dir();
-        // If already mounted, just navigate there
-        if let Some(existing) = self
-            .remote
-            .ssh_mounts
-            .iter_mut()
-            .find(|m| m.host_alias == host.alias)
-        {
-            existing.return_dir = return_dir.clone();
-            if existing.remote_os_icon.is_none() {
-                existing.remote_os_icon = Self::detect_ssh_remote_os_icon(host, self.active_theme);
-            }
-            let mount_path = existing.mount_path.clone();
-            self.mode = AppMode::Browsing;
-            self.try_enter_dir_on_active_panel(mount_path);
-            return Ok(());
-        }
-        let mount_dir =
-            crate::util::config::runtime_dir().join(format!("mnt_sshfs_{}", host.alias));
-        // Remove stale dir if it exists but isn't mounted
-        if mount_dir.exists() {
-            let _ = fs::remove_dir(&mount_dir);
-        }
-        fs::create_dir_all(&mount_dir)?;
-        let remote_spec = match &host.user {
-            Some(u) => format!("{}@{}:", u, host.hostname),
-            None => format!("{}:", host.hostname),
-        };
-        let mut cmd = Command::new("sshfs");
-        if let Some(port) = host.port {
-            cmd.args(["-p", &port.to_string()]);
-        }
-        if let Some(idf) = &host.identity_file {
-            cmd.args([
-                "-o",
-                &format!("IdentityFile={}", Self::expand_identity_file(idf)),
-            ]);
-        }
-        cmd.arg(&remote_spec).arg(&mount_dir);
-        let status = cmd.status()?;
-        if status.success() {
-            Self::wait_for_mount_ready(&mount_dir);
-            let remote_label = match &host.user {
-                Some(user) => format!("{}@{}", user, host.hostname),
-                None => host.hostname.clone(),
+    /// Mount (unless `already_mounted`) and check the mount on a worker thread.
+    fn start_remote_job(&mut self, mount: SshMount, is_ssh: bool, already_mounted: bool) {
+        self.set_status(format!("connecting to {}...", mount.host_alias));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let icon_color = ui::theme::theme_spec(self.active_theme).icon_os;
+        let target = mount.clone();
+        let worker_cancel = Arc::clone(&cancel);
+        let rx = spawn_worker(move |tx| {
+            let path = target.mount_path.clone();
+            let mounting = if already_mounted {
+                Ok(())
+            } else {
+                with_mount_log(|log| {
+                    let cmd = remote_mount_command(&target, is_ssh, false, log);
+                    run_mount_tool(cmd, log, &worker_cancel)
+                })
+                .unwrap_or_else(|e| Err(RemoteMountError::Failed(e.to_string())))
             };
-            let remote_os_icon = ui::icons::remote_os_nerd_icon(&mount_dir)
-                .map(|(g, _)| (g, ui::theme::theme_spec(self.active_theme).icon_os))
-                .or_else(|| Self::detect_ssh_remote_os_icon(host, self.active_theme));
-            crate::util::cleanup::register_mount(&mount_dir);
-            self.remote.ssh_mounts.push(SshMount {
-                host_alias: host.alias.clone(),
-                mount_path: mount_dir.clone(),
-                return_dir,
-                remote_label,
-                remote_root: "~".to_string(),
-                remote_os_icon,
-            });
-            self.mode = AppMode::Browsing;
-            self.try_enter_dir_on_active_panel(mount_dir);
-            Ok(())
-        } else {
-            let _ = fs::remove_dir(&mount_dir);
-            Err(io::Error::other("sshfs mount failed"))
+            let result = mounting.and_then(|()| check_mount(&path, &worker_cancel));
+            let mounted = result.is_ok();
+            if !mounted && is_mounted(&path) {
+                let _ = CommandBuilder::unmount_archive(&path);
+            }
+            let _ = tx.send(RemoteMountMsg::Finished(result));
+            if mounted {
+                let icon = ui::icons::remote_os_nerd_icon(&path).or_else(|| {
+                    is_ssh
+                        .then(|| ssh_remote_os_icon(&target.host_alias))
+                        .flatten()
+                });
+                if let Some((glyph, _)) = icon {
+                    let _ = tx.send(RemoteMountMsg::OsIcon(path, (glyph, icon_color)));
+                }
+            }
+        });
+        self.remote.job = Some(RemoteMountJob {
+            mount,
+            is_ssh,
+            cancel,
+            rx,
+        });
+    }
+
+    /// Mount on the plain terminal, where ssh can ask for a password or about
+    /// an unknown host key.
+    fn login_to_remote(&mut self, mount: SshMount, is_ssh: bool) -> io::Result<()> {
+        // Not println!, which panics if the terminal is closed meanwhile.
+        let say = |text: &str| {
+            let _ = io::stdout().write_all(text.as_bytes());
+            let _ = io::stdout().flush();
+        };
+        let result = {
+            let _tui = tui::suspend(ResumeMode::Plain)?;
+            say(&format!("Connecting to {}...\n", mount.host_alias));
+            let result = with_mount_log(|log| {
+                let result = match remote_mount_command(&mount, is_ssh, true, log).status() {
+                    Ok(status) if status.success() => Ok(()),
+                    Ok(_) => Err("login failed".to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                if result.is_err() {
+                    say(&fs::read_to_string(log).unwrap_or_default());
+                }
+                result
+            })
+            .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = &result {
+                // Let the explanation be read before the TUI covers it.
+                say(&format!("\n{e}\nPress Enter to return to shell buddy...\n"));
+                let _ = io::stdin().read_line(&mut String::new());
+            }
+            result
+        };
+        match result {
+            Ok(()) => self.start_remote_job(mount, is_ssh, true),
+            Err(e) => {
+                discard_mount_dir(&mount.mount_path);
+                self.set_status(format!("failed to mount {}: {e}", mount.host_alias));
+            }
         }
+        Ok(())
+    }
+
+    /// Handle a finished background connection. The user may have moved on in
+    /// the meantime, so the panel and the terminal are only taken over when
+    /// they are still where they started it. Returns whether the terminal was
+    /// handed out and needs a full repaint.
+    pub(crate) fn pump_remote_mount(&mut self) -> io::Result<bool> {
+        for msg in drain_channel(&mut self.remote.icon_rx) {
+            if let RemoteMountMsg::OsIcon(path, icon) = msg
+                && let Some(m) = self
+                    .remote
+                    .ssh_mounts
+                    .iter_mut()
+                    .find(|m| m.mount_path == path)
+            {
+                m.remote_os_icon = Some(icon);
+            }
+        }
+
+        let Some(job) = &self.remote.job else {
+            return Ok(false);
+        };
+        let result = match job.rx.try_recv() {
+            Ok(RemoteMountMsg::Finished(result)) => result,
+            Ok(RemoteMountMsg::OsIcon(..)) | Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Disconnected) => Err(RemoteMountError::Failed(
+                "worker stopped unexpectedly".to_string(),
+            )),
+        };
+        let Some(job) = self.remote.job.take() else {
+            return Ok(false);
+        };
+        let alias = job.mount.host_alias.clone();
+        let user_waits =
+            self.mode == AppMode::Browsing && self.active_panel_dir() == job.mount.return_dir;
+        match result {
+            Ok(()) => {
+                let path = job.mount.mount_path.clone();
+                self.remote.ssh_mounts.push(job.mount);
+                self.remote.icon_rx = Some(job.rx);
+                if user_waits {
+                    self.clear_status();
+                    self.try_enter_dir_on_active_panel(path);
+                } else {
+                    self.set_status(format!("mounted {alias}, open it with S"));
+                }
+            }
+            Err(RemoteMountError::LoginNeeded) if user_waits => {
+                self.login_to_remote(job.mount, job.is_ssh)?;
+                return Ok(true);
+            }
+            Err(RemoteMountError::LoginNeeded) => {
+                discard_mount_dir(&job.mount.mount_path);
+                self.set_status(format!("{alias} asks for a login, open it again with S"));
+                self.remote.login_needed = Some(alias);
+            }
+            Err(RemoteMountError::Failed(e)) => {
+                discard_mount_dir(&job.mount.mount_path);
+                self.set_status(format!("failed to mount {alias}: {e}"));
+            }
+        }
+        Ok(false)
+    }
+
+    /// Stop connecting, if that is under way, and undo what it did.
+    fn cancel_remote_job(&mut self) {
+        let Some(job) = self.remote.job.take() else {
+            return;
+        };
+        job.cancel.store(true, Ordering::Relaxed);
+        // It normally stops at once; a server that hangs is left behind.
+        let _ = job.rx.recv_timeout(Duration::from_secs(1));
+        if is_mounted(&job.mount.mount_path) {
+            let _ = CommandBuilder::unmount_archive(&job.mount.mount_path);
+        }
+        discard_mount_dir(&job.mount.mount_path);
     }
 
     pub(crate) fn try_leave_ssh_mount(&mut self) -> bool {
@@ -420,13 +614,13 @@ impl App {
     }
 
     pub(crate) fn cleanup_ssh_mounts(&mut self) {
+        self.cancel_remote_job();
         // If current_dir is inside any ssh mount, set it to the return dir first
         // so the shell cd integration lands on a local path
-        for mount in self.remote.ssh_mounts.iter() {
-            if self.left.dir == mount.mount_path || self.left.dir.starts_with(&mount.mount_path) {
-                self.left.dir = mount.return_dir.clone();
-                break;
-            }
+        for idx in 0..self.remote.ssh_mounts.len() {
+            let mount = &self.remote.ssh_mounts[idx];
+            let (path, back) = (mount.mount_path.clone(), mount.return_dir.clone());
+            self.leave_mount_dirs(&path, &back);
         }
         while let Some(mount) = self.remote.ssh_mounts.pop() {
             crate::util::cleanup::unregister_mount(&mount.mount_path);
@@ -436,7 +630,17 @@ impl App {
         }
     }
 
+    /// Also cancels a connection still being made.
     pub(crate) fn unmount_ssh_mount_by_alias(&mut self, alias: &str) -> io::Result<()> {
+        if self
+            .remote
+            .job
+            .as_ref()
+            .is_some_and(|job| job.mount.host_alias == alias)
+        {
+            self.cancel_remote_job();
+            return Ok(());
+        }
         let idx = self
             .remote
             .ssh_mounts
@@ -445,8 +649,12 @@ impl App {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not mounted"))?;
 
         let mount_path = self.remote.ssh_mounts[idx].mount_path.clone();
-        if self.left.dir.starts_with(&mount_path) {
-            self.left.dir = self.remote.ssh_mounts[idx].return_dir.clone();
+        let return_dir = self.remote.ssh_mounts[idx].return_dir.clone();
+        let (left, right) = self.leave_mount_dirs(&mount_path, &return_dir);
+        if right && self.is_dual_panel_mode() {
+            self.refresh_right_panel_or_report();
+        }
+        if left {
             self.clear_status();
             self.refresh_entries_or_status();
         }
@@ -491,5 +699,67 @@ impl App {
 
         self.refresh_entries_or_status();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mount() -> SshMount {
+        SshMount {
+            host_alias: "box".to_string(),
+            mount_path: PathBuf::from("/m"),
+            return_dir: PathBuf::from("/"),
+            remote_label: String::new(),
+            remote_root: String::new(),
+            remote_os_icon: None,
+        }
+    }
+
+    #[test]
+    fn only_background_mounts_refuse_prompts() {
+        let args = |is_ssh, interactive| {
+            format!(
+                "{:?}",
+                remote_mount_command(&mount(), is_ssh, interactive, Path::new("/t/a b"))
+            )
+        };
+        assert!(args(true, false).contains("BatchMode=yes"));
+        assert!(!args(true, true).contains("BatchMode"));
+        assert!(args(true, true).contains("\"box:\" \"/m\""));
+        assert!(args(true, false).contains(r"ssh -E /t/a\\ b"));
+        assert!(args(false, false).contains("--ask-password=false"));
+    }
+
+    #[test]
+    fn mount_errors_tell_logins_from_failures() {
+        let login = b"me@box: Permission denied (publickey,password).\r\nread: Connection reset";
+        assert!(matches!(
+            mount_error(login),
+            Some(RemoteMountError::LoginNeeded)
+        ));
+        let down = b"Warning: x\nssh: connect to host box port 22: No route to host\nread: Connection reset";
+        assert!(matches!(
+            mount_error(down),
+            Some(RemoteMountError::Failed(e)) if e.ends_with("No route to host")
+        ));
+        assert!(mount_error(b"").is_none());
+    }
+
+    #[test]
+    fn mount_tool_can_be_cancelled_and_leaves_no_helper_waiting() {
+        let sh = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            cmd
+        };
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let log = file.path();
+        let started = Instant::now();
+        assert!(run_mount_tool(sh("sleep 30"), log, &AtomicBool::new(true)).is_err());
+        // A helper that stays around holding stderr must not delay the result.
+        assert!(run_mount_tool(sh("sleep 6 & exit 0"), log, &AtomicBool::new(false)).is_ok());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

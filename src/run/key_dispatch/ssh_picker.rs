@@ -1,16 +1,4 @@
 use super::*;
-use crate::util::tui::{self, ResumeMode};
-
-/// The mount tool explains a failure on the plain screen, which resuming the
-/// TUI wipes; wait for Enter so it can be read. (Its stderr isn't captured:
-/// that could hide passphrase and security-key prompts.)
-fn hold_screen_on_error(result: &io::Result<()>) {
-    if let Err(e) = result {
-        println!("\n{e}\nPress Enter to return to shell buddy...");
-        let _ = io::stdin().read_line(&mut String::new());
-    }
-}
-
 fn unmount_remote(app: &mut App, alias: &str) {
     match app.unmount_ssh_mount_by_alias(alias) {
         Ok(()) => app.set_status(format!("unmounted {alias}")),
@@ -43,46 +31,13 @@ pub(crate) fn handle_ssh_picker_key(
         }
         KeyCode::Enter | KeyCode::Right => {
             if let Some(entry) = app.remote.entries.get(app.remote.picker_selection).cloned() {
-                let alias = entry.alias().to_string();
                 match entry {
-                    RemoteEntry::Ssh(host) => {
-                        let already_mounted =
-                            app.remote.ssh_mounts.iter().any(|m| m.host_alias == alias);
-                        if already_mounted {
-                            app.mount_ssh_host(&host)?;
-                        } else {
-                            let result = {
-                                let _tui = tui::suspend(ResumeMode::Plain)?;
-                                let result = app.mount_ssh_host(&host);
-                                hold_screen_on_error(&result);
-                                result
-                            };
-                            terminal.clear()?;
-                            if let Err(e) = result {
-                                app.set_status(format!("failed to mount {alias}: {e}"));
-                                app.mode = AppMode::Browsing;
-                            }
-                        }
-                    }
-                    RemoteEntry::Rclone { name, rtype } => {
-                        let already_mounted =
-                            app.remote.ssh_mounts.iter().any(|m| m.host_alias == alias);
-                        if already_mounted {
-                            app.mount_rclone_remote(&name, &rtype)?;
-                        } else {
-                            let result = {
-                                let _tui = tui::suspend(ResumeMode::Plain)?;
-                                println!("Connecting to rclone remote: {}…", name);
-                                let result = app.mount_rclone_remote(&name, &rtype);
-                                hold_screen_on_error(&result);
-                                result
-                            };
-                            terminal.clear()?;
-                            if let Err(e) = result {
-                                app.set_status(format!(
-                                    "failed to mount rclone remote {name}: {e}"
-                                ));
-                                app.mode = AppMode::Browsing;
+                    entry @ (RemoteEntry::Ssh(_) | RemoteEntry::Rclone { .. }) => {
+                        match app.open_remote(&entry) {
+                            Ok(false) => {}
+                            Ok(true) => terminal.clear()?,
+                            Err(e) => {
+                                app.set_status(format!("failed to mount {}: {e}", entry.alias()))
                             }
                         }
                     }

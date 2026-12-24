@@ -222,10 +222,12 @@ pub(crate) fn handle_app_key_event_body(
                     return Ok(KeyDispatchOutcome::ContinueLoop);
                 }
                 app.clear_status();
-                if let Some(old_path) = app.active_selected_entry_path() {
-                    let new_path = app.active_panel_dir().join(&app.input_buffer);
+                let mut renamed = None;
+                if let Some(old_path) = app.transfer.rename_target.clone() {
+                    // The item may sit in an expanded subfolder: keep it there.
+                    let new_path = old_path.with_file_name("").join(&app.input_buffer);
                     match crate::util::fsops::rename_noreplace(&old_path, &new_path) {
-                        Ok(()) => {}
+                        Ok(()) => renamed = Some(new_path),
                         // Keep the dialog open so the name can be corrected.
                         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                             app.set_status("target exists: choose another name");
@@ -234,9 +236,13 @@ pub(crate) fn handle_app_key_event_body(
                         Err(e) => app.set_status(format!("rename failed: {}", e)),
                     }
                 }
+                app.transfer.rename_target = None;
                 app.clear_input_edit();
                 app.mode = AppMode::Browsing;
                 app.refresh_active_panel_entries_or_status();
+                if let Some(path) = renamed {
+                    app.select_active_entry_path(&path);
+                }
                 app.sync_inactive_panel_if_same_dir();
             }
             KeyCode::Esc => {

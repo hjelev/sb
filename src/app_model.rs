@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, atomic::AtomicBool, mpsc::Receiver};
 
 use ratatui::prelude::Color;
 
@@ -108,7 +109,6 @@ pub(crate) struct SshHost {
     pub(crate) hostname: String,
     pub(crate) user: Option<String>,
     pub(crate) port: Option<u16>,
-    pub(crate) identity_file: Option<String>,
 }
 
 #[derive(Clone)]
@@ -140,6 +140,7 @@ impl RemoteEntry {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct SshMount {
     pub(crate) host_alias: String,
     pub(crate) mount_path: PathBuf,
@@ -147,6 +148,27 @@ pub(crate) struct SshMount {
     pub(crate) remote_label: String,
     pub(crate) remote_root: String,
     pub(crate) remote_os_icon: Option<(&'static str, Color)>,
+}
+
+/// Why a remote could not be mounted in the background.
+pub(crate) enum RemoteMountError {
+    /// It asks for a password or about an unknown host key.
+    LoginNeeded,
+    Failed(String),
+}
+
+pub(crate) enum RemoteMountMsg {
+    Finished(Result<(), RemoteMountError>),
+    /// Distro icon for the mount at this path, found out after mounting.
+    OsIcon(PathBuf, (&'static str, Color)),
+}
+
+/// A remote being connected to in the background.
+pub(crate) struct RemoteMountJob {
+    pub(crate) mount: SshMount,
+    pub(crate) is_ssh: bool,
+    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) rx: Receiver<RemoteMountMsg>,
 }
 
 /// Branch name, dirty flag, and an optional (tag name, commits-ahead) pair.

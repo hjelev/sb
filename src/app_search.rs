@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::HashSet, env, fs, path::PathBuf};
 
 use regex::{Regex, RegexBuilder};
@@ -48,7 +50,11 @@ impl App {
 
                 let path = entry.path();
                 if path.is_dir() {
-                    stack.push(path);
+                    // A linked folder may lead back up: listing its files
+                    // again and again would fill the index.
+                    if !crate::util::classify::is_symlink(&path) {
+                        stack.push(path);
+                    }
                 } else if path.is_file()
                     && let Ok(rel) = path.strip_prefix(root)
                 {
@@ -370,6 +376,7 @@ impl App {
         candidates: Vec<PathBuf>,
         pattern: InternalSearchPattern,
         limits: InternalSearchContentLimits,
+        cancel: &AtomicBool,
     ) -> (Vec<InternalSearchResult>, Option<String>) {
         let regex = match &pattern {
             InternalSearchPattern::Regex {
@@ -388,6 +395,9 @@ impl App {
         let mut hits_limit_hit = false;
 
         for (idx, rel) in candidates.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
             if idx >= limits.max_files {
                 files_limit_hit = true;
                 break;
@@ -459,6 +469,15 @@ impl App {
         self.search.content_request_id = self.search.content_request_id.wrapping_add(1);
         self.search.content_rx = None;
         self.search.content_pending = false;
+        self.stop_internal_search_content_worker();
+    }
+
+    /// Every keystroke starts a new query; without this the superseded ones
+    /// would all keep reading files.
+    fn stop_internal_search_content_worker(&mut self) {
+        if let Some(cancel) = self.search.content_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn refresh_internal_search_content_results_async(
@@ -495,9 +514,17 @@ impl App {
             InternalSearchPattern::Literal(query.to_string())
         };
 
+        self.stop_internal_search_content_worker();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.search.content_cancel = Some(Arc::clone(&cancel));
         self.search.content_rx = Some(spawn_worker(move |tx| {
-            let (results, limit_note) =
-                App::run_internal_search_content_query(current_dir, candidates, pattern, limits);
+            let (results, limit_note) = App::run_internal_search_content_query(
+                current_dir,
+                candidates,
+                pattern,
+                limits,
+                &cancel,
+            );
             let _ = tx.send(InternalSearchContentMsg::Finished {
                 request_id,
                 results,

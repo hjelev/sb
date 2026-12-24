@@ -23,6 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preview pane: audio info works when only `sox` is installed without `soxi`.
 - PDF previews no longer stop after 8 pages without saying so.
 - A slow or locked SQLite database, or an SVG `resvg` can't finish, no longer holds up sb indefinitely.
+- Zipping a selection that contains a file named `-m` no longer deletes the zipped files, and other names starting with `-` are no longer taken as `zip` options.
+- Items inside a folder expanded with `+` can be zipped, and renaming one keeps it in its folder instead of moving it up. Adding a note to one is refused instead of being saved for an item of the same name in the current folder.
+- Closing the terminal, or ending sb with `SIGTERM`, now unmounts archives and remotes, removes temporary files and saves settings.
+- Ctrl+C in a viewer, shell or prompt started from sb stops only that program. It used to end sb too, leaving mounts and decrypted `age` files behind.
+- Protecting or unprotecting a file with `age` keeps its permissions; a private file used to become readable by others.
+- A failed download no longer leaves a partial file or destroys the file it was meant to replace. `curl` downloads work for URLs with brackets.
+- Extracting archives no longer freezes sb. `unzip` warnings are not reported as failures, and `app.tar.gz` is extracted to `app` instead of `app.tar`.
+- Errors and passphrase prompts of archive mount tools no longer garble or block the screen; the reason is shown on the status line.
+- A name conflict or the end of a copy no longer closes a dialog you are typing in, and background refreshes keep the cursor and marks on the same items.
+- Dual panel: fuzzy and content search select the result in the active panel, the rename dialog names the right file, unmounting also leaves the mount in the right panel, and a folder that can't be opened there no longer changes the panel's path.
+- Connecting to an SSH host or rclone remote no longer blocks sb: it runs in the background and can be cancelled with `u` in the Remote Mounts list. The terminal is handed over only when the server asks for a password or about its host key, and failures show ssh's own reason.
+- SSH hosts are mounted by their alias, so all their settings in `~/.ssh/config` apply (e.g. `ProxyJump`). A mount whose connection died reports errors after about a minute instead of hanging forever.
+- Content search (`g`) without `fzf` opens the built-in search instead of jumping to an arbitrary file.
+- Links to parent folders no longer repeat endlessly in the tree or fill the search index, and typing in content search stops the previous query.
 
 ## [0.14.1] - 2026-12-24
 

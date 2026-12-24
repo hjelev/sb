@@ -520,13 +520,12 @@ fn dispatch_action(
             } else {
                 // The only marked item, or else the one under the cursor. The
                 // cursor moves there too: Enter renames the item it is on.
-                if let Some(path) = app.delete_targets().first() {
-                    let current_name = crate::util::classify::display_name(path);
+                if let Some(path) = app.delete_targets().into_iter().next() {
                     let marked_idx = marked.iter().next().copied();
                     if let Some(idx) = marked_idx {
                         app.select_active_index(idx);
                     }
-                    app.begin_input_edit(AppMode::Renaming, current_name);
+                    app.begin_rename(path);
                 }
             }
         }
@@ -964,19 +963,14 @@ fn handle_grep_search_key(
     let work_dir = app.active_panel_dir();
     let has_rg = app.integration_active("rg");
     let has_fzf = app.integration_active("fzf");
-    if has_rg {
-        let cmd = if has_fzf {
-            // rg pipes into fzf; the chosen file name comes back on
-            // stdout. fzf draws its UI on /dev/tty, so capturing
-            // stdout doesn't take the terminal away from it.
-            "rg --color=always --line-number --no-heading --smart-case \
+    if has_rg && has_fzf {
+        // rg pipes into fzf; the chosen file name comes back on
+        // stdout. fzf draws its UI on /dev/tty, so capturing
+        // stdout doesn't take the terminal away from it.
+        let cmd = "rg --color=always --line-number --no-heading --smart-case \
                      --fixed-strings --colors=match:fg:214 '' 2>/dev/null \
                      | fzf --ansi --exact --layout=reverse --delimiter=: \
-                     | awk -F: '{print $1}'"
-        } else {
-            // no fzf: pick first file with a match
-            "rg --files-with-matches '' 2>/dev/null | head -1"
-        };
+                     | awk -F: '{print $1}'";
         let selected = run_picker(&work_dir, cmd)?;
         terminal.clear()?;
         let first_line = selected.lines().next().unwrap_or("").trim().to_string();
@@ -985,13 +979,13 @@ fn handle_grep_search_key(
             if let Some(parent) = selected_path.parent() {
                 app.try_enter_dir_on_active_panel(parent.to_path_buf());
                 if let Some(name) = selected_path.file_name() {
-                    app.select_entry_named(&name.to_string_lossy());
+                    app.select_active_entry_named(&name.to_string_lossy());
                 }
             }
         }
     } else {
         app.start_internal_search_with_scope(InternalSearchScope::Content);
-        app.set_status("rg not found; opened Search in content mode");
+        app.set_status("rg + fzf not available; opened Search in content mode");
     }
     Ok(KeyDispatchOutcome::Ok)
 }
@@ -1030,7 +1024,7 @@ fn handle_fzf_find_key(
             if let Some(parent) = selected_path.parent() {
                 app.try_enter_dir_on_active_panel(parent.to_path_buf());
                 if let Some(name) = selected_path.file_name() {
-                    app.select_entry_named(&name.to_string_lossy());
+                    app.select_active_entry_named(&name.to_string_lossy());
                 }
             }
         }
@@ -1046,8 +1040,7 @@ fn handle_edit_key(
 ) -> io::Result<KeyDispatchOutcome> {
     if let Some(path) = app.active_selected_entry_path() {
         if path.is_dir() {
-            let current_name = crate::util::classify::path_file_name(&path).unwrap_or_default();
-            app.begin_input_edit(AppMode::Renaming, current_name);
+            app.begin_rename(path);
         } else if App::is_age_protected_file(&path) {
             if !app.integration_active("age") {
                 app.status_tool_not_found("age");

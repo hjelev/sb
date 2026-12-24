@@ -117,6 +117,7 @@ impl App {
                 candidates_pending: false,
                 candidates_truncated: false,
                 content_rx: None,
+                content_cancel: None,
                 content_request_id: 0,
                 content_pending: false,
                 content_limit_note: None,
@@ -282,6 +283,7 @@ impl App {
         self.copy.rx.is_some()
             || self.copy.total_rx.is_some()
             || self.archive.rx.is_some()
+            || self.archive.extract_rx.is_some()
             || self.search.candidates_rx.is_some()
             || self.search.content_rx.is_some()
             || self.transfer.download_rx.is_some()
@@ -298,6 +300,8 @@ impl App {
             || self.ai.key_check_rx.is_some()
             || self.ai.key_edit_at.is_some()
             || self.organize.rx.is_some()
+            || self.remote.job.is_some()
+            || self.remote.icon_rx.is_some()
             || self.plugins.has_pending_spawns()
     }
 
@@ -326,9 +330,15 @@ impl App {
 
     /// Like [`Self::refresh_entries_or_status`], but a failure always goes to
     /// the left panel's own status line, even when the right panel is active.
+    /// Used when something other than the user's own action changed the list,
+    /// so the cursor and marks stay on the same items.
     pub(crate) fn refresh_entries_or_report(&mut self) -> bool {
+        let kept = self.left.cursor_and_marks();
         match self.refresh_entries() {
-            Ok(()) => true,
+            Ok(()) => {
+                self.left.restore_cursor_and_marks(kept);
+                true
+            }
             Err(e) => {
                 self.status_message = format!("refresh failed: {e}");
                 false
@@ -338,8 +348,12 @@ impl App {
 
     /// Right-panel counterpart of [`Self::refresh_entries_or_report`].
     pub(crate) fn refresh_right_panel_or_report(&mut self) -> bool {
+        let kept = self.right.cursor_and_marks();
         match self.refresh_right_panel_entries() {
-            Ok(()) => true,
+            Ok(()) => {
+                self.right.restore_cursor_and_marks(kept);
+                true
+            }
             Err(e) => {
                 self.right_status_message = format!("refresh failed: {e}");
                 false
@@ -422,6 +436,43 @@ impl App {
         }
     }
 
+    /// Put the active panel's cursor on `path`. Unlike a name, this is exact
+    /// for items inside expanded folders.
+    pub(crate) fn select_active_entry_path(&mut self, path: &std::path::Path) {
+        let index = self
+            .active_panel_state()
+            .entries
+            .iter()
+            .position(|e| e.path() == path);
+        if let Some(index) = index {
+            self.select_active_index(index);
+        }
+    }
+
+    /// Open the rename dialog for `path`.
+    pub(crate) fn begin_rename(&mut self, path: PathBuf) {
+        let current_name = crate::util::classify::display_name(&path);
+        self.transfer.rename_target = Some(path);
+        self.begin_input_edit(AppMode::Renaming, current_name);
+    }
+
+    /// Move any panel showing something under `mount` back to `return_dir`.
+    /// Returns whether the (left, right) panel was moved.
+    pub(crate) fn leave_mount_dirs(
+        &mut self,
+        mount: &std::path::Path,
+        return_dir: &std::path::Path,
+    ) -> (bool, bool) {
+        let leave = |panel: &mut PanelState| {
+            let inside = panel.dir.starts_with(mount);
+            if inside {
+                panel.dir = return_dir.to_path_buf();
+            }
+            inside
+        };
+        (leave(&mut self.left), leave(&mut self.right))
+    }
+
     pub(crate) fn active_selected_entry_path(&self) -> Option<PathBuf> {
         if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
             self.right
@@ -446,6 +497,8 @@ impl App {
 
     pub(crate) fn try_enter_dir_on_active_panel(&mut self, target: PathBuf) {
         if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+            let previous_dir = self.right.dir.clone();
+            let previous_filter = self.right.folder_filter.clone();
             // Changing directory clears any active folder filter on the right panel.
             if target != self.right.dir {
                 self.right.folder_filter = None;
@@ -453,6 +506,9 @@ impl App {
             }
             self.right.dir = target;
             if let Err(e) = self.refresh_right_panel_entries() {
+                // Stay put: the list still shows the previous folder.
+                self.right.dir = previous_dir;
+                self.right.folder_filter = previous_filter;
                 self.set_status(format!("refresh failed: {e}"));
             }
         } else {
@@ -1383,6 +1439,29 @@ impl App {
                 self.mode = AppMode::Bookmarks;
             }
             _ => {}
+        }
+    }
+}
+
+impl PanelState {
+    fn cursor_and_marks(&self) -> (Option<PathBuf>, HashSet<PathBuf>) {
+        let path_at = |idx: &usize| self.entries.get(*idx).map(|e| e.path());
+        (
+            path_at(&self.selected_index),
+            self.marked_indices.iter().filter_map(path_at).collect(),
+        )
+    }
+
+    fn restore_cursor_and_marks(&mut self, (cursor, marks): (Option<PathBuf>, HashSet<PathBuf>)) {
+        for (idx, entry) in self.entries.iter().enumerate() {
+            let path = entry.path();
+            if marks.contains(&path) {
+                self.marked_indices.insert(idx);
+            }
+            if cursor.as_ref() == Some(&path) {
+                self.selected_index = idx;
+                self.table_state.select(Some(idx));
+            }
         }
     }
 }

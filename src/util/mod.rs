@@ -7,6 +7,7 @@ pub mod format;
 pub mod fsops;
 pub mod keymap;
 pub mod list;
+pub mod signals;
 pub mod title;
 pub mod tmp;
 pub mod tui;

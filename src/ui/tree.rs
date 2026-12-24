@@ -99,7 +99,9 @@ fn walk_tree_rows(
         let is_last = idx + 1 == total;
         let path = entry.path();
         let prefix = tree_prefix_compact(ancestor_last, is_last);
-        let is_dir = path.is_dir();
+        // Like `tree`: links to folders are shown but not followed, as they
+        // may lead back up and repeat the tree endlessly.
+        let is_dir = path.is_dir() && !crate::util::classify::is_symlink(&path);
         out.push(TreeRow { entry, prefix });
 
         let should_descend = is_dir && max_depth.map(|limit| depth < limit).unwrap_or(true);
@@ -145,7 +147,13 @@ fn walk_tree_rows_with_expansions(
 
         if is_dir {
             let own_expand = expansion_levels.get(&path).copied().unwrap_or(0);
-            let effective_expand = own_expand.max(inherited_expand);
+            // A link is followed only when expanded itself: it may lead back
+            // up and repeat the tree endlessly.
+            let effective_expand = if crate::util::classify::is_symlink(&path) {
+                own_expand.min(1)
+            } else {
+                own_expand.max(inherited_expand)
+            };
             if effective_expand > 0 {
                 ancestor_last.push(is_last);
                 // best-effort: an unreadable subdirectory is skipped so the

@@ -115,6 +115,9 @@ struct CopyOperation {
 /// be reset as a unit.
 #[derive(Default)]
 struct TransferState {
+    /// Item the rename dialog was opened for; a background refresh may move
+    /// the cursor while the new name is typed.
+    rename_target: Option<PathBuf>,
     paste_queue: VecDeque<PathBuf>,
     paste_current_src: Option<PathBuf>,
     paste_move_mode: bool,
@@ -348,6 +351,11 @@ struct PreviewState {
 #[derive(Default)]
 struct RemoteState {
     ssh_mounts: Vec<SshMount>,
+    job: Option<RemoteMountJob>,
+    icon_rx: Option<Receiver<RemoteMountMsg>>,
+    /// Remote whose background connection failed for want of a login; opening
+    /// it again asks for it right away.
+    login_needed: Option<String>,
     entries: Vec<RemoteEntry>,
     picker_selection: usize,
 }
@@ -408,6 +416,8 @@ struct SearchState {
     candidates_pending: bool,
     candidates_truncated: bool,
     content_rx: Option<Receiver<InternalSearchContentMsg>>,
+    /// Stops the running content query once a newer one replaces it.
+    content_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     content_request_id: u64,
     content_pending: bool,
     content_limit_note: Option<String>,
@@ -430,6 +440,9 @@ struct ArchiveOperation {
     /// Folder the running job creates its archive in.
     dir: PathBuf,
     rx: Option<Receiver<ArchiveProgressMsg>>,
+    /// Running extraction: its target folder, and the summary once done.
+    extract_dir: PathBuf,
+    extract_rx: Option<Receiver<String>>,
     total_bytes: u64,
     done_bytes: u64,
     started_at: Option<Instant>,
@@ -649,6 +662,7 @@ fn main() -> io::Result<()> {
     }
 
     util::tui::install_panic_hook();
+    util::signals::install();
     let session = util::tui::enter_session()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
@@ -663,7 +677,9 @@ fn main() -> io::Result<()> {
     // happen, and a loop error takes precedence over a restore error.
     let leave_result = session.leave();
     if let Err(e) = &leave_result {
-        eprintln!("sb: failed to restore terminal: {e}");
+        // Not eprintln!, which panics when the terminal is gone.
+        use std::io::Write;
+        let _ = writeln!(io::stderr(), "sb: failed to restore terminal: {e}");
     }
     if result.is_ok() && leave_result.is_ok() {
         let _ = execute!(io::stdout(), TermClear(ClearType::All), MoveTo(0, 0));
@@ -704,6 +720,7 @@ fn exit_with(code: io::Result<i32>) -> io::Result<()> {
 /// Exit-time cleanup that must run whether the event loop ended normally or
 /// with an error: plugin quit hooks, unmounting, and persisting view state.
 fn shutdown_app(app: &mut App) {
+    util::signals::shutdown_started();
     // Fire plugin on_quit hooks; the UI is going away, so their effects are
     // discarded (side effects like writing files still happen in Lua).
     if app.plugins.wants_hook(plugin::runtime::Hook::Quit) {

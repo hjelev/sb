@@ -88,20 +88,27 @@ impl App {
                 self.active_panel_show_hidden() || !crate::util::classify::is_hidden_entry(entry)
             })
             .map(|entry| entry.path())
-            .filter(|entry_path| entry_path.is_dir())
+            .filter(|p| p.is_dir() && !crate::util::classify::is_symlink(p))
             .collect()
     }
 
-    fn max_expand_level_for_dir(&self, path: &PathBuf) -> usize {
-        fn walk(app: &App, dir: &PathBuf, level: usize, max_level: &mut usize) {
+    /// How many levels `path` can be expanded, looking no deeper than `limit`.
+    fn max_expand_level_for_dir(&self, path: &PathBuf, limit: usize) -> usize {
+        fn walk(app: &App, dir: &PathBuf, level: usize, limit: usize, max_level: &mut usize) {
             *max_level = (*max_level).max(level);
+            if level >= limit {
+                return;
+            }
             for child in app.visible_child_dirs(dir) {
-                walk(app, &child, level.saturating_add(1), max_level);
+                walk(app, &child, level + 1, limit, max_level);
+                if *max_level >= limit {
+                    return;
+                }
             }
         }
 
         let mut max_level = 1usize;
-        walk(self, path, 1, &mut max_level);
+        walk(self, path, 1, limit, &mut max_level);
         max_level
     }
 
@@ -154,10 +161,9 @@ impl App {
         let step = levels.max(1);
         for path in targets {
             let current = self.tree.expansion_levels.get(&path).copied().unwrap_or(0);
-            let max_expand = self.max_expand_level_for_dir(&path);
-            self.tree
-                .expansion_levels
-                .insert(path, current.saturating_add(step).min(max_expand));
+            let wanted = current.saturating_add(step);
+            let level = self.max_expand_level_for_dir(&path, wanted).min(wanted);
+            self.tree.expansion_levels.insert(path, level);
         }
         self.clear_status();
         self.refresh_active_panel_entries_or_status();
@@ -195,7 +201,7 @@ impl App {
             return;
         }
         for path in targets {
-            let max_expand = self.max_expand_level_for_dir(&path);
+            let max_expand = self.max_expand_level_for_dir(&path, usize::MAX);
             self.tree.expansion_levels.insert(path, max_expand);
         }
         self.clear_status();

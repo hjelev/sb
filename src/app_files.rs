@@ -48,6 +48,25 @@ impl App {
         )
     }
 
+    /// Name of the folder an archive is extracted into: its file name without
+    /// the archive suffix, both parts of it for `.tar.gz` and the like.
+    pub(crate) fn archive_base_name(path: &Path) -> String {
+        let name = crate::util::classify::display_name(path);
+        let lower = name.to_ascii_lowercase();
+        let base = TAR_EXTENSIONS
+            .iter()
+            .find_map(|ext| lower.strip_suffix(ext))
+            // ASCII lowercasing keeps byte positions.
+            .map(|stem| name[..stem.len()].to_string())
+            .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        if base.is_empty() {
+            "extracted".to_string()
+        } else {
+            base
+        }
+    }
+
     pub(crate) fn archive_kind(path: &PathBuf) -> Option<ArchiveKind> {
         let lower_name = path
             .file_name()
@@ -235,6 +254,33 @@ impl App {
         )
     }
 
+    /// Run `convert` (age) from `input` to the new file `output`, which ends up
+    /// with the permissions of `input` and is private until then; age itself
+    /// would make a private file readable by everyone.
+    fn age_convert_keeping_mode(
+        input: &PathBuf,
+        output: &PathBuf,
+        convert: fn(&PathBuf, &PathBuf) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(output).map_err(|e| e.to_string())?;
+        let result = convert(input, output);
+        if result.is_ok() {
+            if let Ok(meta) = fs::metadata(input) {
+                let _ = fs::set_permissions(output, meta.permissions());
+            }
+        } else {
+            let _ = fs::remove_file(output);
+        }
+        result
+    }
+
     pub(crate) fn protect_file_with_age(&mut self, input: &PathBuf) -> io::Result<()> {
         let protected_path = Self::age_protected_output_path(input);
         if protected_path.exists() {
@@ -250,7 +296,11 @@ impl App {
 
         let result = {
             let _tui = tui::suspend(ResumeMode::Cleared)?;
-            Self::age_encrypt_file_interactive(input, &protected_path)
+            Self::age_convert_keeping_mode(
+                input,
+                &protected_path,
+                Self::age_encrypt_file_interactive,
+            )
         };
 
         match result {
@@ -265,7 +315,6 @@ impl App {
                 self.sync_inactive_panel_if_same_dir();
             }
             Err(e) => {
-                let _ = crate::util::cleanup::safe_cleanup_path(&protected_path);
                 self.set_status(format!("protect failed: {}", e));
             }
         }
@@ -287,7 +336,7 @@ impl App {
 
         let result = {
             let _tui = tui::suspend(ResumeMode::Cleared)?;
-            Self::age_decrypt_file_interactive(input, &plain_path)
+            Self::age_convert_keeping_mode(input, &plain_path, Self::age_decrypt_file_interactive)
         };
 
         match result {
@@ -302,7 +351,6 @@ impl App {
                 self.sync_inactive_panel_if_same_dir();
             }
             Err(e) => {
-                let _ = crate::util::cleanup::safe_cleanup_path(&plain_path);
                 self.set_status(format!("unprotect failed: {}", e));
             }
         }
@@ -533,5 +581,45 @@ impl App {
         Self::age_encrypt_file_interactive(plain, &tmp.to_path_buf())?;
         fs::set_permissions(&tmp, permissions).map_err(|e| e.to_string())?;
         tmp.persist(&target).map_err(|e| e.error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_base_name_drops_the_whole_suffix() {
+        let base = |n: &str| App::archive_base_name(Path::new(n));
+        assert_eq!(base("/x/app-1.2.tar.gz"), "app-1.2");
+        assert_eq!(base("Фото.TAR.XZ"), "Фото");
+        assert_eq!(base("a.b.zip"), "a.b");
+        assert_eq!(base("plain"), "plain");
+        assert_eq!(base(".tar.gz"), "extracted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn age_output_keeps_private_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&a, "x").unwrap();
+        fs::set_permissions(&a, fs::Permissions::from_mode(0o640)).unwrap();
+        let copy = |i: &PathBuf, o: &PathBuf| {
+            assert_eq!(fs::metadata(o).unwrap().permissions().mode() & 0o777, 0o600);
+            fs::write(o, fs::read(i).unwrap()).map_err(|e| e.to_string())
+        };
+        App::age_convert_keeping_mode(&a, &b, copy).unwrap();
+        assert_eq!(
+            fs::metadata(&b).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        // An existing file is never touched, a failed run leaves nothing.
+        assert!(App::age_convert_keeping_mode(&a, &b, copy).is_err());
+        assert!(b.exists());
+        let c = tmp.path().join("c");
+        assert!(App::age_convert_keeping_mode(&a, &c, |_, _| Err("no".into())).is_err());
+        assert!(!c.exists());
     }
 }

@@ -155,6 +155,16 @@ impl App {
         }
 
         let active_dir = self.active_panel_dir();
+        // Notes are kept per folder by name; an item of an expanded subfolder
+        // would be mistaken for one of the same name in this folder.
+        if self
+            .delete_targets()
+            .iter()
+            .any(|p| p.parent() != Some(active_dir.as_path()))
+        {
+            self.set_status("open the subfolder to add notes to its items");
+            return;
+        }
         // Read from disk rather than the panel's map, which may still be loading.
         let notes_map = match Self::load_notes_map_for_dir(&active_dir) {
             Ok(notes) => notes,

@@ -38,11 +38,11 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
         render_new_entry_overlay(f, app, ctx);
     } else if app.mode == AppMode::Renaming {
         let area = f.area();
-        let selected_entry = app.left.entries.get(app.left.selected_index);
-        let old_name = selected_entry
-            .map(crate::util::classify::entry_name)
+        let selected_path = app.transfer.rename_target.clone();
+        let old_name = selected_path
+            .as_deref()
+            .map(crate::util::classify::display_name)
             .unwrap_or_else(|| app.input_buffer.clone());
-        let selected_path = selected_entry.map(|e| e.path());
         let selected_is_dir = selected_path.as_ref().map(|p| p.is_dir()).unwrap_or(false);
         let selected_is_symlink = selected_path
             .as_ref()
