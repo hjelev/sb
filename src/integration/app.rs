@@ -240,6 +240,23 @@ impl App {
         probe::terminal_image_protocol()
     }
 
+    /// Pixel protocol for images inside the preview pane; `Unsupported` when
+    /// the terminal has none or "image-native" is switched off, in which case
+    /// images are drawn as block characters.
+    pub(crate) fn pane_image_protocol(&self) -> probe::TerminalImageProtocol {
+        if self.integration_enabled("image-native") {
+            Self::terminal_image_protocol().0
+        } else {
+            probe::TerminalImageProtocol::Unsupported
+        }
+    }
+
+    /// Cached previews were built with the previous set of tools: rebuild them.
+    fn invalidate_previews(&mut self) {
+        self.preview.cache.clear();
+        self.preview.target_path = None;
+    }
+
     pub(crate) fn integration_enabled(&self, key: &str) -> bool {
         if Self::integration_catalog()
             .iter()
@@ -264,6 +281,7 @@ impl App {
             return;
         }
         self.integration.overrides.insert(key.to_string(), enabled);
+        self.invalidate_previews();
     }
 
     pub(crate) fn set_all_optional_integrations(&mut self, enabled: bool) {
@@ -277,6 +295,7 @@ impl App {
                 .overrides
                 .insert(spec.key.to_string(), enabled);
         }
+        self.invalidate_previews();
     }
 
     pub(crate) fn all_optional_integrations_enabled(&self) -> bool {

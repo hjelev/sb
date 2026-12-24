@@ -1,6 +1,26 @@
-use std::{io, path::PathBuf, process::Command};
+use std::{
+    io,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::AtomicBool,
+    time::Duration,
+};
 
+use crate::util::command::{CaptureLimits, output_with_limits};
 use crate::{App, AppMode};
+
+/// Runs a query with a time limit: a costly view, or a database locked by
+/// another process, must not block the caller for good.
+fn run_sqlite(cmd: Command, cancel: Option<&AtomicBool>) -> io::Result<Output> {
+    output_with_limits(
+        cmd,
+        CaptureLimits {
+            timeout: Duration::from_secs(10),
+            cancel,
+            ..CaptureLimits::default()
+        },
+    )
+}
 
 impl App {
     pub(crate) fn sqlite_quote_ident(name: &str) -> String {
@@ -11,6 +31,7 @@ impl App {
         path: &PathBuf,
         sql: &str,
         with_header: bool,
+        cancel: Option<&AtomicBool>,
     ) -> io::Result<Vec<Vec<String>>> {
         let mut cmd = Command::new("sqlite3");
         cmd.args([
@@ -28,7 +49,7 @@ impl App {
         }
         cmd.arg(path);
         cmd.arg(sql);
-        let out = cmd.output()?;
+        let out = run_sqlite(cmd, cancel)?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let msg = if stderr.is_empty() {
@@ -52,12 +73,16 @@ impl App {
         Ok(rows)
     }
 
-    pub(crate) fn sqlite_query_box_lines(path: &PathBuf, sql: &str) -> io::Result<Vec<String>> {
-        let out = Command::new("sqlite3")
-            .args(["-readonly", "-batch", "-header", "-box"])
+    pub(crate) fn sqlite_query_box_lines(
+        path: &PathBuf,
+        sql: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> io::Result<Vec<String>> {
+        let mut cmd = Command::new("sqlite3");
+        cmd.args(["-readonly", "-batch", "-header", "-box"])
             .arg(path)
-            .arg(sql)
-            .output()?;
+            .arg(sql);
+        let out = run_sqlite(cmd, cancel)?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let msg = if stderr.is_empty() {
@@ -72,11 +97,15 @@ impl App {
         Ok(stdout.lines().map(|line| line.to_string()).collect())
     }
 
-    pub(crate) fn sqlite_list_tables(path: &PathBuf) -> io::Result<Vec<String>> {
+    pub(crate) fn sqlite_list_tables(
+        path: &PathBuf,
+        cancel: Option<&AtomicBool>,
+    ) -> io::Result<Vec<String>> {
         let rows = Self::sqlite_query_rows(
             path,
             "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name;",
             false,
+            cancel,
         )?;
         let mut tables = rows
             .into_iter()
@@ -91,8 +120,11 @@ impl App {
     /// Table list plus a sample of the first table's rows, rendered for the
     /// preview pane; None when sqlite3 can't read the file (e.g. a non-sqlite
     /// `.db`) so the caller falls back to the binary preview.
-    pub(crate) fn render_sqlite_preview_lines(path: &PathBuf) -> Option<Vec<String>> {
-        let tables = Self::sqlite_list_tables(path).ok()?;
+    pub(crate) fn render_sqlite_preview_lines(
+        path: &PathBuf,
+        cancel: &AtomicBool,
+    ) -> Option<Vec<String>> {
+        let tables = Self::sqlite_list_tables(path, Some(cancel)).ok()?;
         if tables.is_empty() {
             return Some(vec!["[sqlite database: no tables]".to_string()]);
         }
@@ -111,7 +143,7 @@ impl App {
                 "SELECT * FROM {} LIMIT 20;",
                 Self::sqlite_quote_ident(first)
             );
-            if let Ok(rows) = Self::sqlite_query_box_lines(path, &sql) {
+            if let Ok(rows) = Self::sqlite_query_box_lines(path, &sql, Some(cancel)) {
                 lines.push(String::new());
                 lines.push(format!("{} — first rows:", first));
                 lines.extend(rows.into_iter().take(60));
@@ -141,7 +173,7 @@ impl App {
             "SELECT * FROM {} LIMIT {};",
             quoted_table, self.db_preview.row_limit
         );
-        match Self::sqlite_query_box_lines(&path, &sql) {
+        match Self::sqlite_query_box_lines(&path, &sql, None) {
             Ok(lines) => {
                 self.db_preview.output_lines = lines;
             }
@@ -158,7 +190,7 @@ impl App {
         self.db_preview.output_lines.clear();
         self.db_preview.error = None;
 
-        match Self::sqlite_list_tables(&db_path) {
+        match Self::sqlite_list_tables(&db_path, None) {
             Ok(tables) => {
                 self.db_preview.tables = tables;
                 if self.db_preview.tables.is_empty() {

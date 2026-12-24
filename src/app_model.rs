@@ -13,6 +13,9 @@ pub(crate) struct PreviewBuildOptions {
     pub(crate) use_file: bool,
     pub(crate) use_resvg: bool,
     pub(crate) use_timg: bool,
+    pub(crate) use_chafa: bool,
+    /// The preview pane can draw real pixels (see `App::pane_image_protocol`).
+    pub(crate) pane_protocol: crate::integration::probe::TerminalImageProtocol,
     pub(crate) use_pdftotext: bool,
     pub(crate) use_glow: bool,
     pub(crate) use_doxx: bool,
@@ -22,6 +25,8 @@ pub(crate) struct PreviewBuildOptions {
     pub(crate) use_mmdflux: bool,
     pub(crate) use_links: bool,
     pub(crate) use_hexyl: bool,
+    pub(crate) use_delta: bool,
+    pub(crate) use_asciinema: bool,
     pub(crate) use_zip_list: bool,
     pub(crate) use_tar_list: bool,
     pub(crate) use_7z_list: bool,

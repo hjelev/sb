@@ -142,7 +142,7 @@ pub(crate) fn run_tui_body(
         // for terminals that support in-pane rendering.
         let native_protocol = App::terminal_image_protocol().0;
         let native_pane_supported = matches!(
-            native_protocol,
+            app.pane_image_protocol(),
             crate::integration::probe::TerminalImageProtocol::Kitty
                 | crate::integration::probe::TerminalImageProtocol::Iterm2Inline
                 | crate::integration::probe::TerminalImageProtocol::Sixel

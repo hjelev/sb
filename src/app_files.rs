@@ -117,7 +117,7 @@ impl App {
     }
 
     pub(crate) fn is_mermaid_file(path: &Path) -> bool {
-        has_ext(path, &["mmd"])
+        has_ext(path, &["mmd", "mermaid"])
     }
 
     pub(crate) fn is_pdf_file(path: &Path) -> bool {
@@ -134,6 +134,10 @@ impl App {
 
     pub(crate) fn is_cast_file(path: &Path) -> bool {
         has_ext(path, &["cast"])
+    }
+
+    pub(crate) fn is_diff_file(path: &Path) -> bool {
+        has_ext(path, &["diff", "patch"])
     }
 
     pub(crate) fn is_age_protected_file(path: &Path) -> bool {

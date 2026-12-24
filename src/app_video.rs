@@ -439,10 +439,8 @@ impl App {
             .clone()
             .filter(|p| Self::is_video_file(p));
         let area = self.preview.native_area;
-        let want = matches!(
-            Self::terminal_image_protocol().0,
-            TerminalImageProtocol::Kitty
-        ) && self.is_preview_mode()
+        let want = matches!(self.pane_image_protocol(), TerminalImageProtocol::Kitty)
+            && self.is_preview_mode()
             && self.mode == AppMode::Browsing
             && !self.preview.pending
             && target.is_some()

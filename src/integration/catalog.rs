@@ -28,7 +28,7 @@ pub fn integration_catalog() -> Vec<IntegrationSpec> {
         },
         IntegrationSpec {
             key: "bat",
-            description: "syntax-highlighted view on Enter",
+            description: "syntax-highlighted text (pane + Enter)",
             category: "viewer",
             required: false,
         },
@@ -40,7 +40,7 @@ pub fn integration_catalog() -> Vec<IntegrationSpec> {
         },
         IntegrationSpec {
             key: "mmdflux",
-            description: "Mermaid diagram preview (pane + Enter, .mmd)",
+            description: "Mermaid diagram preview (pane + Enter, .mmd/.mermaid)",
             category: "viewer",
             required: false,
         },
@@ -58,7 +58,7 @@ pub fn integration_catalog() -> Vec<IntegrationSpec> {
         },
         IntegrationSpec {
             key: "asciinema",
-            description: "terminal recording playback (.cast) on Enter (q/Esc to stop)",
+            description: "terminal recordings (.cast): text in pane, playback on Enter",
             category: "preview",
             required: false,
         },
@@ -100,7 +100,7 @@ pub fn integration_catalog() -> Vec<IntegrationSpec> {
         },
         IntegrationSpec {
             key: "delta",
-            description: "side-by-side colored compare (C: marked file vs cursor)",
+            description: "colored .diff/.patch in pane, side-by-side compare (C)",
             category: "diff",
             required: false,
         },
@@ -190,7 +190,7 @@ pub fn integration_catalog() -> Vec<IntegrationSpec> {
         },
         IntegrationSpec {
             key: "chafa",
-            description: "image preview on Enter (fallback)",
+            description: "image preview (pane + Enter, fallback for timg)",
             category: "preview",
             required: false,
         },

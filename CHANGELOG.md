@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Preview pane: `.diff`/`.patch` files through `delta`, and the text of `.cast` recordings through `asciinema` (2.x and 3.x).
+- Preview pane: `chafa` renders images when `timg` is missing, including formats sb can't decode itself. SVGs fall back to `timg`/`chafa`, then to their source, when `resvg` is missing or fails.
+- `.mermaid` files are recognized as Mermaid diagrams.
+
+### Fixed
+
+- Preview pane: `bat` is used when installed as `batcat` (Debian/Ubuntu), and follows its switch in the Integrations panel.
+- Preview pane: switching off `image-native` now applies to the pane, and switching any integration rebuilds previews already shown.
+- Preview pane: HTML (`links`) and hex dumps (`hexyl`) fit the width of the pane.
+- Preview pane: audio info works when only `sox` is installed without `soxi`.
+- PDF previews no longer stop after 8 pages without saying so.
+- A slow or locked SQLite database, or an SVG `resvg` can't finish, no longer holds up sb indefinitely.
+
 ## [0.14.1] - 2026-12-24
 
 ### Changed

@@ -4,7 +4,7 @@ use std::{
     hash::{Hash, Hasher},
     io::{self, Cursor, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::Duration,
 };
 
@@ -113,12 +113,15 @@ impl App {
 
     fn renderable_image_path(path: &PathBuf) -> Result<PathBuf, ImageError> {
         if Self::is_svg_file(path) {
-            return Self::svg_to_temp_png(path).ok_or(ImageError::SvgRender);
+            return Self::svg_to_temp_png(path, None).ok_or(ImageError::SvgRender);
         }
         Ok(path.clone())
     }
 
-    pub(crate) fn svg_to_temp_png(path: &PathBuf) -> Option<PathBuf> {
+    fn svg_to_temp_png(
+        path: &PathBuf,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Option<PathBuf> {
         if !Self::is_svg_file(path) {
             return None;
         }
@@ -130,14 +133,18 @@ impl App {
             crate::util::tmp::session_cache_dir()?.join(format!("svg_{hash:016x}.png"));
         let _ = fs::remove_file(&output_path);
 
-        let status = Command::new("resvg")
-            .arg(path)
-            .arg(&output_path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .ok()?;
-        if !status.success() || !output_path.exists() {
+        let mut cmd = Command::new("resvg");
+        cmd.arg(path).arg(&output_path);
+        let rendered = crate::util::command::output_with_limits(
+            cmd,
+            crate::util::command::CaptureLimits {
+                timeout: Duration::from_secs(10),
+                cancel,
+                ..Default::default()
+            },
+        )
+        .is_ok_and(|out| out.status.success());
+        if !rendered || !output_path.exists() {
             let _ = fs::remove_file(&output_path);
             return None;
         }
@@ -145,8 +152,11 @@ impl App {
         Some(output_path)
     }
 
-    pub(crate) fn decode_svg_to_rgb_scaled(path: &PathBuf) -> Option<(Vec<u8>, u32, u32)> {
-        let png_path = Self::svg_to_temp_png(path)?;
+    pub(crate) fn decode_svg_to_rgb_scaled(
+        path: &PathBuf,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Option<(Vec<u8>, u32, u32)> {
+        let png_path = Self::svg_to_temp_png(path, Some(cancel))?;
         Self::decode_image_to_rgb_scaled(&png_path)
     }
 

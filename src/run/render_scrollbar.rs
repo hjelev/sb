@@ -244,7 +244,7 @@ pub(crate) fn render_scrollbar_and_preview(
                 .min(app.preview.max_cols.saturating_sub(app.preview.text_cols));
             app.preview.h_offset = h_offset;
 
-            let preview_protocol = App::terminal_image_protocol().0;
+            let preview_protocol = app.pane_image_protocol();
             let native_pane_image = app.is_preview_mode()
                 && matches!(
                     preview_protocol,

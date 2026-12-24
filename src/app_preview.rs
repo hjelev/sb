@@ -24,6 +24,9 @@ const PREVIEW_TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 const PREVIEW_TOOL_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Lines of text shown for a plain-text file preview (bat or built-in).
 const TEXT_PREVIEW_MAX_LINES: usize = 220;
+/// Pages pdftotext converts; the line limit normally cuts in first, this only
+/// bounds the work on long PDFs with little or no text.
+const PDF_PREVIEW_MAX_PAGES: &str = "50";
 /// Bytes hexyl dumps for a binary file preview.
 const HEX_PREVIEW_BYTES: u64 = 1024;
 /// Folder-preview footer while the recursive total is still being computed;
@@ -497,10 +500,12 @@ impl App {
             }
         };
         let opts = crate::PreviewBuildOptions {
-            use_bat: Self::integration_availability_and_detail("bat").0,
+            use_bat: self.integration_active("bat"),
             use_file: Self::integration_availability_and_detail("file").0,
             use_resvg: self.integration_active("resvg"),
             use_timg: self.integration_active("timg"),
+            use_chafa: self.integration_active("chafa"),
+            pane_protocol: self.pane_image_protocol(),
             use_pdftotext: self.integration_active("pdftotext"),
             use_glow: self.integration_active("glow"),
             use_doxx: self.integration_active("doxx"),
@@ -510,7 +515,11 @@ impl App {
             use_mmdflux: self.integration_active("mmdflux"),
             use_links: self.integration_active("links"),
             use_hexyl: self.integration_active("hexyl"),
-            use_zip_list: self.integration_active("zip"),
+            use_delta: self.integration_active("delta"),
+            use_asciinema: self.integration_active("asciinema"),
+            // Listing needs `unzip`; the "zip" integration is also active
+            // with only `zip` installed.
+            use_zip_list: self.integration_enabled("zip") && Self::integration_probe("unzip").0,
             use_tar_list: self.integration_active("tar"),
             use_7z_list: self.integration_active("7z"),
             use_rar_list: self.integration_active("rar"),
@@ -735,6 +744,8 @@ impl App {
             use_file,
             use_resvg,
             use_timg,
+            use_chafa,
+            pane_protocol,
             use_pdftotext,
             use_glow,
             use_doxx,
@@ -744,6 +755,8 @@ impl App {
             use_mmdflux,
             use_links,
             use_hexyl,
+            use_delta,
+            use_asciinema,
             use_zip_list,
             use_tar_list,
             use_7z_list,
@@ -920,22 +933,14 @@ impl App {
             };
         }
 
-        let protocol = App::terminal_image_protocol().0;
-        let native_pane = matches!(
-            protocol,
-            crate::integration::probe::TerminalImageProtocol::Kitty
-                | crate::integration::probe::TerminalImageProtocol::Iterm2Inline
-                | crate::integration::probe::TerminalImageProtocol::Sixel
-        );
+        let native_pane =
+            pane_protocol != crate::integration::probe::TerminalImageProtocol::Unsupported;
 
         // Videos on kitty-protocol terminals play live in the pane (see
         // app_video.rs): return placeholder text only; the run loop starts
         // timg playback once this message lands and the selection settles.
         if use_timg
-            && matches!(
-                protocol,
-                crate::integration::probe::TerminalImageProtocol::Kitty
-            )
+            && pane_protocol == crate::integration::probe::TerminalImageProtocol::Kitty
             && App::is_video_file(&path)
         {
             let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -952,85 +957,53 @@ impl App {
         }
 
         // timg renders images and video first-frames as capturable quarter-block
-        // ANSI text; on any failure fall through to the built-in renderers.
-        // Images are only routed here when no native pixel protocol is
-        // available — otherwise the in-process decode below feeds the sharper
-        // kitty/iterm2/sixel pane renderer.
-        if use_timg
-            && (App::is_video_file(&path) || (!native_pane && App::is_image_file(&path)))
-            && let Some(lines) = App::render_preview_with_timg(&path, pane_cols, pane_rows, cancel)
+        // ANSI text, chafa images only; on any failure fall through to the
+        // built-in renderers. Images are only routed here when no native pixel
+        // protocol is available — otherwise the in-process decode below feeds
+        // the sharper kitty/iterm2/sixel pane renderer.
+        // viu is not used: its captured half-blocks match the built-in ones.
+        let block_art = |path: &PathBuf| {
+            let is_video = App::is_video_file(path);
+            use_timg
+                .then(|| App::render_preview_with_timg(path, pane_cols, pane_rows, cancel))
+                .flatten()
+                .or_else(|| {
+                    (use_chafa && !is_video)
+                        .then(|| App::render_preview_with_chafa(path, pane_cols, pane_rows, cancel))
+                        .flatten()
+                })
+        };
+        if (App::is_video_file(&path) || (!native_pane && App::is_image_file(&path)))
+            && let Some(lines) = block_art(&path)
         {
-            let footer = Some(Self::media_footer(&path));
-            let line_kinds = vec![PreviewLineKind::Plain; lines.len()];
-            return PreviewContentMsg::Ready {
-                request_id,
-                path,
-                lines,
-                line_kinds,
-                footer,
-                image_rgb: None,
-                image_png: None,
-            };
+            return Self::media_preview_ready(request_id, path, lines, None);
         }
 
-        if App::is_svg_file(&path) && use_resvg {
-            let image_rgb = App::decode_svg_to_rgb_scaled(&path);
-            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let footer = Some(format!("Size: {}", App::format_size(size)));
-            let lines = if image_rgb.is_none() {
-                vec!["[svg could not be rendered]".to_string()]
-            } else {
-                Vec::new()
-            };
-            let line_kinds = vec![PreviewLineKind::Plain; lines.len()];
-            return PreviewContentMsg::Ready {
-                request_id,
-                path,
-                lines,
-                line_kinds,
-                footer,
-                image_rgb,
-                image_png: None,
-            };
+        // Without resvg (or when it rejects the file) timg/chafa may still
+        // rasterize the SVG; failing that, it is shown as XML text below.
+        if App::is_svg_file(&path) {
+            if use_resvg && let Some(rgb) = App::decode_svg_to_rgb_scaled(&path, cancel) {
+                return Self::media_preview_ready(request_id, path, Vec::new(), Some(rgb));
+            }
+            if let Some(lines) = block_art(&path) {
+                return Self::media_preview_ready(request_id, path, lines, None);
+            }
         }
 
         if App::is_image_file(&path) {
             let image_rgb = App::decode_image_to_rgb_scaled(&path);
-            // Formats the `image` crate can't decode (HEIC, TIFF, ...): timg's
-            // GraphicsMagick backend can still render them as block art.
-            if image_rgb.is_none()
-                && use_timg
-                && let Some(lines) =
-                    App::render_preview_with_timg(&path, pane_cols, pane_rows, cancel)
-            {
-                let footer = Some(Self::media_footer(&path));
-                let line_kinds = vec![PreviewLineKind::Plain; lines.len()];
-                return PreviewContentMsg::Ready {
-                    request_id,
-                    path,
-                    lines,
-                    line_kinds,
-                    footer,
-                    image_rgb: None,
-                    image_png: None,
-                };
-            }
-            let footer = Some(Self::media_footer(&path));
-            let lines = if image_rgb.is_none() {
-                vec!["[image could not be decoded]".to_string()]
-            } else {
+            let lines = if image_rgb.is_some() {
                 Vec::new()
+            } else {
+                // Formats the `image` crate can't decode (HEIC, AVIF, ...):
+                // the external renderers bring their own decoders. Already
+                // tried above when there is no native protocol.
+                native_pane
+                    .then(|| block_art(&path))
+                    .flatten()
+                    .unwrap_or_else(|| vec!["[image could not be decoded]".to_string()])
             };
-            let line_kinds = vec![PreviewLineKind::Plain; lines.len()];
-            return PreviewContentMsg::Ready {
-                request_id,
-                path,
-                lines,
-                line_kinds,
-                footer,
-                image_rgb,
-                image_png: None,
-            };
+            return Self::media_preview_ready(request_id, path, lines, image_rgb);
         }
 
         // Integration-backed document/database/media/archive previews: each
@@ -1042,7 +1015,7 @@ impl App {
             && App::is_pdf_file(&path)
             && let Some(lines) = App::capture_preview_tool(
                 Command::new("pdftotext")
-                    .args(["-l", "8", "-layout"])
+                    .args(["-l", PDF_PREVIEW_MAX_PAGES, "-layout", "-nopgbrk"])
                     .arg(&path)
                     .arg("-"),
                 400,
@@ -1076,14 +1049,23 @@ impl App {
         }
         if use_sqlite3
             && App::is_sqlite_db_file(&path)
-            && let Some(lines) = App::render_sqlite_preview_lines(&path)
+            && let Some(lines) = App::render_sqlite_preview_lines(&path, cancel)
         {
             return Self::tool_preview_ready(request_id, path, lines, "sqlite3");
         }
         if use_sox
             && App::is_audio_file(&path)
+            // Some packages ship only `sox`; `soxi` is a link to it.
             && let Some(lines) =
-                App::capture_preview_tool(Command::new("soxi").arg(&path), 60, cancel)
+                App::capture_preview_tool(Command::new("soxi").arg(&path), 60, cancel).or_else(
+                    || {
+                        App::capture_preview_tool(
+                            Command::new("sox").arg("--info").arg(&path),
+                            60,
+                            cancel,
+                        )
+                    },
+                )
         {
             return Self::tool_preview_ready(request_id, path, lines, "soxi");
         }
@@ -1104,7 +1086,10 @@ impl App {
         if use_links
             && App::is_html_file(&path)
             && let Some(lines) = App::capture_preview_tool(
-                Command::new("links").arg("-dump").arg(&path),
+                Command::new("links")
+                    .args(["-dump", "-width"])
+                    .arg(pane_cols.to_string())
+                    .arg(&path),
                 400,
                 cancel,
             )
@@ -1130,6 +1115,30 @@ impl App {
             )
         {
             return Self::tool_preview_ready(request_id, path, lines, "glow");
+        }
+        if use_delta
+            && App::is_diff_file(&path)
+            && let Some(lines) = App::capture_preview_tool_with_stdin(
+                Command::new("delta")
+                    .args(["--paging", "never", "--width"])
+                    .arg(pane_cols.to_string())
+                    // Detached from the tty, delta can't detect the background
+                    // and assumes a dark one.
+                    .args(
+                        Self::theme_is_light(ui::theme::theme_spec(theme_id)).then_some("--light"),
+                    ),
+                &path,
+                400,
+                cancel,
+            )
+        {
+            return Self::tool_preview_ready(request_id, path, lines, "delta");
+        }
+        if use_asciinema
+            && App::is_cast_file(&path)
+            && let Some(lines) = App::render_cast_preview_lines(&path, cancel)
+        {
+            return Self::tool_preview_ready(request_id, path, lines, "asciinema");
         }
         if let Some(kind) = App::archive_kind(&path) {
             let listed = match kind {
@@ -1179,15 +1188,24 @@ impl App {
                 }
             }
             if use_hexyl
-                && let Some(hex) = App::capture_preview_tool(
-                    Command::new("hexyl")
-                        .arg("-n")
-                        .arg(HEX_PREVIEW_BYTES.to_string())
-                        .arg("--color=always")
-                        .arg(&path),
-                    80,
-                    cancel,
-                )
+                && let Some(hex) = {
+                    // `--terminal-width` fits the panels to the pane; older
+                    // hexyl versions reject it.
+                    let dump = |fit: Option<String>| {
+                        App::capture_preview_tool(
+                            Command::new("hexyl")
+                                .arg("-n")
+                                .arg(HEX_PREVIEW_BYTES.to_string())
+                                .arg("--color=always")
+                                .args(fit)
+                                .arg(&path),
+                            // A narrow pane gets one 8-byte panel per row.
+                            HEX_PREVIEW_BYTES as usize / 8 + 2,
+                            cancel,
+                        )
+                    };
+                    dump(Some(format!("--terminal-width={pane_cols}"))).or_else(|| dump(None))
+                }
             {
                 lines.push(String::new());
                 lines.extend(hex);
@@ -1227,8 +1245,9 @@ impl App {
         let probe_lines = TEXT_PREVIEW_MAX_LINES + 1;
         let mut more_text = false;
         if use_bat
+            && let Some(bat) = Self::bat_tool()
             && let Some(out) = Self::run_preview_tool(
-                Command::new("bat")
+                Command::new(bat)
                     .args([
                         "--paging=never",
                         "--style=numbers",
@@ -1459,7 +1478,8 @@ impl App {
     }
 
     fn list_bat_themes() -> Vec<String> {
-        let mut cmd = Command::new("bat");
+        // Debian/Ubuntu install the binary as `batcat`.
+        let mut cmd = Command::new(Self::bat_tool().unwrap_or_else(|| "bat".to_string()));
         cmd.args(["--list-themes", "--color=never"]);
         crate::util::command::output_with_limits(
             cmd,
@@ -1571,6 +1591,73 @@ impl App {
         }
     }
 
+    /// Wraps an image/video preview: decoded pixels, or the text (block art or
+    /// an error note) standing in for them.
+    fn media_preview_ready(
+        request_id: u64,
+        path: PathBuf,
+        lines: Vec<String>,
+        image_rgb: Option<(Vec<u8>, u32, u32)>,
+    ) -> PreviewContentMsg {
+        PreviewContentMsg::Ready {
+            request_id,
+            footer: Some(Self::media_footer(&path)),
+            path,
+            line_kinds: vec![PreviewLineKind::Plain; lines.len()],
+            lines,
+            image_rgb,
+            image_png: None,
+        }
+    }
+
+    /// Text output of a terminal recording. asciinema 3 exports it with
+    /// `convert`; 2.x has no such command and prints it with `cat` (which in
+    /// 3.x joins recordings instead, hence the order).
+    fn render_cast_preview_lines(path: &Path, cancel: &AtomicBool) -> Option<Vec<String>> {
+        let mut lines = Self::capture_preview_tool(
+            Command::new("asciinema")
+                .args(["convert", "-f", "txt"])
+                .arg(path)
+                .arg("-"),
+            400,
+            cancel,
+        )
+        .or_else(|| {
+            Self::capture_preview_tool(Command::new("asciinema").arg("cat").arg(path), 400, cancel)
+        })?;
+        for line in &mut lines {
+            *line = Self::last_overwrite(line).to_string();
+        }
+        Some(lines)
+    }
+
+    /// What a terminal line shows after carriage returns: the text following
+    /// the last one (progress bars redraw themselves this way).
+    fn last_overwrite(line: &str) -> &str {
+        let line = line.trim_end_matches('\r');
+        line.rsplit('\r').next().unwrap_or(line)
+    }
+
+    /// Renders an image to ANSI symbol art sized to the preview pane; like
+    /// [`Self::render_preview_with_timg`], but with chafa.
+    fn render_preview_with_chafa(
+        path: &PathBuf,
+        cols: u16,
+        rows: u16,
+        cancel: &AtomicBool,
+    ) -> Option<Vec<String>> {
+        // Colors are explicit: chafa would guess from $TERM.
+        Self::capture_preview_tool(
+            Command::new("chafa")
+                .args(["-f", "symbols", "-c", "full", "--animate", "off"])
+                .arg("-s")
+                .arg(format!("{}x{}", cols.max(4), rows.max(2)))
+                .arg(path),
+            usize::from(rows.max(2)) + 1,
+            cancel,
+        )
+    }
+
     /// Renders an image or a video's first frame to ANSI quarter-block text
     /// sized to the preview pane. `-pq` keeps the output plain capturable text
     /// (never kitty/sixel escapes); returns None on any failure so callers can
@@ -1643,5 +1730,18 @@ IFS= read -rsn1 _
         println!("Playing cast: {}", path.display());
         println!("Press q, Esc, or Left to stop playback.");
         crate::util::tui::wait_child_or_stop_key(&mut child)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_overwrite_keeps_final_text() {
+        assert_eq!(App::last_overwrite("plain"), "plain");
+        assert_eq!(App::last_overwrite("hello\r"), "hello");
+        assert_eq!(App::last_overwrite("10%\r50%\r100%\r"), "100%");
+        assert_eq!(App::last_overwrite("\r"), "");
     }
 }
