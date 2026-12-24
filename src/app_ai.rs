@@ -333,9 +333,9 @@ impl App {
         self.ai.key_status = AiKeyStatus::Unknown;
         self.ai.key_checked = None;
         self.ai.key_edit_at = None;
-        self.persist_ai_settings();
         self.maybe_check_api_key();
         self.set_status(format!("AI provider: {}", AI_PROVIDERS[next].label));
+        self.persist_ai_settings();
     }
 
     /// Append a character to the focused Settings text field (Model or API Key).
@@ -486,11 +486,11 @@ impl App {
     /// automatically without pressing Ctrl+G.
     pub(crate) fn settings_toggle_auto_commit(&mut self) {
         self.ai.auto_commit = !self.ai.auto_commit;
-        self.persist_ai_settings();
         self.set_status(format!(
             "Auto AI commit: {}",
             if self.ai.auto_commit { "on" } else { "off" }
         ));
+        self.persist_ai_settings();
     }
 
     /// Poll the AI commit-message channel. On success, prefill the (still

@@ -1,13 +1,13 @@
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::PathBuf,
     process::{Command, Stdio},
-    sync::mpsc::Sender,
     time::Instant,
 };
 
 use crate::util::background::{drain_channel, pump_once, spawn_worker};
+use crate::util::fsops;
 use crate::util::tui::{self, ResumeMode};
 use crate::{App, AppMode, CopyProgressMsg, DualPanelSide, util};
 
@@ -44,10 +44,11 @@ impl App {
         self.transfer.paste_total_items = sources.len();
         self.transfer.paste_ok_items = 0;
         self.transfer.paste_failed_items = 0;
+        self.transfer.paste_first_error = None;
         self.copy.total_rx = Some(spawn_worker(move |tx_total| {
             let total = sources
                 .iter()
-                .filter_map(|src| App::compute_total_bytes(src).ok())
+                .filter_map(|src| App::compute_total_bytes_inner(src, false).ok())
                 .fold(0u64, |acc, v| acc.saturating_add(v));
             let _ = tx_total.send(total);
         }));
@@ -306,41 +307,6 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn copy_path_with_progress(
-        src: &PathBuf,
-        dest: &PathBuf,
-        tx: &Sender<CopyProgressMsg>,
-        copied_bytes: &mut u64,
-    ) -> io::Result<()> {
-        if src.is_dir() {
-            fs::create_dir_all(dest)?;
-            for child in fs::read_dir(src)? {
-                let child = child?;
-                let child_src = child.path();
-                let child_dest = dest.join(child.file_name());
-                Self::copy_path_with_progress(&child_src, &child_dest, tx, copied_bytes)?;
-            }
-            Ok(())
-        } else {
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut in_file = fs::File::open(src)?;
-            let mut out_file = fs::File::create(dest)?;
-            let mut buffer = [0u8; 64 * 1024];
-            loop {
-                let read = in_file.read(&mut buffer)?;
-                if read == 0 {
-                    break;
-                }
-                out_file.write_all(&buffer[..read])?;
-                *copied_bytes = copied_bytes.saturating_add(read as u64);
-                let _ = tx.send(CopyProgressMsg::CopiedBytes(*copied_bytes));
-            }
-            Ok(())
-        }
-    }
-
     pub(crate) fn update_copy_status(&mut self) {
         if self.copy.item_name.is_empty() {
             return;
@@ -422,12 +388,15 @@ impl App {
         self.copy.from_remote = self.is_path_inside_remote_mount(&src);
         self.update_copy_status();
 
+        let keep_times = self.transfer.paste_move_mode;
         self.copy.rx = Some(spawn_worker(move |tx| {
-            let total = Self::compute_total_bytes(&src).unwrap_or(0);
+            // Symlinks are copied as links, so don't count what they point to.
+            let total = Self::compute_total_bytes_inner(&src, false).unwrap_or(0);
             let _ = tx.send(CopyProgressMsg::TotalBytes(total));
-            let mut copied = 0u64;
-            let result = Self::copy_path_with_progress(&src, &dest, &tx, &mut copied)
-                .map_err(|e| e.to_string());
+            let result = fsops::copy_tree(&src, &dest, keep_times, &mut |copied| {
+                let _ = tx.send(CopyProgressMsg::CopiedBytes(copied));
+            })
+            .map_err(|e| e.to_string());
             let _ = tx.send(CopyProgressMsg::Finished(result));
         }));
     }
@@ -462,29 +431,23 @@ impl App {
                 Ok(()) => {
                     if self.transfer.paste_move_mode
                         && let Some(src) = self.copy.current_src.take()
+                        && let Err(e) = fsops::remove_entry(&src)
                     {
-                        let delete_res = if src.is_dir() {
-                            fs::remove_dir_all(&src)
-                        } else {
-                            fs::remove_file(&src)
-                        };
-                        if let Err(e) = delete_res {
-                            self.transfer.paste_failed_items += 1;
-                            self.set_status(format!(
-                                "move cleanup failed for {}: {}",
-                                self.copy.item_name, e
-                            ));
-                            self.copy.job_total_bytes = 0;
-                            self.copy.done_before_job = self.copy.done_bytes;
-                            self.copy.item_name.clear();
-                            self.copy.from_remote = false;
-                            self.refresh_entries_or_report();
-                            if self.is_dual_panel_mode() {
-                                self.refresh_right_panel_or_report();
-                            }
-                            self.advance_paste_queue();
-                            return;
+                        let name = self.copy.item_name.clone();
+                        self.record_transfer_failure(
+                            &name,
+                            format!("copied, but the original could not be removed: {e}"),
+                        );
+                        self.copy.job_total_bytes = 0;
+                        self.copy.done_before_job = self.copy.done_bytes;
+                        self.copy.item_name.clear();
+                        self.copy.from_remote = false;
+                        self.refresh_entries_or_report();
+                        if self.is_dual_panel_mode() {
+                            self.refresh_right_panel_or_report();
                         }
+                        self.advance_paste_queue();
+                        return;
                     }
                     self.transfer.paste_ok_items += 1;
                     self.copy.done_bytes = self
@@ -493,8 +456,8 @@ impl App {
                         .saturating_add(self.copy.job_total_bytes);
                 }
                 Err(e) => {
-                    self.transfer.paste_failed_items += 1;
-                    self.set_status(format!("paste failed for {}: {}", self.copy.item_name, e));
+                    let name = self.copy.item_name.clone();
+                    self.record_transfer_failure(&name, e);
                 }
             }
             self.copy.job_total_bytes = 0;
@@ -516,6 +479,51 @@ impl App {
         util::format::format_eta(total_seconds)
     }
 
+    /// Count a failed item, keeping the first reason for the final summary
+    /// (progress and later items would overwrite a status message set here).
+    fn record_transfer_failure(&mut self, name: &str, error: impl std::fmt::Display) {
+        self.transfer.paste_failed_items += 1;
+        self.transfer.paste_first_error.get_or_insert_with(|| {
+            let error = error.to_string();
+            // Copy errors may already start with the item's own name.
+            if error.starts_with(&format!("{name}: ")) {
+                error
+            } else {
+                format!("{name}: {error}")
+            }
+        });
+    }
+
+    /// Transfer one queued item: rename it when moving within a filesystem,
+    /// otherwise start a background copy. Returns whether a copy was started;
+    /// if not, the item is finished and the queue should advance.
+    pub(crate) fn start_transfer_item(
+        &mut self,
+        src: PathBuf,
+        dest: PathBuf,
+        name: String,
+    ) -> bool {
+        if self.transfer.paste_move_mode {
+            match fsops::try_move(&src, &dest) {
+                Ok(true) => {
+                    self.transfer.paste_ok_items += 1;
+                    self.refresh_entries_or_report();
+                    if self.is_dual_panel_mode() {
+                        self.refresh_right_panel_or_report();
+                    }
+                    return false;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.record_transfer_failure(&name, e);
+                    return false;
+                }
+            }
+        }
+        self.start_copy_job(src, dest, name);
+        true
+    }
+
     pub(crate) fn advance_paste_queue(&mut self) {
         if self.copy.rx.is_some() {
             return;
@@ -532,24 +540,17 @@ impl App {
                 .cloned()
                 .unwrap_or_else(|| self.left.dir.clone());
             let dest = target_dir.join(&name);
-            if dest.exists() {
+            // symlink_metadata: a dangling symlink occupies the name too.
+            if fs::symlink_metadata(&dest).is_ok() {
                 self.transfer.paste_current_src = Some(src);
                 self.begin_input_edit(AppMode::PasteRenaming, name);
                 self.set_status("target exists: edit name and press Enter");
                 return;
             }
 
-            if self.transfer.paste_move_mode && fs::rename(&src, &dest).is_ok() {
-                self.transfer.paste_ok_items += 1;
-                self.refresh_entries_or_report();
-                if self.is_dual_panel_mode() {
-                    self.refresh_right_panel_or_report();
-                }
-                continue;
+            if self.start_transfer_item(src, dest, name) {
+                return;
             }
-
-            self.start_copy_job(src, dest, name);
-            return;
         }
 
         self.transfer.paste_current_src = None;
@@ -572,11 +573,14 @@ impl App {
         } else if self.transfer.paste_failed_items == 0 {
             self.set_status("nothing to transfer");
         } else {
+            let reason = self
+                .transfer
+                .paste_first_error
+                .take()
+                .unwrap_or_else(|| "unknown error".to_string());
             self.set_status(format!(
-                "transfer finished: {} ok, {} failed ({} total)",
-                self.transfer.paste_ok_items,
-                self.transfer.paste_failed_items,
-                self.transfer.paste_total_items
+                "transfer finished: {} ok, {} failed: {}",
+                self.transfer.paste_ok_items, self.transfer.paste_failed_items, reason
             ));
         }
     }

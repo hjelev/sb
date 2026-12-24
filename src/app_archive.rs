@@ -1,6 +1,7 @@
 use crate::util::background::{drain_channel, spawn_worker};
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read, Seek},
     path::PathBuf,
     process::{Command, Stdio},
     thread,
@@ -12,7 +13,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 
-use crate::util::command::CommandBuilder;
+use crate::util::command::{CommandBuilder, first_message_line, run_captured};
 use crate::{App, AppMode, ArchiveKind, ArchiveMount, ArchiveProgressMsg};
 
 impl App {
@@ -374,6 +375,37 @@ impl App {
         self.start_archive_job(archive_name, targets);
     }
 
+    /// Extract `archive` into the new directory `out_dir`.
+    fn extract_archive(archive: &PathBuf, out_dir: &PathBuf) -> Result<(), String> {
+        let mut cmd = match Self::archive_kind(archive) {
+            Some(ArchiveKind::Zip) => {
+                let mut c = Command::new("unzip");
+                c.arg("-q").arg(archive).arg("-d").arg(out_dir);
+                c
+            }
+            Some(ArchiveKind::Tar) => {
+                let mut c = Command::new("tar");
+                c.arg("-xf").arg(archive).arg("-C").arg(out_dir);
+                c
+            }
+            Some(ArchiveKind::SevenZip) => {
+                let mut c = Command::new(Self::seven_zip_tool().ok_or("7z not found in PATH")?);
+                c.args(["x", "-y"])
+                    .arg(format!("-o{}", out_dir.to_string_lossy()))
+                    .arg(archive);
+                c
+            }
+            Some(ArchiveKind::Rar) => {
+                let mut c = Command::new(Self::rar_tool().ok_or("unrar not found in PATH")?);
+                c.args(["x", "-o+"]).arg(archive).arg(out_dir);
+                c
+            }
+            None => return Err("not a supported archive".to_string()),
+        };
+        fs::create_dir_all(out_dir).map_err(|e| format!("can't create folder: {e}"))?;
+        run_captured(&mut cmd)
+    }
+
     pub(crate) fn extract_archives_confirmed(&mut self) {
         let targets = std::mem::take(&mut self.archive.extract_targets);
         if targets.is_empty() {
@@ -383,6 +415,7 @@ impl App {
 
         let mut ok_count = 0usize;
         let mut fail_count = 0usize;
+        let mut first_error: Option<String> = None;
         for archive in &targets {
             let base = archive
                 .file_stem()
@@ -397,70 +430,16 @@ impl App {
                 n += 1;
             }
 
-            let _ = fs::create_dir_all(&out_dir);
-            let ok = match Self::archive_kind(archive) {
-                Some(ArchiveKind::Zip) => Command::new("unzip")
-                    .args(["-q"])
-                    .arg(archive)
-                    .args(["-d"])
-                    .arg(&out_dir)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false),
-                Some(ArchiveKind::Tar) => Command::new("tar")
-                    .arg("-xf")
-                    .arg(archive)
-                    .arg("-C")
-                    .arg(&out_dir)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false),
-                Some(ArchiveKind::SevenZip) => {
-                    if let Some(tool) = Self::seven_zip_tool() {
-                        Command::new(tool)
-                            .arg("x")
-                            .arg("-y")
-                            .arg(format!("-o{}", out_dir.to_string_lossy()))
-                            .arg(archive)
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status()
-                            .map(|s| s.success())
-                            .unwrap_or(false)
-                    } else {
-                        false
-                    }
+            match Self::extract_archive(archive, &out_dir) {
+                Ok(()) => ok_count += 1,
+                Err(e) => {
+                    fail_count += 1;
+                    first_error.get_or_insert_with(|| {
+                        format!("{}: {e}", crate::util::classify::display_name(archive))
+                    });
+                    // Only succeeds if nothing was extracted.
+                    let _ = fs::remove_dir(&out_dir);
                 }
-                Some(ArchiveKind::Rar) => {
-                    if let Some(tool) = Self::rar_tool() {
-                        Command::new(tool)
-                            .arg("x")
-                            .arg("-o+")
-                            .arg(archive)
-                            .arg(&out_dir)
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status()
-                            .map(|s| s.success())
-                            .unwrap_or(false)
-                    } else {
-                        false
-                    }
-                }
-                None => false,
-            };
-            if ok {
-                ok_count += 1;
-            } else {
-                fail_count += 1;
             }
         }
 
@@ -470,8 +449,10 @@ impl App {
             self.set_status(format!("extracted {} archive(s)", ok_count));
         } else {
             self.set_status(format!(
-                "extract finished: {} ok, {} failed",
-                ok_count, fail_count
+                "extract finished: {} ok, {} failed: {}",
+                ok_count,
+                fail_count,
+                first_error.unwrap_or_default()
             ));
         }
     }
@@ -560,13 +541,21 @@ impl App {
             let _ = tx.send(ArchiveProgressMsg::TotalBytes(total_bytes));
 
             let mut cmd = Command::new("zip");
-            cmd.arg("-r")
+            cmd.arg("-qr")
                 .arg(&archive_name)
                 .args(&item_names)
                 .current_dir(&cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            // zip reports errors on stdout or stderr depending on the error.
+            // Collect both in a file: a pipe nobody reads could fill and hang it.
+            let log = tempfile::tempfile().ok();
+            if let Some(log) = &log
+                && let (Ok(out), Ok(err)) = (log.try_clone(), log.try_clone())
+            {
+                cmd.stdout(out).stderr(err);
+            }
 
             match cmd.spawn() {
                 Ok(mut child) => loop {
@@ -578,9 +567,14 @@ impl App {
                                 let _ =
                                     tx.send(ArchiveProgressMsg::Finished(Ok(archive_name.clone())));
                             } else {
-                                let _ = tx.send(ArchiveProgressMsg::Finished(Err(
-                                    "zip command failed".to_string(),
-                                )));
+                                let mut output = Vec::new();
+                                if let Some(mut log) = log {
+                                    let _ = log.rewind();
+                                    let _ = log.read_to_end(&mut output);
+                                }
+                                let reason = first_message_line(&output)
+                                    .unwrap_or_else(|| format!("zip failed ({status})"));
+                                let _ = tx.send(ArchiveProgressMsg::Finished(Err(reason)));
                             }
                             break;
                         }

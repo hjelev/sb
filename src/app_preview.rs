@@ -297,12 +297,12 @@ impl App {
         self.preview.h_offset = 0;
         self.preview.top_line_after_toggle = Some(top_line);
         let wrap = self.preview.wrap;
-        let _ = crate::util::config::SbPersistConfig::update(|cfg| cfg.preview_wrap = wrap);
         self.set_status(if wrap {
             "preview wrap: on"
         } else {
             "preview wrap: off"
         });
+        self.persist_setting(|cfg| cfg.preview_wrap = wrap);
     }
 
     /// Record the current preview's scroll offset under its path (dropping

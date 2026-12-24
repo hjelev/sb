@@ -8,12 +8,12 @@
 //! changes until the user reviews the plan and presses Confirm.
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::PathBuf;
-use std::sync::mpsc;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use crate::app_ai::{AiError, post_chat_completions, provider_by_key};
 use crate::util::background::{pump_once, spawn_worker};
+use crate::util::fsops;
 use crate::{App, AppMode, OrganizeMove, OrganizePlan, OrganizePlanMsg};
 
 /// Cap on the number of directory entries sent to the AI, so a huge directory
@@ -160,6 +160,22 @@ fn generate_organize_plan(
     parse_organize_plan(&value, valid_names)
 }
 
+/// Move one entry of an organize plan into its folder under `dir`.
+fn organize_move(dir: &Path, mv: &OrganizeMove) -> io::Result<()> {
+    if !is_safe_segment(&mv.name) || !is_safe_segment(&mv.folder) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe name"));
+    }
+    let src = dir.join(&mv.name);
+    let dest_dir = dir.join(&mv.folder);
+    fs::create_dir_all(&dest_dir)?;
+    let dest = dest_dir.join(&mv.name);
+    if !fsops::try_move(&src, &dest)? {
+        fsops::copy_tree(&src, &dest, true, &mut |_| {})?;
+        fsops::remove_entry(&src)?;
+    }
+    Ok(())
+}
+
 impl App {
     /// Kick off a background AI organize-plan request for the given directory's
     /// top-level entries. Called right after entering `AppMode::Organize`.
@@ -304,52 +320,20 @@ impl App {
             if !is_safe_segment(folder) {
                 continue;
             }
+            // A failure resurfaces below for every move into this folder.
             let _ = fs::create_dir_all(dir.join(folder));
         }
 
         let mut ok = 0usize;
         let mut failed = 0usize;
+        let mut first_error: Option<String> = None;
         for mv in &plan.moves {
-            if !is_safe_segment(&mv.name) || !is_safe_segment(&mv.folder) {
-                failed += 1;
-                continue;
-            }
-            let src = dir.join(&mv.name);
-            if !src.exists() {
-                failed += 1;
-                continue;
-            }
-            let dest_dir = dir.join(&mv.folder);
-            if fs::create_dir_all(&dest_dir).is_err() {
-                failed += 1;
-                continue;
-            }
-            let dest = dest_dir.join(&mv.name);
-            if dest.exists() {
-                failed += 1;
-                continue;
-            }
-
-            let moved = if fs::rename(&src, &dest).is_ok() {
-                true
-            } else {
-                let (tx, _rx) = mpsc::channel();
-                let mut copied = 0u64;
-                Self::copy_path_with_progress(&src, &dest, &tx, &mut copied)
-                    .and_then(|_| {
-                        if src.is_dir() {
-                            fs::remove_dir_all(&src)
-                        } else {
-                            fs::remove_file(&src)
-                        }
-                    })
-                    .is_ok()
-            };
-
-            if moved {
-                ok += 1;
-            } else {
-                failed += 1;
+            match organize_move(&dir, mv) {
+                Ok(()) => ok += 1,
+                Err(e) => {
+                    failed += 1;
+                    first_error.get_or_insert_with(|| format!("{}: {e}", mv.name));
+                }
             }
         }
 
@@ -362,7 +346,12 @@ impl App {
         if failed == 0 {
             self.set_status(format!("organize complete: {} item(s) moved", ok));
         } else {
-            self.set_status(format!("organize finished: {} ok, {} failed", ok, failed));
+            self.set_status(format!(
+                "organize finished: {} ok, {} failed: {}",
+                ok,
+                failed,
+                first_error.unwrap_or_default()
+            ));
         }
     }
 }

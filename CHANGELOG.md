@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notes that can't be read are no longer overwritten when another note is saved.
 - A failed archive unmount can no longer delete files inside the mounted archive.
 - Protecting a file with `age` reports when the unencrypted original could not be removed.
+- Mistyping the passphrase after editing an `age` file no longer discards the edits: you can retry, or keep the edited copy. An interrupted re-encryption can't damage the original.
+- Copying a deeply nested folder, or a folder into itself, no longer crashes.
+- Copies and moves across filesystems keep permissions and symlinks; moves also keep modification times.
+- Failed transfers, extractions, archive creation and organize runs say why they failed.
+- Failing to save a setting is reported.
 - Error messages such as "rename failed" are no longer cleared by the directory refresh that follows.
 
 ## [0.14.0] - 2026-12-20

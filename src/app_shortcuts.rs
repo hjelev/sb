@@ -35,8 +35,8 @@ impl App {
             return;
         }
         self.shortcuts_panel.capture = false;
-        self.rebind_shortcut(idx, combo);
         self.set_status(format!("{} rebound to {}", spec.label, combo.label()));
+        self.rebind_shortcut(idx, combo);
     }
 
     /// Reset the selected action to its default key (removing the persisted
@@ -57,8 +57,8 @@ impl App {
             ));
             return;
         }
-        self.rebind_shortcut(idx, spec.default);
         self.set_status(format!("{} reset to {}", spec.label, spec.default.label()));
+        self.rebind_shortcut(idx, spec.default);
     }
 
     /// Apply a new combo to the in-memory keymap and persist it (default

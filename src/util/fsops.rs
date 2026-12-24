@@ -1,8 +1,8 @@
 //! Filesystem operations that refuse to destroy existing data.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::Path;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 /// Rename `src` to `dst`, failing with `AlreadyExists` instead of silently
 /// replacing `dst` the way [`fs::rename`] does.
@@ -101,9 +101,323 @@ pub fn write_private_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Move `src` to `dst` by renaming, without replacing an existing `dst`.
+///
+/// Returns `Ok(false)` when a rename can't do it but copying and deleting the
+/// source may (different filesystem, or a mount that can't rename). Errors a
+/// copy would only hit again, after doing half the work, are returned as such.
+pub fn try_move(src: &Path, dst: &Path) -> io::Result<bool> {
+    ensure_not_inside(src, dst)?;
+    match rename_noreplace(src, dst) {
+        Ok(()) => Ok(true),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::ReadOnlyFilesystem
+                    | io::ErrorKind::StorageFull
+                    | io::ErrorKind::NotFound
+                    | io::ErrorKind::AlreadyExists
+            ) =>
+        {
+            Err(e)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+/// Delete a file, symlink (not its target) or whole directory.
+pub fn remove_entry(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Fail if `dst` lies inside the directory `src`: copying would never end.
+fn ensure_not_inside(src: &Path, dst: &Path) -> io::Result<()> {
+    let is_real_dir = fs::symlink_metadata(src).is_ok_and(|m| m.is_dir());
+    if is_real_dir
+        && let Some(parent) = dst.parent()
+        && fs::canonicalize(parent)?.starts_with(fs::canonicalize(src)?)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "can't put a folder inside itself",
+        ));
+    }
+    Ok(())
+}
+
+/// Recursively copy `src` to `dst`, which must not exist yet.
+///
+/// Permissions are preserved (minus setuid/setgid) and symlinks are copied as
+/// symlinks; with `keep_times`, modification times are preserved too (for
+/// moves). `on_progress` receives the total bytes copied so far. Stops at the
+/// first error, which names the entry; a partly written file is removed.
+///
+/// Walks with an explicit stack: recursion overflowed the worker thread's
+/// stack on deeply nested trees.
+pub fn copy_tree(
+    src: &Path,
+    dst: &Path,
+    keep_times: bool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    enum Step {
+        Copy(PathBuf, PathBuf),
+        /// Applied once a directory is filled: it may be read-only, and adding
+        /// entries changes its modification time.
+        FinishDir(PathBuf, fs::Metadata),
+    }
+
+    ensure_not_inside(src, dst)?;
+    let mut copied = 0u64;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut steps = vec![Step::Copy(src.to_path_buf(), dst.to_path_buf())];
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::FinishDir(dir, meta) => apply_metadata(&dir, &meta, keep_times),
+            Step::Copy(from, to) => {
+                let result = (|| {
+                    let mut meta = fs::symlink_metadata(&from)?;
+                    if meta.is_symlink() {
+                        match copy_symlink(&from, &to) {
+                            // Filesystem without symlinks (e.g. a FAT stick):
+                            // copy the file it points to instead.
+                            Err(e)
+                                if matches!(
+                                    e.kind(),
+                                    io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+                                ) && fs::metadata(&from).is_ok_and(|m| m.is_file()) =>
+                            {
+                                meta = fs::metadata(&from)?;
+                            }
+                            result => return result,
+                        }
+                    }
+                    if meta.is_dir() {
+                        fs::create_dir(&to)?;
+                        steps.push(Step::FinishDir(to.clone(), meta));
+                        for child in fs::read_dir(&from)? {
+                            let child = child?;
+                            steps.push(Step::Copy(child.path(), to.join(child.file_name())));
+                        }
+                        Ok(())
+                    } else if meta.is_file() {
+                        copy_file(&from, &to, &mut buffer, &mut |n| {
+                            copied = copied.saturating_add(n);
+                            on_progress(copied);
+                        })?;
+                        apply_metadata(&to, &meta, keep_times);
+                        Ok(())
+                    } else {
+                        // Opening a FIFO would block forever.
+                        Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "can't copy a pipe, socket or device",
+                        ))
+                    }
+                })();
+                result.map_err(|e| with_name(&from, e))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Prefix `e` with the file name it happened on, keeping its kind.
+fn with_name(path: &Path, e: io::Error) -> io::Error {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    io::Error::new(e.kind(), format!("{}: {e}", name.to_string_lossy()))
+}
+
+fn copy_file(
+    src: &Path,
+    dst: &Path,
+    buffer: &mut [u8],
+    on_chunk: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    let mut input = File::open(src)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Owner-only until complete, so a private file is never exposed midway.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut output = options.open(dst)?;
+    let result = (|| {
+        loop {
+            let n = match input.read(buffer) {
+                Ok(0) => return Ok(()),
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            output.write_all(&buffer[..n])?;
+            on_chunk(n as u64);
+        }
+    })();
+    if result.is_err() {
+        // Ours: create_new guarantees it didn't exist before.
+        let _ = fs::remove_file(dst);
+    }
+    result
+}
+
+#[cfg(unix)]
+fn copy_symlink(src: &Path, dst: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(src)?, dst)
+}
+
+#[cfg(not(unix))]
+fn copy_symlink(_src: &Path, _dst: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "can't copy symlinks on this platform",
+    ))
+}
+
+/// Best-effort: filesystems such as FAT can't store these, which must not
+/// fail an otherwise complete copy.
+fn apply_metadata(path: &Path, meta: &fs::Metadata, keep_times: bool) {
+    if keep_times
+        && let Ok(modified) = meta.modified()
+        && let Ok(file) = File::open(path)
+    {
+        let _ = file.set_modified(modified);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Not setuid/setgid: the copy may have a different owner.
+        let mode = meta.permissions().mode() & 0o1777;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = fs::set_permissions(path, meta.permissions());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn copy(src: &Path, dst: &Path) -> io::Result<()> {
+        copy_tree(src, dst, true, &mut |_| {})
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_tree_preserves_metadata_and_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(src.join("ro")).unwrap();
+        for (name, mode) in [("run.sh", 0o755), ("key", 0o600), ("ro/f", 0o444)] {
+            fs::write(src.join(name), name).unwrap();
+            fs::set_permissions(src.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        symlink("nowhere", src.join("dangling")).unwrap();
+        symlink("..", src.join("loop")).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        for p in ["ro", "run.sh"] {
+            File::open(src.join(p)).unwrap().set_modified(old).unwrap();
+        }
+        fs::set_permissions(src.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
+
+        let mut bytes = 0;
+        copy_tree(&src, &dst, true, &mut |n| bytes = n).unwrap();
+        let mode = |p: &str| fs::metadata(dst.join(p)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            [mode("run.sh"), mode("key"), mode("ro/f"), mode("ro")],
+            [0o755, 0o600, 0o444, 0o555]
+        );
+        assert_eq!(fs::read_to_string(dst.join("ro/f")).unwrap(), "ro/f");
+        assert_eq!(
+            fs::read_link(dst.join("dangling")).unwrap(),
+            Path::new("nowhere")
+        );
+        assert_eq!(fs::read_link(dst.join("loop")).unwrap(), Path::new(".."));
+        for p in ["ro", "run.sh"] {
+            assert_eq!(fs::metadata(dst.join(p)).unwrap().modified().unwrap(), old);
+        }
+        assert_eq!(
+            bytes,
+            "run.sh".len() as u64 + "key".len() as u64 + "ro/f".len() as u64
+        );
+
+        // Let tempdir clean up.
+        for d in [&src, &dst] {
+            fs::set_permissions(d.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn copy_tree_handles_deep_nesting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("s"), tmp.path().join("d"));
+        let deep: PathBuf = std::iter::repeat_n("d", 500).collect();
+        fs::create_dir_all(src.join(&deep)).unwrap();
+        fs::write(src.join(&deep).join("f"), "x").unwrap();
+        // Default test-thread stack size, like the copy worker's.
+        copy(&src, &dst).unwrap();
+        assert_eq!(fs::read_to_string(dst.join(&deep).join("f")).unwrap(), "x");
+    }
+
+    #[test]
+    fn copy_and_move_into_self_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        for dst in [src.join("a"), src.join("sub/a")] {
+            let kind = io::ErrorKind::InvalidInput;
+            assert_eq!(copy(&src, &dst).unwrap_err().kind(), kind);
+            assert_eq!(try_move(&src, &dst).unwrap_err().kind(), kind);
+            assert!(!dst.exists());
+        }
+        // A sibling sharing the name prefix is fine.
+        copy(&src, &tmp.path().join("ab")).unwrap();
+    }
+
+    #[test]
+    fn copy_tree_never_overwrites_and_names_the_culprit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::write(&a, "A").unwrap();
+        fs::write(&b, "B").unwrap();
+        let err = copy(&a, &b).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(err.to_string().starts_with("a: "), "{err}");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "B");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_tree_refuses_fifo_instead_of_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("pipe");
+        let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let err = copy(&fifo, &tmp.path().join("copy")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_entry_keeps_symlink_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, link) = (tmp.path().join("dir"), tmp.path().join("link"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("f"), "").unwrap();
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        remove_entry(&link).unwrap();
+        assert!(dir.join("f").exists());
+        remove_entry(&dir).unwrap();
+        assert!(!dir.exists());
+    }
 
     #[test]
     fn rename_noreplace_keeps_existing_target() {

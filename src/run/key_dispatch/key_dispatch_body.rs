@@ -260,20 +260,16 @@ pub(crate) fn handle_app_key_event_body(
                         .cloned()
                         .unwrap_or_else(|| app.left.dir.clone());
                     let dest = target_dir.join(&new_name);
-                    if dest.exists() {
+                    if fs::symlink_metadata(&dest).is_ok() {
                         app.set_status("target still exists: choose another name");
                     } else {
                         app.transfer.paste_current_src = None;
                         app.clear_input_edit();
                         app.mode = AppMode::Browsing;
-                        if app.transfer.paste_move_mode && fs::rename(&src, &dest).is_ok() {
-                            app.transfer.paste_ok_items += 1;
-                            app.refresh_entries_or_report();
-                            app.sync_inactive_panel_if_same_dir();
+                        if !app.start_transfer_item(src, dest, new_name) {
                             app.advance_paste_queue();
                             return Ok(KeyDispatchOutcome::ContinueLoop);
                         }
-                        app.start_copy_job(src, dest, new_name);
                     }
                 } else {
                     app.mode = AppMode::Browsing;

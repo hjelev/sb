@@ -552,6 +552,33 @@ fn searched_in_path(cmd: &Command) -> bool {
     !cmd.get_program().to_string_lossy().contains('/')
 }
 
+/// Run a non-interactive `cmd` with its output captured, returning on failure
+/// the reason the tool itself gave rather than just its exit status.
+///
+/// Detached from the tty, so a tool that wants to ask something (e.g. `unzip`
+/// for a password) fails instead of prompting over the TUI.
+pub fn run_captured(cmd: &mut Command) -> Result<(), String> {
+    detach_from_tty(cmd);
+    let tool = program_name(cmd);
+    let via_path = searched_in_path(cmd);
+    match cmd.stdin(Stdio::null()).stdout(Stdio::null()).output() {
+        Ok(out) => describe_exit(&tool, via_path, Ok(out.status))
+            .map_err(|exit| first_message_line(&out.stderr).unwrap_or(exit)),
+        Err(e) => describe_exit(&tool, via_path, Err(e)),
+    }
+}
+
+/// First informative line of a tool's error output. Tools tend to state the
+/// cause first and end with boilerplate ("exiting now"); `unzip` puts an
+/// `[archive]` header before it.
+pub fn first_message_line(output: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(output)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('['))
+        .map(str::to_string)
+}
+
 fn describe_exit(
     tool: &str,
     via_path: bool,
@@ -844,6 +871,22 @@ mod tests {
         assert_eq!(err, "sbrs-no-such-tool not found");
         let err = run_interactive(&mut Command::new("sbrs-no-such-tool")).unwrap_err();
         assert_eq!(err, "sbrs-no-such-tool not found in PATH");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_reports_the_tools_own_message() {
+        let sh = |script: &str| run_captured(Command::new("sh").args(["-c", script]));
+        assert_eq!(sh("echo noise; exit 0"), Ok(()));
+        assert_eq!(
+            sh("printf '[x.zip]\\n\\n  no such entry\\nexiting\\n' >&2; exit 9"),
+            Err("no such entry".to_string())
+        );
+        assert_eq!(sh("exit 3"), Err("sh exited with status 3".to_string()));
+        assert_eq!(
+            run_captured(&mut Command::new("sbrs-no-such-tool")),
+            Err("sbrs-no-such-tool not found in PATH".to_string())
+        );
     }
 
     #[cfg(unix)]

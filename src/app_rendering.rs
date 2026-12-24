@@ -84,7 +84,18 @@ impl App {
                 self.request_preview_for_selected();
             }
         }
-        let _ = crate::util::config::SbPersistConfig::update(persist);
+        self.persist_setting(persist);
+    }
+
+    /// Save a changed setting, reporting a failure on the status line. Call it
+    /// after setting any success message, which would otherwise hide the error.
+    pub(crate) fn persist_setting(
+        &mut self,
+        change: impl FnOnce(&mut crate::util::config::SbPersistConfig),
+    ) {
+        if let Err(e) = crate::util::config::SbPersistConfig::update(change) {
+            self.set_status(format!("failed to save settings: {e}"));
+        }
     }
 
     /// Flip Nerd Font glyph mode, re-render the file list, and persist the
@@ -113,7 +124,7 @@ impl App {
     pub(crate) fn toggle_hide_notes(&mut self) {
         self.hide_notes = !self.hide_notes;
         let v = self.hide_notes;
-        let _ = crate::util::config::SbPersistConfig::update(|cfg| cfg.hide_notes = v);
+        self.persist_setting(|cfg| cfg.hide_notes = v);
     }
 
     /// Cycle the filename-color mode (Full → Less → White), re-render the file

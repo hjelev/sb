@@ -121,6 +121,8 @@ struct TransferState {
     paste_total_items: usize,
     paste_ok_items: usize,
     paste_failed_items: usize,
+    /// "name: reason" of the first failed item, for the final summary.
+    paste_first_error: Option<String>,
     download_rx: Option<Receiver<DownloadProgressMsg>>,
     download_pending_url: Option<String>,
     download_pending_name: Option<String>,

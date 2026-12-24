@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -211,36 +211,24 @@ impl App {
         input: &PathBuf,
         output: &PathBuf,
     ) -> Result<(), String> {
-        let status = Command::new("age")
-            .args(["-p", "-o"])
-            .arg(output)
-            .arg(input)
-            .status()
-            .map_err(|e| e.to_string())?;
-
-        if status.success() {
-            Ok(())
-        } else {
-            Err("age encryption failed".to_string())
-        }
+        crate::util::command::run_interactive(
+            Command::new("age")
+                .args(["-p", "-o"])
+                .arg(output)
+                .arg(input),
+        )
     }
 
     pub(crate) fn age_decrypt_file_interactive(
         input: &PathBuf,
         output: &PathBuf,
     ) -> Result<(), String> {
-        let status = Command::new("age")
-            .args(["-d", "-o"])
-            .arg(output)
-            .arg(input)
-            .status()
-            .map_err(|e| e.to_string())?;
-
-        if status.success() {
-            Ok(())
-        } else {
-            Err("age decryption failed".to_string())
-        }
+        crate::util::command::run_interactive(
+            Command::new("age")
+                .args(["-d", "-o"])
+                .arg(output)
+                .arg(input),
+        )
     }
 
     pub(crate) fn protect_file_with_age(&mut self, input: &PathBuf) -> io::Result<()> {
@@ -464,23 +452,74 @@ impl App {
             return Ok(false);
         }
 
+        let original = fs::read(&tmp_path);
         let edited =
             crate::util::command::run_interactive(crate::util::command::editor().arg(&tmp_path));
+        // Decide by content, not by the editor's exit status: some editors exit
+        // non-zero after a successful save.
+        let unchanged =
+            matches!((&original, fs::read(&tmp_path)), (Ok(old), Ok(new)) if *old == new);
 
-        let result = Self::age_encrypt_file_interactive(&tmp_path, input);
+        // Until the edits are safely encrypted, tmp_path is their only copy, so
+        // a mistyped passphrase must not discard it.
+        let saved = unchanged || Self::reencrypt_with_retry(&tmp_path, input);
         drop(_tui);
 
-        let _ = fs::remove_file(&tmp_path);
-        let _ = fs::remove_dir_all(&tmp_dir);
-        match result {
-            Ok(()) => match edited {
-                Ok(()) => self.set_status("protected file updated"),
-                Err(msg) => self.set_status(msg),
-            },
-            Err(e) => self.set_status(format!("re-protect failed: {}", e)),
+        if saved {
+            let _ = fs::remove_file(&tmp_path);
+            let _ = fs::remove_dir_all(&tmp_dir);
+        }
+        match edited {
+            _ if !saved => self.set_status(format!(
+                "NOT re-encrypted; your UNPROTECTED edits are in {}",
+                tmp_path.display()
+            )),
+            Err(msg) => self.set_status(msg),
+            Ok(()) if unchanged => self.set_status("no changes to protected file"),
+            Ok(()) => self.set_status("protected file updated"),
         }
         self.refresh_entries_or_status();
         self.sync_inactive_panel_if_same_dir();
         Ok(true)
+    }
+
+    /// Encrypt `plain` over `protected`, asking to retry on failure. Returns
+    /// false once the user gives up. Runs on the suspended terminal.
+    fn reencrypt_with_retry(plain: &PathBuf, protected: &Path) -> bool {
+        loop {
+            let Err(e) = Self::age_reencrypt(plain, protected) else {
+                return true;
+            };
+            println!("\nRe-encryption failed: {e}");
+            println!(
+                "The original is unchanged. Your edits are in {}",
+                plain.display()
+            );
+            print!("Press Enter to try again, or type q to leave them there: ");
+            let _ = io::stdout().flush();
+            let mut answer = String::new();
+            match io::stdin().read_line(&mut answer) {
+                Ok(n) if n > 0 && !answer.trim().eq_ignore_ascii_case("q") => {}
+                _ => return false,
+            }
+        }
+    }
+
+    /// Encrypt `plain` to a temp file next to `protected`, then swap it in, so
+    /// an interrupted run can't damage the existing file.
+    fn age_reencrypt(plain: &PathBuf, protected: &Path) -> Result<(), String> {
+        let target = fs::canonicalize(protected).map_err(|e| e.to_string())?;
+        let permissions = fs::metadata(&target)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        let dir = target.parent().ok_or("file has no parent folder")?;
+        let tmp = tempfile::Builder::new()
+            .prefix(".sbrs_age_")
+            .tempfile_in(dir)
+            .map_err(|e| e.to_string())?
+            .into_temp_path();
+        Self::age_encrypt_file_interactive(plain, &tmp.to_path_buf())?;
+        fs::set_permissions(&tmp, permissions).map_err(|e| e.to_string())?;
+        tmp.persist(&target).map_err(|e| e.error.to_string())
     }
 }

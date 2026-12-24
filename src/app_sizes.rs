@@ -586,10 +586,6 @@ impl App {
         self.size.folder_size.clear_rx();
         self.reset_folder_size_columns();
 
-        // Persist the choice so it is restored on next launch.
-        let _ =
-            crate::util::config::SbPersistConfig::update(|cfg| cfg.folder_size_enabled = enabled);
-
         if enabled {
             self.apply_cached_folder_size_columns();
             self.set_status("folder size calculation: on");
@@ -605,6 +601,9 @@ impl App {
             self.start_recursive_mtime_scan();
             self.restore_own_folder_dates();
         }
+
+        // Persist the choice so it is restored on next launch.
+        self.persist_setting(|cfg| cfg.folder_size_enabled = enabled);
     }
 
     /// Undo the recursive-mtime scan's results: rewrite each folder's date
