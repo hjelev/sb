@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-24
+
+### Changed
+
+- Copying a symlink now creates a symlink instead of a copy of what it points to, so a relative link pasted into another folder may point nowhere (as with `cp -a`). On filesystems without symlinks the contents are copied.
+- Copying a named pipe, socket or device reports an error; copying a pipe used to hang.
+- Closing the editor on an `age` file without changes no longer asks for a new passphrase.
+
 ### Fixed
 
 - Renaming to a name that already exists no longer silently replaces the other file.
@@ -303,7 +311,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard-driven file manager with no runtime config files
 - CI setup with `cargo-dist`
 
-[Unreleased]: https://github.com/hjelev/sb/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/hjelev/sb/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/hjelev/sb/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/hjelev/sb/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/hjelev/sb/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/hjelev/sb/compare/v0.12.2...v0.12.3
