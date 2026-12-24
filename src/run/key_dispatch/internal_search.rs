@@ -83,9 +83,9 @@ pub(crate) fn handle_internal_search_key(
             if let Some(path) = selected_path
                 && let Some(parent) = path.parent()
             {
-                app.try_enter_dir(parent.to_path_buf());
+                app.try_enter_dir_on_active_panel(parent.to_path_buf());
                 if let Some(name) = path.file_name() {
-                    app.select_entry_named(&name.to_string_lossy());
+                    app.select_active_entry_named(&name.to_string_lossy());
                 }
             }
         }

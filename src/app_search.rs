@@ -484,7 +484,7 @@ impl App {
             Self::format_size(limits.max_file_bytes as u64),
         ));
 
-        let current_dir = self.left.dir.clone();
+        let current_dir = self.active_panel_dir();
         let candidates = self.search.candidates.clone();
         let pattern = if let Some((pattern, case_insensitive)) = regex_pattern {
             InternalSearchPattern::Regex {
@@ -605,7 +605,7 @@ impl App {
         let scan_id = self.search.candidates_scan_id;
         self.search.candidates_pending = true;
 
-        let root = self.left.dir.clone();
+        let root = self.active_panel_dir();
         self.search.candidates_rx = Some(spawn_worker(move |tx| {
             let (candidates, symlinks) =
                 App::collect_internal_search_candidates(&root, INTERNAL_SEARCH_MAX_ITEMS);
@@ -641,8 +641,12 @@ impl App {
                         self.set_status("search: no files found");
                     } else if self.search.candidates_truncated {
                         self.set_status("search indexed first 20000 files");
-                    } else if self.status_message == "search: indexing files asynchronously..." {
-                        self.status_message.clear();
+                    } else {
+                        for status in [&mut self.status_message, &mut self.right_status_message] {
+                            if status == "search: indexing files asynchronously..." {
+                                status.clear();
+                            }
+                        }
                     }
                 }
             }
@@ -690,6 +694,6 @@ impl App {
             InternalSearchResult::Filename { rel_path, .. } => rel_path,
             InternalSearchResult::Content { rel_path, .. } => rel_path,
         };
-        Some(self.left.dir.join(rel))
+        Some(self.active_panel_dir().join(rel))
     }
 }

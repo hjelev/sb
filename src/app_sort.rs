@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
-use crate::{App, AppMode, EntryRenderConfig, SortMode};
+use crate::{App, AppMode, DualPanelSide, EntryRenderConfig, SortMode};
 
 impl App {
     pub(crate) fn sort_mode_options() -> [SortMode; 7] {
@@ -200,17 +200,47 @@ impl App {
         self.left.table_state.select(Some(self.left.selected_index));
     }
 
+    /// Re-list the right panel in its new order, keeping the cursor and marks
+    /// on the same entries.
+    fn resort_right_panel(&mut self) {
+        let path_at = |app: &App, idx: usize| app.right.entries.get(idx).map(|e| e.path());
+        let selected = path_at(self, self.right.selected_index);
+        let marked: HashSet<PathBuf> = self
+            .right
+            .marked_indices
+            .iter()
+            .filter_map(|&idx| path_at(self, idx))
+            .collect();
+        if !self.refresh_right_panel_or_report() {
+            return;
+        }
+        for (idx, entry) in self.right.entries.iter().enumerate() {
+            let path = entry.path();
+            if marked.contains(&path) {
+                self.right.marked_indices.insert(idx);
+            }
+            if selected.as_ref() == Some(&path) {
+                self.right.selected_index = idx;
+                self.right.table_state.select(Some(idx));
+            }
+        }
+    }
+
     pub(crate) fn begin_sort_menu(&mut self) {
         self.panel_tab = 4;
-        self.sort_menu_selected = Self::sort_mode_index(self.left.sort_mode);
+        self.sort_menu_selected = Self::sort_mode_index(self.active_panel_state().sort_mode);
         self.mode = AppMode::SortMenu;
     }
 
     pub(crate) fn commit_sort_menu_choice(&mut self) {
         let options = Self::sort_mode_options();
         if let Some(mode) = options.get(self.sort_menu_selected).copied() {
-            self.left.sort_mode = mode;
-            self.apply_sort_to_current_entries();
+            self.active_panel_state_mut().sort_mode = mode;
+            if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+                self.resort_right_panel();
+            } else {
+                self.apply_sort_to_current_entries();
+            }
             self.set_status(format!("sort: {}", mode.label()));
         }
         self.mode = AppMode::Browsing;

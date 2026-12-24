@@ -377,6 +377,14 @@ impl App {
         }
     }
 
+    pub(crate) fn active_panel_state_mut(&mut self) -> &mut PanelState {
+        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+            &mut self.right
+        } else {
+            &mut self.left
+        }
+    }
+
     pub(crate) fn active_panel_dir(&self) -> PathBuf {
         self.active_panel_state().dir.clone()
     }
@@ -401,11 +409,7 @@ impl App {
     }
 
     pub(crate) fn select_active_index(&mut self, index: usize) {
-        let panel = if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            &mut self.right
-        } else {
-            &mut self.left
-        };
+        let panel = self.active_panel_state_mut();
         panel.selected_index = index;
         panel.table_state.select(Some(index));
     }

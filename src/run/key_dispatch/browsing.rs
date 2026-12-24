@@ -483,9 +483,10 @@ fn dispatch_action(
             }
         }
         Action::ToggleHidden => {
-            app.left.show_hidden = !app.left.show_hidden;
-            app.refresh_entries_or_status();
-            app.set_status(if app.left.show_hidden {
+            let show = !app.active_panel_state().show_hidden;
+            app.active_panel_state_mut().show_hidden = show;
+            app.refresh_active_panel_entries_or_status();
+            app.set_status(if show {
                 "hidden files: shown"
             } else {
                 "hidden files: hidden"

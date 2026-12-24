@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed SSH/rclone unmount is reported and can be retried; a failed mount leaves the tool's message on screen until Enter is pressed.
 - The decrypted copy of a previewed `.age` file is removed even if the viewer fails.
 - Failures to start a shell or viewer, or to toggle the executable bit, are reported with the reason.
-- Dual-panel mode: with the right panel active, git commit/tag, the command runner, shells, rename, zip, extract, paste, download, `delta` compare and image slideshows act on the right panel instead of the left one.
+- Dual-panel mode: with the right panel active, git commit/tag, the command runner, shells, rename, zip, extract, paste, download, `delta` compare, image slideshows, search, sorting and the hidden-files toggle act on the right panel instead of the left one.
 
 ## [0.14.0] - 2026-12-20
 

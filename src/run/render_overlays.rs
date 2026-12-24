@@ -342,7 +342,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
             },
             &options,
             app.sort_menu_selected,
-            app.left.sort_mode,
+            app.active_panel_state().sort_mode,
             &mut app.footer_shortcut_zones,
         );
     } else if app.mode == AppMode::Settings {
