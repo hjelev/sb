@@ -1115,7 +1115,8 @@ mod tests {
             out.stdout
         };
         assert_eq!(run("sleep 9 & echo hi"), b"hi\n");
-        assert!(run("timeout 9 yes & sleep 0.1").starts_with(b"y\n"));
+        // `yes` ends as soon as its output is no longer read.
+        assert!(run("yes & sleep 0.1").starts_with(b"y\n"));
         // Output that needs several reads arrives in full.
         assert_eq!(run("head -c 1000000 /dev/zero").len(), 1_000_000);
     }

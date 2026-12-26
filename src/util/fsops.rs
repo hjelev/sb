@@ -447,7 +447,8 @@ mod tests {
     fn copy_tree_handles_deep_nesting() {
         let tmp = tempfile::tempdir().unwrap();
         let (src, dst) = (tmp.path().join("s"), tmp.path().join("d"));
-        let deep: PathBuf = std::iter::repeat_n("d", 500).collect();
+        // Close to the longest path macOS allows (1024 bytes).
+        let deep: PathBuf = std::iter::repeat_n("d", 400).collect();
         fs::create_dir_all(src.join(&deep)).unwrap();
         fs::write(src.join(&deep).join("f"), "x").unwrap();
         // Default test-thread stack size, like the copy worker's.
