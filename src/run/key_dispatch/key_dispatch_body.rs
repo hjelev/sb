@@ -295,7 +295,11 @@ pub(crate) fn handle_app_key_event_body(
                 app.clear_input_edit();
                 app.mode = AppMode::Browsing;
                 app.set_status("paste cancelled");
-                app.refresh_entries_or_status();
+                // Items before the conflict may have been transferred already.
+                app.refresh_entries_or_report();
+                if app.is_dual_panel_mode() {
+                    app.refresh_right_panel_or_report();
+                }
             }
             _ => {
                 handle_text_input_key(app, key);

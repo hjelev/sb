@@ -218,7 +218,8 @@ pub fn list_current_directory(
         let prefix_width = UnicodeWidthStr::width(tree_prefix.as_str());
         let icon_width = UnicodeWidthStr::width(icon_prefix.as_str());
         let base_name_width = name_width.saturating_sub(prefix_width + icon_width).max(1);
-        let rendered_name = truncate_display_width(&cache.raw_name, base_name_width);
+        let name = crate::util::classify::printable_name(&cache.raw_name);
+        let rendered_name = truncate_display_width(&name, base_name_width);
         let rendered_name_width = UnicodeWidthStr::width(rendered_name.as_str());
         let used_name_width = prefix_width + icon_width + rendered_name_width;
         let trailing_pad = " ".repeat(name_width.saturating_sub(used_name_width));

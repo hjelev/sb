@@ -128,57 +128,48 @@ impl App {
             Self::shell_single_quote(shell),
             Self::shell_single_quote(session_name)
         );
-        let target_window = format!("{}:0", session_name);
-        let target_left = format!("{}:0.0", session_name);
+        // sb may run in tmux itself, which refuses to nest unless `TMUX` is
+        // unset. Unset for all commands, so that they use the same server.
+        let tmux = || {
+            let mut cmd = Command::new("tmux");
+            cmd.env_remove("TMUX").env_remove("TMUX_PANE");
+            cmd
+        };
+        let kill_session = || {
+            let _ = tmux()
+                .args(["kill-session", "-t", session_name])
+                .stderr(Stdio::null())
+                .status();
+        };
 
-        let create_status = Command::new("tmux")
-            .args([
-                "new-session",
-                "-d",
-                "-s",
-                session_name,
-                "-c",
-                current_dir,
-                &left_cmd,
-            ])
-            .status()?;
-        if !create_status.success() {
+        // The pane's id: window and pane numbers depend on the user's settings.
+        let created = tmux()
+            .args(["new-session", "-d", "-P", "-F", "#{pane_id}"])
+            .args(["-s", session_name, "-c", current_dir, &left_cmd])
+            .stderr(Stdio::inherit())
+            .output()?;
+        if !created.status.success() {
             return Err(io::Error::other("tmux new-session failed"));
         }
+        let left_pane = String::from_utf8_lossy(&created.stdout).trim().to_string();
 
-        let split_status = Command::new("tmux")
-            .args([
-                "split-window",
-                "-h",
-                "-p",
-                "30",
-                "-t",
-                &target_window,
-                "-c",
-                current_dir,
-                right_cmd,
-            ])
+        let split = tmux()
+            .args(["split-window", "-h", "-p", "30", "-t", &left_pane])
+            .args(["-c", current_dir, right_cmd])
             .status()?;
-        if !split_status.success() {
-            let _ = Command::new("tmux")
-                .args(["kill-session", "-t", session_name])
-                .status();
+        if !split.success() {
+            kill_session();
             return Err(io::Error::other("tmux split-window failed"));
         }
+        let _ = tmux().args(["select-pane", "-t", &left_pane]).status();
 
-        let _ = Command::new("tmux")
-            .args(["select-pane", "-t", &target_left])
-            .status();
-
-        let _ = Command::new("tmux")
-            .args(["attach-session", "-t", session_name])
-            .status();
-
-        let _ = Command::new("tmux")
-            .args(["kill-session", "-t", session_name])
-            .status();
-
-        Ok(())
+        let attached = tmux().args(["attach-session", "-t", session_name]).status();
+        kill_session();
+        if attached?.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other("tmux attach-session failed"))
+        }
     }
 
     fn run_zellij_split(

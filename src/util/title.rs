@@ -42,6 +42,7 @@ fn format_title(icon: &str, dir: &Path) -> String {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+    let name = super::classify::printable_name(&name);
     if icon.is_empty() {
         format!("sb: {name}")
     } else {

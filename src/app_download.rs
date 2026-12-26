@@ -89,11 +89,35 @@ impl App {
         let path_and_more = authority_and_path.split_once('/').map(|(_, tail)| tail)?;
         let path = path_and_more.split(['?', '#']).next().unwrap_or_default();
         let name = path.rsplit('/').find(|segment| !segment.is_empty())?;
-        if name == "." || name == ".." {
-            None
-        } else {
-            Some(name.to_string())
+        let decoded = Self::percent_decode(name)
+            .filter(|n| !n.contains(char::is_control))
+            .filter(|n| Self::validate_download_file_name(n).is_ok());
+        match decoded {
+            Some(decoded) => Some(decoded),
+            None if name == "." || name == ".." => None,
+            None => Some(name.to_string()),
         }
+    }
+
+    /// `text` with its `%20`-like escapes resolved; None if that isn't text.
+    fn percent_decode(text: &str) -> Option<String> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let digit = |at: usize| Some((*bytes.get(at)? as char).to_digit(16)? as u8);
+            match (bytes[i], digit(i + 1), digit(i + 2)) {
+                (b'%', Some(high), Some(low)) => {
+                    out.push(high * 16 + low);
+                    i += 3;
+                }
+                (byte, ..) => {
+                    out.push(byte);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8(out).ok()
     }
 
     fn validate_download_file_name(name: &str) -> Result<String, String> {
@@ -294,6 +318,29 @@ impl App {
             } else {
                 self.set_status(format!("downloading {} — {}", name, s));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_names_are_decoded_when_safe() {
+        let name = |path: &str| App::download_url_file_name(&format!("https://h/d/{path}"));
+        for (path, expected) in [
+            ("a%20b.txt?x=1", "a b.txt"),
+            ("%D1%84.txt", "ф.txt"),
+            ("100%.txt", "100%.txt"),
+            ("%zz", "%zz"),
+            // Not a plain name once decoded, or not text.
+            ("..%2Fetc", "..%2Fetc"),
+            ("%2e%2e", "%2e%2e"),
+            ("a%0Ab", "a%0Ab"),
+            ("%ff", "%ff"),
+        ] {
+            assert_eq!(name(path).as_deref(), Some(expected));
         }
     }
 }

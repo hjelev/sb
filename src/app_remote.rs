@@ -10,7 +10,7 @@ use std::{
         mpsc::TryRecvError,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::ui;
@@ -120,6 +120,54 @@ fn mount_error(output: &[u8]) -> Option<RemoteMountError> {
         .filter(|l| !l.starts_with("Warning:"))
         .collect();
     first_message_line(errors.join("\n").as_bytes()).map(RemoteMountError::Failed)
+}
+
+/// `dir`, or what is left of its path if it was removed meanwhile.
+fn nearest_readable_dir(dir: &Path) -> PathBuf {
+    // Such a folder may be fine, but slow to answer.
+    let usable = |d: &&Path| crate::util::mounts::may_wait_for_server(d) || fs::read_dir(d).is_ok();
+    dir.ancestors()
+        .find(usable)
+        .unwrap_or(Path::new("/"))
+        .to_path_buf()
+}
+
+/// Where rclone describes the files in its cache, or None if it can't tell.
+fn rclone_cache_meta_dir() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let mut cmd = Command::new("rclone");
+        cmd.args(["config", "paths"]);
+        let out = crate::util::command::output_with_timeout(cmd, Duration::from_secs(5)).ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("Cache dir:"))
+            .map(|dir| Path::new(dir.trim()).join("vfsMeta"))
+    })
+    .as_deref()
+}
+
+/// How many files changed after `since` rclone has not uploaded yet, going by
+/// the descriptions below `meta_dir`. Its remote control would tell too, but
+/// doesn't work together with `--daemon`.
+fn pending_uploads(meta_dir: &Path, since: SystemTime) -> usize {
+    let Ok(entries) = fs::read_dir(meta_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => pending_uploads(&entry.path(), since),
+            Ok(meta) if meta.is_file() && meta.modified().is_ok_and(|t| t >= since) => {
+                let dirty = fs::read(entry.path())
+                    .ok()
+                    .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+                    .is_some_and(|meta| meta["Dirty"] == true);
+                usize::from(dirty)
+            }
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Whether a file system is mounted at `path`.
@@ -276,10 +324,6 @@ impl App {
         let mut mounts: Vec<RemoteEntry> = Vec::new();
 
         for (source, root) in candidates {
-            if !root.is_dir() {
-                continue;
-            }
-
             let entries = match fs::read_dir(&root) {
                 Ok(rd) => rd,
                 Err(_) => continue,
@@ -287,7 +331,7 @@ impl App {
 
             for entry in entries.flatten() {
                 let path = entry.path();
-                if !path.is_dir() || !seen.insert(path.clone()) {
+                if !crate::util::mounts::is_dir_or_slow(&path) || !seen.insert(path.clone()) {
                     continue;
                 }
 
@@ -423,6 +467,7 @@ impl App {
             is_ssh,
             host_alias: alias,
             mount_path,
+            mounted_at: SystemTime::now(),
             return_dir,
             remote_label,
             remote_root: remote_root.to_string(),
@@ -604,9 +649,59 @@ impl App {
         let Some(mount) = self.remote.ssh_mounts.iter().find(|m| m.mount_path == dir) else {
             return false;
         };
-        let return_dir = mount.return_dir.clone();
+        let return_dir = nearest_readable_dir(&mount.return_dir);
         self.try_enter_dir_on_active_panel(return_dir);
         true
+    }
+
+    /// Files written to rclone mounts that exist only in rclone's cache so far.
+    fn pending_rclone_uploads(&self, is_wanted: impl Fn(&SshMount) -> bool) -> usize {
+        let mounts = self.remote.ssh_mounts.iter();
+        let since = mounts
+            .filter(|m| !m.is_ssh && is_wanted(m))
+            .map(|m| m.mounted_at)
+            .min();
+        since
+            .zip(rclone_cache_meta_dir())
+            .map_or(0, |(since, dir)| pending_uploads(dir, since))
+    }
+
+    /// Before the mounts go away on exit, let rclone finish uploading: it
+    /// starts seconds after a file was written, and stops when unmounted. The
+    /// user can skip this; a signal to quit does as well.
+    fn wait_for_uploads(&self) {
+        use crossterm::{cursor::MoveTo, event, execute, style::Print, terminal};
+        let mut shown = 0;
+        loop {
+            let pending = self.pending_rclone_uploads(|_| true);
+            if pending == 0 || crate::util::signals::quit_requested() {
+                return;
+            }
+            if pending != shown {
+                shown = pending;
+                let _ = execute!(
+                    io::stdout(),
+                    terminal::Clear(terminal::ClearType::All),
+                    MoveTo(0, 0),
+                    Print(format!("Uploading {pending} file(s) to the remote...")),
+                    MoveTo(0, 2),
+                    Print("q: quit now. They stay in rclone's cache and are"),
+                    MoveTo(0, 3),
+                    Print("uploaded when you open the remote again."),
+                );
+            }
+            match crate::util::signals::poll_event(Duration::from_millis(300)) {
+                Ok(false) => {}
+                Ok(true) => {
+                    if let Ok(event::Event::Key(key)) = event::read()
+                        && matches!(key.code, event::KeyCode::Char('q') | event::KeyCode::Esc)
+                    {
+                        return;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
     }
 
     pub(crate) fn cleanup_ssh_mounts(&mut self) {
@@ -615,9 +710,11 @@ impl App {
         // so the shell cd integration lands on a local path
         for idx in 0..self.remote.ssh_mounts.len() {
             let mount = &self.remote.ssh_mounts[idx];
-            let (path, back) = (mount.mount_path.clone(), mount.return_dir.clone());
+            let path = mount.mount_path.clone();
+            let back = nearest_readable_dir(&mount.return_dir);
             self.leave_mount_dirs(&path, &back);
         }
+        self.wait_for_uploads();
         while let Some(mount) = self.remote.ssh_mounts.pop() {
             crate::util::cleanup::unregister_mount(&mount.mount_path);
             // Best-effort unmount via fusermount/umount fallback variants; proceed regardless.
@@ -643,9 +740,15 @@ impl App {
             .iter()
             .rposition(|m| m.is_of(entry))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not mounted"))?;
+        let pending = self.pending_rclone_uploads(|m| m.is_of(entry));
+        if pending > 0 {
+            return Err(io::Error::other(format!(
+                "still uploading {pending} file(s), try again later"
+            )));
+        }
 
         let mount_path = self.remote.ssh_mounts[idx].mount_path.clone();
-        let return_dir = self.remote.ssh_mounts[idx].return_dir.clone();
+        let return_dir = nearest_readable_dir(&self.remote.ssh_mounts[idx].return_dir);
         let (left, right) = self.leave_mount_dirs(&mount_path, &return_dir);
         if right && self.is_dual_panel_mode() {
             self.refresh_right_panel_or_report();
@@ -707,11 +810,38 @@ mod tests {
             is_ssh,
             host_alias: "box".to_string(),
             mount_path: PathBuf::from("/m"),
+            mounted_at: SystemTime::UNIX_EPOCH,
             return_dir: PathBuf::from("/"),
             remote_label: String::new(),
             remote_root: String::new(),
             remote_os_icon: None,
         }
+    }
+
+    #[test]
+    fn pending_uploads_are_the_dirty_files_since_mounting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("remote/sub");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("new"), r#"{"Size": 3, "Dirty": true}"#).unwrap();
+        fs::write(tmp.path().join("done"), r#"{"Size": 3, "Dirty": false}"#).unwrap();
+        fs::write(dir.join("broken"), "{").unwrap();
+        fs::write(dir.join("old"), r#"{"Dirty": true}"#).unwrap();
+        let old = fs::File::options()
+            .write(true)
+            .open(dir.join("old"))
+            .unwrap();
+        old.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let since = SystemTime::now() - Duration::from_secs(60);
+        assert_eq!(pending_uploads(tmp.path(), since), 1);
+        assert_eq!(pending_uploads(&tmp.path().join("none"), since), 0);
+    }
+
+    #[test]
+    fn leaving_a_mount_falls_back_to_an_existing_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(nearest_readable_dir(&tmp.path().join("gone/x")), tmp.path());
+        assert_eq!(nearest_readable_dir(tmp.path()), tmp.path());
     }
 
     #[test]

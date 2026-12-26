@@ -1181,7 +1181,7 @@ impl App {
                     .ok()
                     .or_else(|| cfg.bookmarks.get(&(i as u8)).cloned())
                     .map(PathBuf::from)
-                    .filter(|p| p.is_dir());
+                    .filter(|p| crate::util::mounts::is_dir_or_slow(p));
                 (i, path)
             })
             .collect()

@@ -1,7 +1,10 @@
 use super::*;
 use crate::ui::theme;
+use crate::util::classify::is_special_file;
 use crate::util::keymap::Action;
 use crate::util::tui::{self, ResumeMode};
+
+const SPECIAL_FILE: &str = "not a regular file (pipe, socket or device)";
 
 /// Browsing-mode dispatch runs in two stages: first the fixed structural keys
 /// (navigation, marking, dialogs, digit bookmarks, and the non-rebindable
@@ -375,6 +378,10 @@ fn dispatch_action(
             if let Some(selected_path) = app.active_selected_entry_path()
                 && !selected_path.is_dir()
             {
+                if is_special_file(&selected_path) {
+                    app.set_status(SPECIAL_FILE);
+                    return Ok(KeyDispatchOutcome::ContinueLoop);
+                }
                 {
                     let _tui = tui::suspend(ResumeMode::Plain)?;
                     if App::is_binary_file(&selected_path) && app.integration_active("hexyl") {
@@ -465,6 +472,7 @@ fn dispatch_action(
                     if targets.is_empty() {
                         app.set_status("no selected item to rename");
                     } else {
+                        let snapshot = App::snapshot_for_bulk_rename(&targets);
                         let renamed = {
                             let _tui = tui::suspend(ResumeMode::Plain)?;
                             crate::util::command::run_interactive(
@@ -473,6 +481,9 @@ fn dispatch_action(
                         };
                         terminal.clear()?;
                         app.clear_status();
+                        if let Err(e) = app.carry_notes_after_bulk_rename(&targets, &snapshot) {
+                            app.set_status(format!("renamed, but notes were not kept: {e}"));
+                        }
                         if let Err(msg) = renamed {
                             app.set_status(msg);
                         }
@@ -678,6 +689,8 @@ fn handle_enter_or_right(
     if let Some(selected_path) = selected_path {
         if app.active_panel_state().cursor_on_dir() {
             app.try_enter_dir_on_active_panel(selected_path);
+        } else if is_special_file(&selected_path) {
+            app.set_status(SPECIAL_FILE);
         } else if App::is_age_protected_file(&selected_path) {
             if !app.integration_active("age") {
                 app.status_tool_not_found("age");
@@ -891,14 +904,16 @@ fn handle_grep_search_key(
     if has_rg && has_fzf {
         // rg pipes into fzf; the chosen file name comes back on
         // stdout. fzf draws its UI on /dev/tty, so capturing
-        // stdout doesn't take the terminal away from it.
+        // stdout doesn't take the terminal away from it. Tabs separate the
+        // columns, as file names may contain colons.
         let cmd = "rg --color=always --line-number --no-heading --smart-case \
-                     --fixed-strings --colors=match:fg:214 '' 2>/dev/null \
-                     | fzf --ansi --exact --layout=reverse --delimiter=: \
-                     | awk -F: '{print $1}'";
+                     --fixed-strings --colors=match:fg:214 \
+                     --field-match-separator='\\t' '' 2>/dev/null \
+                     | fzf --ansi --exact --layout=reverse \
+                     | cut -f1";
         let selected = run_picker(&work_dir, cmd)?;
         terminal.clear()?;
-        let first_line = selected.lines().next().unwrap_or("").trim().to_string();
+        let first_line = selected.lines().next().unwrap_or("").to_string();
         if !first_line.is_empty() {
             let selected_path = work_dir.join(&first_line);
             if let Some(parent) = selected_path.parent() {
@@ -966,6 +981,8 @@ fn handle_edit_key(
     if let Some(path) = app.active_selected_entry_path() {
         if path.is_dir() {
             app.begin_rename(path);
+        } else if is_special_file(&path) {
+            app.set_status(SPECIAL_FILE);
         } else if App::is_age_protected_file(&path) {
             if !app.integration_active("age") {
                 app.status_tool_not_found("age");

@@ -2,7 +2,7 @@
 //! Extracted from main.rs (impl App).
 
 use crate::ui;
-use crate::{App, DualPanelSide, EntryRenderConfig};
+use crate::{App, DualPanelSide, EntryRenderCache, EntryRenderConfig};
 
 /// Which cached state a changed display setting needs to invalidate before it is
 /// persisted. Used by [`App::apply_setting_change`].
@@ -34,25 +34,22 @@ impl App {
             theme_id: self.active_theme,
             filename_color_mode: self.filename_color_mode,
         };
-        let uid_cache = App::build_uid_cache(&self.left.entries);
-        let gid_cache = App::build_gid_cache(&self.left.entries);
-        self.left.entry_render_cache = self
-            .left
-            .entries
-            .iter()
-            .map(|entry| App::build_entry_render_cache(entry, config, &uid_cache, &gid_cache))
-            .collect();
-        if !self.right.entries.is_empty() {
-            let uid_cache_r = App::build_uid_cache(&self.right.entries);
-            let gid_cache_r = App::build_gid_cache(&self.right.entries);
-            self.right.entry_render_cache = self
-                .right
+        for panel in [&mut self.left, &mut self.right] {
+            let uid_cache = App::build_uid_cache(&panel.entries);
+            let gid_cache = App::build_gid_cache(&panel.entries);
+            let mut rows: Vec<EntryRenderCache> = panel
                 .entries
                 .iter()
-                .map(|entry| {
-                    App::build_entry_render_cache(entry, config, &uid_cache_r, &gid_cache_r)
-                })
+                .map(|entry| App::build_entry_render_cache(entry, config, &uid_cache, &gid_cache))
                 .collect();
+            // Only the look changes: keep the scanned folder sizes and dates.
+            for (row, old) in rows.iter_mut().zip(&mut panel.entry_render_cache) {
+                row.size_col = std::mem::take(&mut old.size_col);
+                row.size_bytes = old.size_bytes;
+                row.date_col = std::mem::take(&mut old.date_col);
+                row.modified_unix = old.modified_unix;
+            }
+            panel.entry_render_cache = rows;
         }
         self.recompute_list_aggregates();
     }

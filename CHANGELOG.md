@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Renaming or moving an item (also with Organize) takes its note along; it used to be lost. Bulk renaming through `vidir` still doesn't.
+- Renaming or moving an item (also with Organize) takes its note along; it used to be lost. This includes bulk renaming through `vidir`, and quitting during a move.
 - Protecting a link with `age` is refused. It replaced only the link, reported success and left the file it points to readable.
 - Moving many items no longer freezes sb.
 - Git: a repository without commits is no longer reported as "not a git repository", so the first commit can be made from sb, and a file that was only touched no longer shows the repository as changed.
@@ -30,6 +30,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `sb.spawn` calls back when the command ends, even if it left a process running in the background. It used to wait for that too, ignoring the timeout.
 - Keys pressed and clicks made while scrolling are no longer lost.
 - Built-in search ignores case for all letters, not only English ones.
+- Browsing a repository no longer runs commands set in its own git config (`core.fsmonitor`, filters).
+- Named pipes, sockets and devices are no longer opened, which could freeze sb.
+- Creating a zip keeps links as links, and reports files that could not be read.
+- Quitting waits for rclone to finish uploading, and unmounting is refused until then.
+- Deleting tolerates files that vanish meanwhile, and never follows a folder that is swapped for a link.
+- Copying works on mounts that can't rename files.
+- Leaving a mount works if the folder it was opened from is gone.
+- A server that doesn't answer no longer freezes sb through a bookmark or a folder in `/mnt`.
+- The split view works with tmux's `base-index` set, and from inside tmux.
+- `sb -l`, `sb -t` and the terminal title no longer pass on escape sequences in file names.
+- Organize no longer fails on larger folders because the AI's reply was cut off.
+- The trash is refused on btrfs subvolumes that are not mounted themselves, where file managers would not find it.
+- Content search with `rg` and `fzf` works on file names with colons, downloads get readable names instead of `%20`, and commit messages keep their spacing.
 
 ## [0.14.1] - 2026-12-25
 

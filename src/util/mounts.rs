@@ -12,6 +12,31 @@ pub fn may_wait_for_server(path: &Path) -> bool {
     std::fs::read("/proc/mounts").is_ok_and(|table| waits_for_server(&table, path))
 }
 
+/// Whether `path` is a folder, assuming so without asking if that may have to
+/// wait for a server, also one that a link leads to.
+pub fn is_dir_or_slow(path: &Path) -> bool {
+    if may_wait_for_server(path) {
+        return true;
+    }
+    let target = std::fs::read_link(path)
+        .ok()
+        .and_then(|target| Some(path.parent()?.join(target)));
+    target.is_some_and(|target| may_wait_for_server(&target)) || path.is_dir()
+}
+
+/// Whether something is mounted at `path`; None if that is not known.
+pub fn is_mount_point(path: &Path) -> Option<bool> {
+    let table = std::fs::read("/proc/mounts").ok()?;
+    Some(has_mount_at(&table, path))
+}
+
+fn has_mount_at(table: &[u8], path: &Path) -> bool {
+    table
+        .split(|b| *b == b'\n')
+        .filter_map(|line| line.split(|b| *b == b' ').nth(1))
+        .any(|dir| unescape(dir) == path)
+}
+
 fn waits_for_server(table: &[u8], path: &Path) -> bool {
     let mounts = || {
         table.split(|b| *b == b'\n').filter_map(|line| {
@@ -81,5 +106,7 @@ mod tests {
         assert!(on("/mnt"));
         assert!(!on("/"));
         assert!(on("/srv/nas/dir"));
+        assert!(has_mount_at(table, Path::new("/mnt/my box/usb")));
+        assert!(!has_mount_at(table, Path::new("/mnt/my box/usb/a")));
     }
 }

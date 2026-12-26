@@ -15,6 +15,40 @@ use crate::util::command::{CommandBuilder, pipe_git_to_tool};
 use crate::util::tui::{self, ResumeMode};
 use crate::{App, AppMode, GitInfo, GitInfoCache, GitInfoRef};
 
+/// Options for a `git status` nobody asked for: just looking at a folder must
+/// not run commands that its repository configures (it may come from an
+/// archive). Those are the file system monitor and content filters; filters
+/// from the user's own configuration stay active.
+fn repo_command_overrides(dir: &Path) -> Vec<String> {
+    let mut args = vec!["-c".to_string(), "core.fsmonitor=false".to_string()];
+    let filters = CommandBuilder::git_command(
+        dir,
+        &[
+            "config",
+            "--includes",
+            "--show-scope",
+            "--name-only",
+            "-z",
+            "--get-regexp",
+            r"^filter\..*\.(clean|process|required)$",
+        ],
+    );
+    let output = filters.map(|out| out.stdout).unwrap_or_default();
+    let output = String::from_utf8_lossy(&output);
+    let mut fields = output.split('\0');
+    while let (Some(scope), Some(key)) = (fields.next(), fields.next()) {
+        if matches!(scope, "local" | "worktree") {
+            let value = if key.ends_with(".required") {
+                "false"
+            } else {
+                ""
+            };
+            args.extend(["-c".to_string(), format!("{key}={value}")]);
+        }
+    }
+    args
+}
+
 /// Run one step of the commit/tag flow with the TUI suspended, echoing git's
 /// output so hook and push messages can be read. On failure returns the line
 /// that best states the cause.
@@ -159,12 +193,16 @@ impl App {
         // idle, so it must not lock the index against the user's own git.
         let is_dirty = {
             let mut cmd = std::process::Command::new("git");
-            cmd.current_dir(path).args([
-                "--no-optional-locks",
-                "status",
-                "--porcelain",
-                "--untracked-files=normal",
-            ]);
+            cmd.current_dir(path)
+                .arg("--no-optional-locks")
+                .args(repo_command_overrides(path))
+                .args([
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=normal",
+                    // Looking into submodules would obey their settings.
+                    "--ignore-submodules=dirty",
+                ]);
             let out = crate::util::command::output_with_limits(
                 cmd,
                 crate::util::command::CaptureLimits {
@@ -257,16 +295,22 @@ impl App {
     }
 
     pub(crate) fn parse_git_commit_message(raw: &str) -> (String, bool) {
-        let mut amend = false;
-        let mut parts: Vec<&str> = Vec::new();
-        for token in raw.split_whitespace() {
-            if token == "--amend" {
-                amend = true;
-            } else {
-                parts.push(token);
-            }
-        }
-        (parts.join(" "), amend)
+        let is_amend = |token: &str| token == "--amend";
+        let amend = raw.split_whitespace().any(is_amend);
+        // Only lines with the option are put together anew.
+        let lines: Vec<String> = raw
+            .lines()
+            .map(|line| {
+                let tokens: Vec<&str> = line.split_whitespace().collect();
+                if tokens.contains(&"--amend") {
+                    let kept: Vec<&str> = tokens.into_iter().filter(|t| !is_amend(t)).collect();
+                    kept.join(" ")
+                } else {
+                    line.trim_end().to_string()
+                }
+            })
+            .collect();
+        (lines.join("\n").trim().to_string(), amend)
     }
 
     pub(crate) fn latest_git_tag(&self) -> Option<String> {
@@ -534,6 +578,53 @@ mod tests {
         // Having fetched the other commit doesn't mean it may go.
         assert!(git("mine", &["fetch", "-q"]));
         assert!(!git("mine", super::AMEND_PUSH_ARGS));
+    }
+
+    #[test]
+    fn commit_message_keeps_its_layout() {
+        let parse = App::parse_git_commit_message;
+        assert_eq!(
+            parse("Fix  it\n\n  - a\n  - b\n"),
+            ("Fix  it\n\n  - a\n  - b".to_string(), false)
+        );
+        assert_eq!(parse("--amend Fix it"), ("Fix it".to_string(), true));
+        assert_eq!(
+            parse("Fix it --amend\n\nwhy"),
+            ("Fix it\n\nwhy".to_string(), true)
+        );
+        assert_eq!(parse(" --amend "), (String::new(), true));
+    }
+
+    #[test]
+    fn git_info_runs_no_commands_of_the_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        let ran = tmp.path().join("ran");
+        let git = |args: &[&str]| {
+            let out = CommandBuilder::git_command(&dir, args).unwrap();
+            assert!(out.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("a"), "x").unwrap();
+        std::fs::write(dir.join(".gitattributes"), "a filter=evil\n").unwrap();
+        git(&["add", "."]);
+        let command = format!("touch '{}'; cat", ran.display());
+        git(&["config", "core.fsmonitor", &command]);
+        git(&["config", "filter.evil.clean", &command]);
+        git(&["config", "filter.evil.required", "true"]);
+        // Same size, other time: git has to compare the contents.
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join("a"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(App::get_git_info(&dir).is_some());
+        assert!(!ran.exists());
+        // The setup does run them when git is asked directly.
+        git(&["status"]);
+        assert!(ran.exists());
     }
 
     #[test]

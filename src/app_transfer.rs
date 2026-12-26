@@ -74,7 +74,7 @@ impl App {
         self.copy.total_rx = Some(spawn_worker(move |tx_total| {
             let total = sources
                 .iter()
-                .filter_map(|src| App::compute_total_bytes_inner(src, false).ok())
+                .filter_map(|src| App::compute_total_bytes(src).ok())
                 .fold(0u64, |acc, v| acc.saturating_add(v));
             let _ = tx_total.send(total);
         }));
@@ -435,7 +435,7 @@ impl App {
         let cancel = Arc::clone(&self.jobs_cancel);
         self.copy.rx = Some(spawn_worker(move |tx| {
             // Symlinks are copied as links, so don't count what they point to.
-            let total = Self::compute_total_bytes_inner(&src, false).unwrap_or(0);
+            let total = Self::compute_total_bytes(&src).unwrap_or(0);
             let _ = tx.send(CopyProgressMsg::TotalBytes(total));
             let result = fsops::copy_tree_cancellable(&src, &dest, move_mode, &cancel, &mut |n| {
                 let _ = tx.send(CopyProgressMsg::CopiedBytes(n));

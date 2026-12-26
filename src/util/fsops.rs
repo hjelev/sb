@@ -1,7 +1,9 @@
 //! Filesystem operations that refuse to destroy existing data.
 
+use std::ffi::{CStr, CString};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -38,7 +40,6 @@ pub fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn renameat2_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
-    use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     const RENAME_NOREPLACE: libc::c_uint = 1;
     let src = CString::new(src.as_os_str().as_bytes())?;
@@ -127,6 +128,18 @@ pub fn try_move(src: &Path, dst: &Path) -> io::Result<bool> {
     }
 }
 
+/// Open a regular file for reading. Opening a named pipe would block until
+/// something writes to it, and reading a device may have side effects.
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    File::open(path)
+}
+
 /// Delete a file, symlink (not its target) or whole directory.
 pub fn remove_entry(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.is_dir() {
@@ -137,24 +150,114 @@ pub fn remove_entry(path: &Path) -> io::Result<()> {
 }
 
 /// [`remove_entry`] that stops once `cancel` is set, failing with
-/// `Interrupted`. What was removed until then is gone.
+/// `Interrupted`. What was removed until then is gone. Contents that something
+/// else removes meanwhile are fine.
+///
+/// Folders are opened without following links and emptied through the open
+/// handle, so one that somebody swaps for a link meanwhile can't lead the
+/// deletion elsewhere.
 pub fn remove_entry_cancellable(path: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    /// Deeper folders are removed in one go, to not exhaust the stack.
-    const MAX_DEPTH: usize = 32;
-    fn remove(path: &Path, cancel: &AtomicBool, depth: usize) -> io::Result<()> {
-        check_cancel(cancel)?;
-        if depth >= MAX_DEPTH || !fs::symlink_metadata(path)?.is_dir() {
-            return remove_entry(path);
-        }
-        // Listed in full first: some network filesystems skip entries when
-        // others are removed meanwhile.
-        let children = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
-        for child in children {
-            remove(&child.path(), cancel, depth + 1)?;
-        }
-        fs::remove_dir(path)
+    use std::os::unix::ffi::OsStrExt;
+    struct Folder {
+        fd: OwnedFd,
+        name: CString,
+        children: Vec<CString>,
     }
-    remove(path, cancel, 0)
+    let fd_of = |folder: Option<&Folder>| folder.map_or(libc::AT_FDCWD, |f| f.fd.as_raw_fd());
+
+    // The folders being emptied, outermost first. Not recursive, as a deep
+    // tree could exhaust the stack.
+    let mut open: Vec<Folder> = Vec::new();
+    let mut name = CString::new(path.as_os_str().as_bytes())?;
+    loop {
+        check_cancel(cancel)?;
+        match unlink_or_open(fd_of(open.last()), &name) {
+            Ok(Some(fd)) => {
+                // Listed in full first: some network filesystems skip entries
+                // when others are removed meanwhile.
+                let children = entry_names(&fd)?;
+                open.push(Folder { fd, name, children });
+            }
+            Ok(None) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !open.is_empty() => {}
+            Err(e) => return Err(e),
+        }
+        name = loop {
+            let Some(folder) = open.last_mut() else {
+                return Ok(());
+            };
+            if let Some(child) = folder.children.pop() {
+                break child;
+            }
+            let emptied = open.pop().map(|f| f.name).unwrap_or_default();
+            let parent = fd_of(open.last());
+            // SAFETY: the name is NUL-terminated and `parent` is open.
+            let rc = unsafe { libc::unlinkat(parent, emptied.as_ptr(), libc::AT_REMOVEDIR) };
+            ignore_missing(check_rc(rc).map(drop))?;
+        };
+    }
+}
+
+/// Remove `name` in the open folder `dir`, or open it if it is a folder.
+fn unlink_or_open(dir: RawFd, name: &CStr) -> io::Result<Option<OwnedFd>> {
+    // SAFETY: `name` is NUL-terminated, `dir` stays open for the calls, `stat`
+    // is only read after success, and the new descriptor has no other owner.
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        let no_follow = libc::AT_SYMLINK_NOFOLLOW;
+        check_rc(libc::fstatat(dir, name.as_ptr(), &mut stat, no_follow))?;
+        if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            check_rc(libc::unlinkat(dir, name.as_ptr(), 0))?;
+            return Ok(None);
+        }
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = check_rc(libc::openat(dir, name.as_ptr(), flags))?;
+        Ok(Some(OwnedFd::from_raw_fd(fd)))
+    }
+}
+
+fn check_rc(rc: libc::c_int) -> io::Result<libc::c_int> {
+    if rc == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(rc)
+    }
+}
+
+fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// Names of the entries of an open folder. If reading breaks off, what is
+/// missing makes removing the folder fail.
+fn entry_names(folder: &OwnedFd) -> io::Result<Vec<CString>> {
+    let mut names = Vec::new();
+    // SAFETY: the stream owns the duplicated descriptor and is closed once;
+    // each entry is copied before the next call.
+    unsafe {
+        let fd = folder.try_clone()?.into_raw_fd();
+        let stream = libc::fdopendir(fd);
+        if stream.is_null() {
+            let e = io::Error::last_os_error();
+            libc::close(fd);
+            return Err(e);
+        }
+        loop {
+            let entry = libc::readdir(stream);
+            if entry.is_null() {
+                break;
+            }
+            let name = CStr::from_ptr((*entry).d_name.as_ptr());
+            if !matches!(name.to_bytes(), b"." | b"..") {
+                names.push(name.to_owned());
+            }
+        }
+        libc::closedir(stream);
+    }
+    Ok(names)
 }
 
 /// Fail if `dst` lies inside the directory `src`: copying would never end.
@@ -251,6 +354,7 @@ fn copy_steps(
     ensure_not_inside(src, dst)?;
     let mut copied = 0u64;
     let mut buffer = vec![0u8; 64 * 1024];
+    let mut can_rename = true;
     let mut steps = vec![Step::Copy(src.to_path_buf(), dst.to_path_buf())];
     while let Some(step) = steps.pop() {
         match step {
@@ -288,7 +392,7 @@ fn copy_steps(
                         }
                         Ok(())
                     } else if meta.is_file() {
-                        copy_file(&from, &to, &mut buffer, cancel, &mut |n| {
+                        copy_file(&from, &to, &mut buffer, &mut can_rename, cancel, &mut |n| {
                             copied = copied.saturating_add(n);
                             on_progress(copied);
                         })?;
@@ -318,10 +422,14 @@ fn with_name(path: &Path, e: io::Error) -> io::Error {
 
 /// Copy into a temporary file next to `dst` that gets its name only once
 /// complete, so that no interruption leaves a cut-off file looking whole.
+///
+/// Some mounts can't rename. `can_rename` is cleared when that shows, and
+/// files are then written under their own name, and removed on an error.
 fn copy_file(
     src: &Path,
     dst: &Path,
     buffer: &mut [u8],
+    can_rename: &mut bool,
     cancel: &AtomicBool,
     on_chunk: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
@@ -330,6 +438,9 @@ fn copy_file(
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     let mut input = File::open(src)?;
+    if !*can_rename {
+        return write_directly(&mut input, dst, buffer, cancel, on_chunk);
+    }
     let dir = dst
         .parent()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -338,10 +449,72 @@ fn copy_file(
     let mut output = tempfile::Builder::new()
         .prefix(".sbrs_copy_")
         .tempfile_in(dir)?;
+    copy_contents(&mut input, output.as_file_mut(), buffer, cancel, on_chunk)?;
+    let output = output.into_temp_path();
+    match rename_noreplace(&output, dst) {
+        Ok(()) => {
+            // Renamed: nothing left to remove.
+            let _ = output.keep();
+            Ok(())
+        }
+        Err(e) if may_be_unable_to_rename(&e) => {
+            drop(output);
+            input.rewind()?;
+            // These bytes were counted already.
+            write_directly(&mut input, dst, buffer, cancel, &mut |_| {})?;
+            *can_rename = false;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether a failed rename may be due to a mount that can't rename at all.
+/// Such mounts report it in various ways, so only clear other causes don't count.
+fn may_be_unable_to_rename(e: &io::Error) -> bool {
+    !matches!(
+        e.kind(),
+        io::ErrorKind::AlreadyExists
+            | io::ErrorKind::NotFound
+            | io::ErrorKind::StorageFull
+            | io::ErrorKind::QuotaExceeded
+            | io::ErrorKind::ReadOnlyFilesystem
+    ) && e.raw_os_error() != Some(libc::EACCES)
+}
+
+/// Copy to the new file `dst` itself, removing it again on an error.
+fn write_directly(
+    input: &mut File,
+    dst: &Path,
+    buffer: &mut [u8],
+    cancel: &AtomicBool,
+    on_chunk: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dst)?;
+    let result = copy_contents(input, &mut output, buffer, cancel, on_chunk);
+    drop(output);
+    if result.is_err() {
+        let _ = fs::remove_file(dst);
+    }
+    result
+}
+
+fn copy_contents(
+    input: &mut File,
+    output: &mut File,
+    buffer: &mut [u8],
+    cancel: &AtomicBool,
+    on_chunk: &mut dyn FnMut(u64),
+) -> io::Result<()> {
     loop {
         check_cancel(cancel)?;
         let n = match input.read(buffer) {
-            Ok(0) => break,
+            Ok(0) => return Ok(()),
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
@@ -349,11 +522,6 @@ fn copy_file(
         output.write_all(&buffer[..n])?;
         on_chunk(n as u64);
     }
-    let output = output.into_temp_path();
-    rename_noreplace(&output, dst)?;
-    // Renamed: nothing left to remove.
-    let _ = output.keep();
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -574,6 +742,112 @@ mod tests {
                 .kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn copies_where_renaming_is_impossible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::write(&src, "text").unwrap();
+        let copy = |cancel: bool| {
+            let cancel = AtomicBool::new(cancel);
+            copy_file(&src, &dst, &mut [0; 3], &mut false, &cancel, &mut |_| {})
+        };
+        assert!(copy(true).is_err());
+        assert!(!dst.exists());
+        copy(false).unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "text");
+        assert_eq!(
+            copy(false).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let error = io::Error::from_raw_os_error;
+        for code in [libc::ENOSYS, libc::EPERM, libc::EIO, libc::EOPNOTSUPP] {
+            assert!(may_be_unable_to_rename(&error(code)));
+        }
+        for code in [libc::EACCES, libc::ENOSPC, libc::EEXIST] {
+            assert!(!may_be_unable_to_rename(&error(code)));
+        }
+    }
+
+    #[test]
+    fn removes_a_deep_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep = tmp.path().join("d").join("d/".repeat(200));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("f"), "").unwrap();
+        remove_entry_cancellable(&tmp.path().join("d"), &AtomicBool::new(false)).unwrap();
+        assert!(!tmp.path().join("d").exists());
+    }
+
+    #[test]
+    fn removing_never_leaves_through_a_swapped_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, outside) = (tmp.path().join("dir"), tmp.path().join("outside"));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), "").unwrap();
+        let (sub, link) = (dir.join("sub"), tmp.path().join("link"));
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let go = AtomicBool::new(false);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            // Keep exchanging a folder and a link while deleting.
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = fs::rename(&sub, tmp.path().join("aside"));
+                    let _ = fs::rename(&link, &sub);
+                    let _ = fs::rename(&sub, &link);
+                    let _ = fs::rename(tmp.path().join("aside"), &sub);
+                }
+            });
+            for _ in 0..2000 {
+                let _ = fs::create_dir_all(&sub);
+                let _ = remove_entry_cancellable(&dir, &go);
+                if fs::symlink_metadata(&link).is_err() {
+                    let _ = std::os::unix::fs::symlink(&outside, &link);
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        assert!(outside.join("keep").exists());
+    }
+
+    #[test]
+    fn removing_a_folder_tolerates_others_removing_its_contents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("dir");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let files: Vec<PathBuf> = (0..3000)
+            .map(|i| {
+                dir.join(if i % 2 == 0 { "sub" } else { "." })
+                    .join(format!("{i}"))
+            })
+            .collect();
+        for file in &files {
+            fs::write(file, "").unwrap();
+        }
+        let go = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| files.iter().for_each(|f| drop(fs::remove_file(f))));
+            remove_entry_cancellable(&dir, &go).unwrap();
+        });
+        assert!(!dir.exists());
+        // The item itself has to be there.
+        let err = remove_entry_cancellable(&dir, &go).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_regular_refuses_a_pipe_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = tmp.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(open_regular(&pipe).is_err());
+        fs::write(tmp.path().join("f"), "").unwrap();
+        assert!(open_regular(&tmp.path().join("f")).is_ok());
     }
 
     #[cfg(unix)]

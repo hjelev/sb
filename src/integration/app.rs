@@ -354,7 +354,7 @@ impl App {
         probe::bat_tool()
     }
 
-    pub(crate) fn can_extract_archive(&self, path: &PathBuf) -> bool {
+    pub(crate) fn can_extract_archive(&self, path: &std::path::Path) -> bool {
         match Self::archive_kind(path) {
             Some(ArchiveKind::Zip) => {
                 self.integration_enabled("zip") && Self::integration_probe("unzip").0

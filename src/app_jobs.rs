@@ -9,21 +9,20 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::KeyCode;
 
-use crate::{App, AppMode};
+use crate::{App, AppMode, CopyProgressMsg};
 
 /// How long quitting waits for stopped jobs to clean up. A server that hangs
 /// must not keep sb from ending.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Wait until the worker behind `rx` has ended.
-fn wait_for_worker<T>(rx: Option<Receiver<T>>, deadline: Instant) {
-    let Some(rx) = rx else {
-        return;
-    };
-    while rx
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .is_ok()
-    {}
+/// Wait until the worker behind `rx` has ended; returns its last message.
+fn wait_for_worker<T>(rx: Option<Receiver<T>>, deadline: Instant) -> Option<T> {
+    let rx = rx?;
+    let mut last = None;
+    while let Ok(msg) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        last = Some(msg);
+    }
+    last
 }
 
 impl App {
@@ -64,7 +63,15 @@ impl App {
     pub(crate) fn stop_jobs_for_exit(&mut self) {
         self.signal_jobs_to_stop();
         let deadline = Instant::now() + STOP_TIMEOUT;
-        wait_for_worker(self.copy.rx.take(), deadline);
+        let copied = wait_for_worker(self.copy.rx.take(), deadline);
+        // A move that was past the point of stopping: its note goes along.
+        if let Some(CopyProgressMsg::Finished(Ok(()))) = copied
+            && self.transfer.paste_move_mode
+            && let (Some(src), Some(dest)) =
+                (self.copy.current_src.take(), self.copy.current_dest.take())
+        {
+            let _ = self.carry_note(&src, &dest);
+        }
         wait_for_worker(self.archive.rx.take(), deadline);
         wait_for_worker(self.archive.extract_rx.take(), deadline);
         wait_for_worker(self.transfer.download_rx.take(), deadline);
@@ -105,7 +112,8 @@ mod tests {
         let quick = spawn_worker(|tx| {
             let _ = tx.send(1);
         });
-        wait_for_worker(Some(quick), started + Duration::from_secs(20));
+        let last = wait_for_worker(Some(quick), started + Duration::from_secs(20));
+        assert_eq!(last, Some(1));
         assert!(started.elapsed() < Duration::from_secs(10));
         let stuck = spawn_worker::<u8, _>(|_tx| std::thread::sleep(Duration::from_secs(20)));
         wait_for_worker(Some(stuck), Instant::now() + Duration::from_millis(50));

@@ -357,6 +357,11 @@ pub(crate) fn run_tui_body(
                     app.needs_redraw = true;
                     continue;
                 }
+                Event::Resize(..) => {
+                    // A playing video would hold the redraw back.
+                    app.pause_pane_video_for_input();
+                    app.needs_redraw = true;
+                }
                 _ => {}
             }
         }

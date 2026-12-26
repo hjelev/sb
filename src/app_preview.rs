@@ -843,7 +843,7 @@ impl App {
 
         // An unreadable file (e.g. a root-only swap file) would otherwise look
         // like an empty text file: every tool and the built-in reader fail.
-        if let Err(err) = fs::File::open(&path) {
+        if let Err(err) = crate::util::fsops::open_regular(&path) {
             let reason = match err.kind() {
                 io::ErrorKind::PermissionDenied => "permission denied".to_string(),
                 _ => err.to_string(),

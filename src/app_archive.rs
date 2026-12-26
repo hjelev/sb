@@ -241,7 +241,7 @@ impl App {
             return;
         }
 
-        let all_archives = targets.iter().all(Self::is_supported_archive);
+        let all_archives = targets.iter().all(|t| Self::is_supported_archive(t));
 
         if all_archives {
             if targets.iter().any(|p| !self.can_extract_archive(p)) {
@@ -535,6 +535,42 @@ impl App {
             .collect()
     }
 
+    /// Pack `items` of `cwd` into the new file `archive`. Links are stored as
+    /// links: what they lead to was not selected, and following them would
+    /// leave dangling ones out. Returns zip's message if it had to skip items.
+    fn create_zip(
+        cwd: &Path,
+        archive: &Path,
+        items: &[PathBuf],
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(u64),
+    ) -> Result<Option<String>, String> {
+        /// Size of a zip file without any entries.
+        const EMPTY_ZIP_BYTES: u64 = 22;
+        let archive_size = || fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+        let mut cmd = Command::new("zip");
+        cmd.arg("-qry").arg(archive).args(items).current_dir(cwd);
+        // zip reports errors on stdout or stderr depending on the error.
+        let options = JobOptions {
+            errors_on_stdout: true,
+            ..Default::default()
+        };
+        match run_job(&mut cmd, options, cancel, &mut || {
+            on_progress(archive_size())
+        }) {
+            Ok(()) => Ok(None),
+            // zip writes to a temporary file, so an archive under its final
+            // name is finished, only without the items it couldn't read.
+            Err(e) if archive_size() > EMPTY_ZIP_BYTES => Ok(Some(e)),
+            Err(e) => {
+                if archive_size() == EMPTY_ZIP_BYTES {
+                    let _ = fs::remove_file(archive);
+                }
+                Err(e)
+            }
+        }
+    }
+
     pub(crate) fn start_archive_job(&mut self, archive_name: String, targets: Vec<PathBuf>) {
         let cwd = self.active_panel_dir();
         let items = Self::zip_item_args(&cwd, &targets);
@@ -559,26 +595,16 @@ impl App {
                 .fold(0u64, |acc, v| acc.saturating_add(v));
             let _ = tx.send(ArchiveProgressMsg::TotalBytes(total_bytes));
 
-            let mut cmd = Command::new("zip");
-            cmd.arg("-qr")
-                .arg(&archive_path)
-                .args(&items)
-                .current_dir(&cwd);
-            // zip reports errors on stdout or stderr depending on the error.
-            let options = JobOptions {
-                errors_on_stdout: true,
-                ..Default::default()
-            };
-            let result = run_job(&mut cmd, options, &cancel, &mut || {
-                let done = fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
+            let result = Self::create_zip(&cwd, &archive_path, &items, &cancel, &mut |done| {
                 let _ = tx.send(ArchiveProgressMsg::Progress(done));
             });
-            let _ = tx.send(ArchiveProgressMsg::Finished(result.map(|()| archive_name)));
+            let result = result.map(|skipped| (archive_name, skipped));
+            let _ = tx.send(ArchiveProgressMsg::Finished(result));
         }));
     }
 
     pub(crate) fn pump_archive_progress(&mut self) {
-        let mut finished: Option<Result<String, String>> = None;
+        let mut finished: Option<Result<_, String>> = None;
         for msg in drain_channel(&mut self.archive.rx) {
             match msg {
                 ArchiveProgressMsg::TotalBytes(total) => self.archive.total_bytes = total,
@@ -596,10 +622,13 @@ impl App {
             self.archive.done_bytes = 0;
             self.archive.name.clear();
             match result {
-                Ok(name) => {
+                Ok((name, skipped)) => {
                     let dir = std::mem::take(&mut self.archive.dir);
                     self.refresh_panels_showing(&dir, Some(&name));
-                    self.set_status(format!("archive created: {}", name));
+                    self.set_status(match skipped {
+                        None => format!("archive created: {name}"),
+                        Some(e) => format!("{name} is incomplete, items were skipped: {e}"),
+                    });
                 }
                 Err(e) => {
                     self.set_status(format!("archive create failed: {}", e));
@@ -614,6 +643,44 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zip_stores_links_and_tells_about_skipped_items() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        if !Command::new("zip")
+            .arg("-v")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir_all(dir.join("d")).unwrap();
+        fs::write(dir.join("outside-secret"), "x").unwrap();
+        fs::write(dir.join("d/ok"), "x").unwrap();
+        symlink("nowhere", dir.join("d/dangling")).unwrap();
+        symlink("../outside-secret", dir.join("d/link")).unwrap();
+        let zip = |name: &str, item: &str| {
+            let go = AtomicBool::new(false);
+            App::create_zip(dir, &dir.join(name), &[item.into()], &go, &mut |_| {})
+        };
+        assert_eq!(zip("a.zip", "./d"), Ok(None));
+        let raw = fs::read(dir.join("a.zip")).unwrap();
+        let has = |text: &str| raw.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(has("d/dangling") && has("d/link") && has("../outside-secret"));
+
+        let locked = dir.join("d/locked");
+        fs::write(&locked, "x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&locked).is_ok() {
+            return; // running as root
+        }
+        assert!(matches!(zip("b.zip", "./d"), Ok(Some(_))));
+        assert!(dir.join("b.zip").exists());
+        assert!(zip("c.zip", "./d/locked").is_err());
+        assert!(!dir.join("c.zip").exists());
+    }
 
     #[test]
     fn extraction_gets_its_name_when_done_and_leaves_nothing_when_stopped() {

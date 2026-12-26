@@ -49,7 +49,7 @@ pub(crate) fn handle_ssh_picker_key(
                     RemoteEntry::LocalMount {
                         mount_path, name, ..
                     } => {
-                        if mount_path.is_dir() {
+                        if crate::util::mounts::is_dir_or_slow(&mount_path) {
                             app.mode = AppMode::Browsing;
                             app.try_enter_dir_on_active_panel(mount_path);
                         } else {

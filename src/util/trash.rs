@@ -85,6 +85,12 @@ fn find_trash(parent: &Path, dev: u64, home_trash: &Path) -> io::Result<Trash> {
         .take_while(on_dev)
         .last()
         .ok_or_else(no_trash_here)?;
+    // A btrfs subvolume inside a mounted one looks like a filesystem of its
+    // own. File managers only know the trash of mounted ones, and what is
+    // moved to another place there would never be found or emptied.
+    if super::mounts::is_mount_point(top) == Some(false) {
+        return Err(no_trash_here());
+    }
     let dir = filesystem_trash(top).map_err(|_| no_trash_here())?;
     Ok(Trash {
         dir,

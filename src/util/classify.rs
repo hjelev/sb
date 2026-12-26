@@ -44,6 +44,12 @@ pub fn display_name(path: &Path) -> String {
     path_file_name(path).unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
+/// `name` for printing straight to the terminal: control characters, which
+/// could be escape sequences in a crafted file name, become `?` as in `ls`.
+pub fn printable_name(name: &str) -> String {
+    name.replace(char::is_control, "?")
+}
+
 /// Returns true if `path`'s extension case-insensitively matches one of `exts`.
 ///
 /// Replaces the repeated
@@ -55,6 +61,12 @@ pub fn has_ext(path: &Path, exts: &[&str]) -> bool {
         .and_then(|ext| ext.to_str())
         .map(|ext| exts.iter().any(|e| ext.eq_ignore_ascii_case(e)))
         .unwrap_or(false)
+}
+
+/// Returns true if `path` is (or links to) a named pipe, socket or device:
+/// nothing a viewer or editor could open, and opening it may block.
+pub fn is_special_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir())
 }
 
 /// Returns true if `path` itself is a symbolic link.
@@ -72,6 +84,11 @@ pub fn is_symlink<P: AsRef<Path>>(path: P) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn printable_name_has_no_escape_sequences() {
+        assert_eq!(printable_name("a\x1b]0;x\x07\u{9b}m\nя b"), "a?]0;x??m?я b");
+    }
 
     #[test]
     fn test_is_hidden_name() {

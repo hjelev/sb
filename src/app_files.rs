@@ -20,7 +20,7 @@ fn is_tar_like(lower_name: &str) -> bool {
 }
 
 impl App {
-    pub(crate) fn is_supported_archive(path: &PathBuf) -> bool {
+    pub(crate) fn is_supported_archive(path: &Path) -> bool {
         let lower_name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -37,11 +37,11 @@ impl App {
         ext_supported || tar_like || seven_zip || rar || Self::has_zip_signature(path)
     }
 
-    pub(crate) fn is_fuse_zip_archive(path: &PathBuf) -> bool {
+    pub(crate) fn is_fuse_zip_archive(path: &Path) -> bool {
         matches!(Self::archive_kind(path), Some(ArchiveKind::Zip))
     }
 
-    pub(crate) fn is_archivemount_archive(path: &PathBuf) -> bool {
+    pub(crate) fn is_archivemount_archive(path: &Path) -> bool {
         matches!(
             Self::archive_kind(path),
             Some(ArchiveKind::Tar) | Some(ArchiveKind::Zip)
@@ -67,7 +67,7 @@ impl App {
         }
     }
 
-    pub(crate) fn archive_kind(path: &PathBuf) -> Option<ArchiveKind> {
+    pub(crate) fn archive_kind(path: &Path) -> Option<ArchiveKind> {
         let lower_name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -200,8 +200,8 @@ impl App {
         has_ext(path, &["db", "sqlite", "sqlite3", "db3", "s3db", "sl3"])
     }
 
-    pub(crate) fn is_binary_file(path: &PathBuf) -> bool {
-        let Ok(mut file) = fs::File::open(path) else {
+    pub(crate) fn is_binary_file(path: &Path) -> bool {
+        let Ok(mut file) = crate::util::fsops::open_regular(path) else {
             return false;
         };
         let mut buf = [0u8; 8192];
@@ -211,8 +211,8 @@ impl App {
         buf[..n].contains(&0u8)
     }
 
-    pub(crate) fn has_zip_signature(path: &PathBuf) -> bool {
-        let mut file = match fs::File::open(path) {
+    pub(crate) fn has_zip_signature(path: &Path) -> bool {
+        let mut file = match crate::util::fsops::open_regular(path) {
             Ok(file) => file,
             Err(_) => return false,
         };

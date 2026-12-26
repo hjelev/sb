@@ -146,6 +146,7 @@ pub(crate) struct SshMount {
     pub(crate) is_ssh: bool,
     pub(crate) host_alias: String,
     pub(crate) mount_path: PathBuf,
+    pub(crate) mounted_at: std::time::SystemTime,
     pub(crate) return_dir: PathBuf,
     pub(crate) remote_label: String,
     pub(crate) remote_root: String,
@@ -212,7 +213,8 @@ pub(crate) enum DownloadProgressMsg {
 pub(crate) enum ArchiveProgressMsg {
     TotalBytes(u64),
     Progress(u64),
-    Finished(Result<String, String>),
+    /// The archive's name and why items are missing from it, if any are.
+    Finished(Result<(String, Option<String>), String>),
 }
 
 pub(crate) enum FolderSizeMsg {

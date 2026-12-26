@@ -103,7 +103,7 @@ pub(crate) enum AiError {
     InvalidResponse(#[source] std::io::Error),
     #[error("AI response missing message content")]
     MissingContent,
-    #[error("AI ran out of tokens before answering (reasoning model?)")]
+    #[error("AI ran out of tokens before finishing its answer")]
     OutOfTokens,
     #[error("AI returned an empty message")]
     EmptyMessage,

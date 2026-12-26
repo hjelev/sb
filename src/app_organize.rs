@@ -20,11 +20,15 @@ use crate::{App, AppMode, OrganizeMove, OrganizePlan, OrganizePlanMsg};
 /// can't blow up the request body (mirrors `app_ai::MAX_DIFF_LINES`).
 const MAX_ENTRIES: usize = 300;
 
+/// Reply limit to fall back to when the provider refuses a larger one.
+const SMALL_REPLY_TOKENS: usize = 4000;
+
 /// Build the chat-completions request body for an organize-plan generation.
 fn build_organize_request_body(
     model: &str,
     entries: &[(String, bool)],
     existing_folders: &[String],
+    max_tokens: usize,
 ) -> serde_json::Value {
     let listing = entries
         .iter()
@@ -62,7 +66,7 @@ fn build_organize_request_body(
             }
         ],
         "temperature": 0.2,
-        "max_tokens": 1000
+        "max_tokens": max_tokens
     })
 }
 
@@ -91,6 +95,10 @@ fn parse_organize_plan(
     value: &serde_json::Value,
     valid_names: &HashSet<String>,
 ) -> Result<OrganizePlan, AiError> {
+    // Cut off, so the plan is incomplete at best.
+    if value["choices"][0]["finish_reason"].as_str() == Some("length") {
+        return Err(AiError::OutOfTokens);
+    }
     let content = value["choices"][0]["message"]["content"]
         .as_str()
         .ok_or(AiError::MissingContent)?;
@@ -155,8 +163,20 @@ fn generate_organize_plan(
     existing_folders: &[String],
     valid_names: &HashSet<String>,
 ) -> Result<OrganizePlan, AiError> {
-    let body = build_organize_request_body(model, entries, existing_folders);
-    let value = post_chat_completions(endpoint, api_key, body)?;
+    let request = |max_tokens| {
+        let body = build_organize_request_body(model, entries, existing_folders, max_tokens);
+        post_chat_completions(endpoint, api_key, body)
+    };
+    // Room for a move per entry, and for hidden reasoning first (see
+    // `app_ai::build_request_body`).
+    let max_tokens = (2000 + 40 * entries.len()).min(8192);
+    let value = match request(max_tokens) {
+        // Some models and free plans refuse to reserve that much.
+        Err(AiError::Api {
+            status: 400 | 413, ..
+        }) if max_tokens > SMALL_REPLY_TOKENS => request(SMALL_REPLY_TOKENS)?,
+        result => result?,
+    };
     parse_organize_plan(&value, valid_names)
 }
 
@@ -365,6 +385,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_off_plan_is_reported_as_such() {
+        let value = serde_json::json!({"choices": [{
+            "finish_reason": "length",
+            "message": {"content": "{\"folders\": [\"A\"], \"moves\": [{\"na"}
+        }]});
+        let result = parse_organize_plan(&value, &HashSet::new());
+        assert!(matches!(result, Err(AiError::OutOfTokens)));
+    }
 
     fn names(names: &[&str]) -> HashSet<String> {
         names.iter().map(|s| s.to_string()).collect()

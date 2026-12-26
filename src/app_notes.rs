@@ -265,16 +265,117 @@ impl App {
         Ok(true)
     }
 
+    /// [`Self::move_note`] for items renamed in one go, which may have swapped
+    /// names: all notes are picked up before any is put down.
+    fn move_notes(renames: &[(PathBuf, PathBuf)]) -> io::Result<bool> {
+        let mut dirs: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
+        let place = |path: &Path| -> io::Result<(PathBuf, String)> {
+            // One entry per folder, even if reached under different paths.
+            let dir = fs::canonicalize(path.parent().unwrap_or(Path::new(".")))?;
+            Ok((dir, crate::util::classify::display_name(path)))
+        };
+        let mut moved = Vec::new();
+        let mut losing = HashSet::new();
+        for (old, new) in renames {
+            let ((old_dir, old_name), new_place) = (place(old)?, place(new)?);
+            for dir in [&old_dir, &new_place.0] {
+                if !dirs.contains_key(dir) {
+                    dirs.insert(dir.clone(), Self::load_notes_map_for_dir(dir)?);
+                }
+            }
+            if let Some(note) = dirs.get_mut(&old_dir).and_then(|n| n.remove(&old_name)) {
+                moved.push((new_place, note));
+                losing.insert(old_dir);
+            }
+        }
+        let mut gaining = HashSet::new();
+        for ((dir, name), note) in moved {
+            if let Some(notes) = dirs.get_mut(&dir) {
+                notes.insert(name, note);
+            }
+            gaining.insert(dir);
+        }
+        // Where notes arrive first: a failure then can't lose any.
+        for dir in gaining.iter().chain(losing.difference(&gaining)) {
+            Self::write_notes_map(dir, &dirs[dir], 0)?;
+        }
+        Ok(!gaining.is_empty())
+    }
+
+    /// The items next to `targets` by file identity, to recognise them after
+    /// an external tool renamed them. Empty if there are no notes to carry.
+    pub(crate) fn snapshot_for_bulk_rename(targets: &[PathBuf]) -> HashMap<PathBuf, (u64, u64)> {
+        let dirs: HashSet<&Path> = targets.iter().filter_map(|t| t.parent()).collect();
+        if !dirs.iter().any(|dir| Self::notes_file_path(dir).exists()) {
+            return HashMap::new();
+        }
+        Self::entry_ids(&dirs)
+    }
+
+    fn entry_ids(dirs: &HashSet<&Path>) -> HashMap<PathBuf, (u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        dirs.iter()
+            .filter_map(|dir| fs::read_dir(dir).ok())
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                Some((entry.path(), (meta.dev(), meta.ino())))
+            })
+            .collect()
+    }
+
+    /// Which of `targets` have another name than in the snapshot `before`.
+    fn find_renames(
+        targets: &[PathBuf],
+        before: &HashMap<PathBuf, (u64, u64)>,
+    ) -> Vec<(PathBuf, PathBuf)> {
+        let dirs = targets.iter().filter_map(|t| t.parent()).collect();
+        let after = Self::entry_ids(&dirs);
+        // Names that now stand for another file than before.
+        let mut new_names: HashMap<(u64, u64), Vec<PathBuf>> = HashMap::new();
+        for (path, id) in after.iter().filter(|(p, id)| before.get(*p) != Some(*id)) {
+            new_names.entry(*id).or_default().push(path.clone());
+        }
+        targets
+            .iter()
+            .filter_map(|old| {
+                let id = before.get(old)?;
+                if after.get(old) == Some(id) {
+                    return None;
+                }
+                Some((old.clone(), new_names.get_mut(id)?.pop()?))
+            })
+            .collect()
+    }
+
+    /// Take the notes of `targets` along after an external tool renamed them.
+    pub(crate) fn carry_notes_after_bulk_rename(
+        &mut self,
+        targets: &[PathBuf],
+        before: &HashMap<PathBuf, (u64, u64)>,
+    ) -> io::Result<()> {
+        if !before.is_empty() && Self::move_notes(&Self::find_renames(targets, before))? {
+            self.forget_loaded_notes();
+        }
+        Ok(())
+    }
+
+    /// Make the panels read their notes again with the next refresh.
+    fn forget_loaded_notes(&mut self) {
+        // Discards loads under way, too.
+        self.notes.scan_id = self.notes.scan_id.wrapping_add(1);
+        self.notes.rx = None;
+        self.notes.loaded_for = None;
+        self.notes.right_rx = None;
+        self.notes.right_loaded_for = None;
+    }
+
     /// [`Self::move_note`], also making the panels read their notes again with
     /// the next refresh.
     pub(crate) fn carry_note(&mut self, old: &Path, new: &Path) -> io::Result<()> {
         if Self::move_note(old, new)? {
-            // Discards loads under way, too.
-            self.notes.scan_id = self.notes.scan_id.wrapping_add(1);
-            self.notes.rx = None;
-            self.notes.loaded_for = None;
-            self.notes.right_rx = None;
-            self.notes.right_loaded_for = None;
+            self.forget_loaded_notes();
         }
         Ok(())
     }
@@ -404,6 +505,30 @@ mod tests {
         assert!(set(tmp.path(), "a", "new").is_err());
         assert_eq!(fs::read(tmp.path().join(".sb")).unwrap(), raw);
     }
+
+    #[test]
+    fn notes_follow_items_renamed_in_bulk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        for name in ["a", "b", "c", "d"] {
+            fs::write(at(name), name).unwrap();
+        }
+        fs::write(at(".sb"), "a\tA\nb\tB\nc\tC\nd\tD\n").unwrap();
+        let targets = [at("a"), at("b"), at("c")];
+        let before = App::snapshot_for_bulk_rename(&targets);
+        // Swap two and rename the third.
+        for (old, new) in [("a", "t"), ("b", "a"), ("t", "b"), ("c", "x")] {
+            fs::rename(at(old), at(new)).unwrap();
+        }
+        let renames = App::find_renames(&targets, &before);
+        assert_eq!(renames.len(), 3);
+        assert!(App::move_notes(&renames).unwrap());
+        let notes = fs::read_to_string(at(".sb")).unwrap();
+        assert_eq!(notes, "a\tB\nb\tA\nd\tD\nx\tC\n");
+        let before = App::snapshot_for_bulk_rename(&targets);
+        assert!(!App::move_notes(&App::find_renames(&targets, &before)).unwrap());
+    }
+
     #[test]
     fn notes_follow_renamed_and_moved_items() {
         let tmp = tempfile::tempdir().unwrap();

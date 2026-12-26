@@ -79,15 +79,23 @@ impl App {
             return;
         }
         let left_index = entry_index_by_path(&self.left.entries);
+        let right_index = entry_index_by_path(&self.right.entries);
         for msg in msgs {
             match msg {
                 RecursiveMtimeMsg::EntryMtime(scan_id, dir_path, unix_secs) => {
                     if !self.size.recursive_mtime.is_current(scan_id) {
                         continue;
                     }
-                    if let Some(&idx) = left_index.get(&dir_path) {
-                        self.left.entry_render_cache[idx].modified_unix = Some(unix_secs);
-                        self.left.entry_render_cache[idx].date_col = format!(
+                    for (panel, index) in [
+                        (&mut self.left, &left_index),
+                        (&mut self.right, &right_index),
+                    ] {
+                        let Some(&idx) = index.get(&dir_path) else {
+                            continue;
+                        };
+                        let row = &mut panel.entry_render_cache[idx];
+                        row.modified_unix = Some(unix_secs);
+                        row.date_col = format!(
                             "{:>width$}",
                             crate::util::format::format_mtime(
                                 UNIX_EPOCH + std::time::Duration::from_secs(unix_secs)
@@ -103,6 +111,8 @@ impl App {
                 }
             }
         }
+        // Dates are colored by their rank in the list.
+        self.recompute_list_aggregates();
     }
 
     pub(crate) fn compute_latest_modified_unix_recursive(
@@ -600,10 +610,6 @@ impl App {
         }
     }
 
-    pub(crate) fn compute_total_bytes(src: &PathBuf) -> io::Result<u64> {
-        Self::compute_total_bytes_inner(src, true)
-    }
-
     pub(crate) fn compute_total_display_bytes(
         src: &PathBuf,
         cancel: Option<&AtomicBool>,
@@ -611,31 +617,16 @@ impl App {
         Self::compute_total_display_bytes_inner(src, false, cancel)
     }
 
-    pub(crate) fn compute_total_bytes_inner(
-        src: &PathBuf,
-        follow_symlink_dir: bool,
-    ) -> io::Result<u64> {
+    /// Bytes `src` takes to copy or archive; links count as links.
+    pub(crate) fn compute_total_bytes(src: &PathBuf) -> io::Result<u64> {
         // Best-effort size walk: skip unreadable nodes instead of failing the whole tree.
         let metadata = match fs::symlink_metadata(src) {
             Ok(m) => m,
             Err(_) => return Ok(0),
         };
-
-        let file_type = metadata.file_type();
-        if file_type.is_symlink() {
-            if follow_symlink_dir
-                && let Ok(target_meta) = fs::metadata(src)
-                && target_meta.is_dir()
-            {
-                return Self::compute_dir_total_bytes(src);
-            }
-            return Ok(metadata.len());
-        }
-
-        if file_type.is_dir() {
+        if metadata.is_dir() {
             return Self::compute_dir_total_bytes(src);
         }
-
         Ok(metadata.len())
     }
 
@@ -683,12 +674,12 @@ impl App {
         let total = if child_paths.len() >= SIZE_WALK_PAR_THRESHOLD {
             child_paths
                 .par_iter()
-                .map(|child_path| Self::compute_total_bytes_inner(child_path, false).unwrap_or(0))
+                .map(|child_path| Self::compute_total_bytes(child_path).unwrap_or(0))
                 .reduce(|| 0u64, |acc, v| acc.saturating_add(v))
         } else {
             child_paths
                 .iter()
-                .map(|child_path| Self::compute_total_bytes_inner(child_path, false).unwrap_or(0))
+                .map(|child_path| Self::compute_total_bytes(child_path).unwrap_or(0))
                 .fold(0u64, |acc, v| acc.saturating_add(v))
         };
 
