@@ -8,15 +8,11 @@ const TREE_DOUBLE_TAP_WINDOW_MS: u64 = 320;
 
 impl App {
     fn active_panel_show_hidden(&self) -> bool {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            self.right.show_hidden
-        } else {
-            self.left.show_hidden
-        }
+        self.active_panel_state().show_hidden
     }
 
     pub(crate) fn refresh_active_panel_entries_or_status(&mut self) -> bool {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+        if self.right_panel_active() {
             self.refresh_right_panel_or_status()
         } else {
             self.refresh_entries_or_status()
@@ -107,43 +103,11 @@ impl App {
     }
 
     fn selected_or_marked_dir_paths(&self) -> Vec<PathBuf> {
-        let mut dirs = Vec::new();
-        let is_right_panel = self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right;
-
-        if is_right_panel {
-            if !self.right.marked_indices.is_empty() {
-                for idx in &self.right.marked_indices {
-                    if let Some(entry) = self.right.entries.get(*idx) {
-                        let path = entry.path();
-                        if path.is_dir() && self.dir_has_visible_children(&path) {
-                            dirs.push(path);
-                        }
-                    }
-                }
-            } else if let Some(entry) = self.right.entries.get(self.right.selected_index) {
-                let path = entry.path();
-                if path.is_dir() && self.dir_has_visible_children(&path) {
-                    dirs.push(path);
-                }
-            }
-        } else if !self.left.marked_indices.is_empty() {
-            for idx in &self.left.marked_indices {
-                if let Some(entry) = self.left.entries.get(*idx) {
-                    let path = entry.path();
-                    if path.is_dir() && self.dir_has_visible_children(&path) {
-                        dirs.push(path);
-                    }
-                }
-            }
-        } else if let Some(entry) = self.left.entries.get(self.left.selected_index) {
-            let path = entry.path();
-            if path.is_dir() && self.dir_has_visible_children(&path) {
-                dirs.push(path);
-            }
-        }
-        dirs.sort();
-        dirs.dedup();
-        dirs
+        self.active_panel_state()
+            .marked_or_cursor_paths()
+            .into_iter()
+            .filter(|path| path.is_dir() && self.dir_has_visible_children(path))
+            .collect()
     }
 
     pub(crate) fn expand_tree_on_selected_dirs(&mut self, levels: usize) {

@@ -15,10 +15,7 @@ use crate::{App, CurrentDirTotalSizeMsg, FolderSizeMsg, RecursiveMtimeMsg, Selec
 
 impl App {
     fn active_size_context_dir(&self) -> PathBuf {
-        if self.is_dual_panel_mode()
-            && self.active_panel == crate::DualPanelSide::Right
-            && !self.right.dir.as_os_str().is_empty()
-        {
+        if self.right_panel_active() && !self.right.dir.as_os_str().is_empty() {
             self.right.dir.clone()
         } else {
             self.left.dir.clone()
@@ -150,100 +147,40 @@ impl App {
     }
 
     pub(crate) fn clear_selected_total_size_state_for(&mut self, side: crate::DualPanelSide) {
-        match side {
-            crate::DualPanelSide::Left => {
-                self.left.selected_total_size.next_scan_id();
-                self.left.selected_total_size.abort_cancel();
-                self.left.selected_total_size.clear_rx();
-                self.left.selected_total_size_pending = false;
-                self.left.selected_total_size_bytes = None;
-                self.left.selected_total_size_items = 0;
-            }
-            crate::DualPanelSide::Right => {
-                self.right.selected_total_size.next_scan_id();
-                self.right.selected_total_size.abort_cancel();
-                self.right.selected_total_size.clear_rx();
-                self.right.selected_total_size_pending = false;
-                self.right.selected_total_size_bytes = None;
-                self.right.selected_total_size_items = 0;
-            }
-        }
+        let panel = self.panel_mut(side);
+        panel.selected_total_size.next_scan_id();
+        panel.selected_total_size.abort_cancel();
+        panel.selected_total_size.clear_rx();
+        panel.selected_total_size_pending = false;
+        panel.selected_total_size_bytes = None;
+        panel.selected_total_size_items = 0;
     }
 
     pub(crate) fn clear_selected_total_size_state(&mut self) {
-        let side = if self.is_dual_panel_mode() && self.active_panel == crate::DualPanelSide::Right
-        {
-            crate::DualPanelSide::Right
-        } else {
-            crate::DualPanelSide::Left
-        };
+        let side = self.active_side();
         self.clear_selected_total_size_state_for(side);
     }
 
     pub(crate) fn start_selected_total_size_scan(&mut self) {
-        let side = if self.is_dual_panel_mode() && self.active_panel == crate::DualPanelSide::Right
-        {
-            crate::DualPanelSide::Right
+        let side = self.active_side();
+
+        let panel = self.panel(side);
+        let targets: Vec<PathBuf> = if self.size.folder_size_enabled {
+            panel.marked_entries().map(|e| e.path()).collect()
         } else {
-            crate::DualPanelSide::Left
+            Vec::new()
         };
-
-        let targets: Vec<PathBuf> = match side {
-            crate::DualPanelSide::Left => {
-                if !self.size.folder_size_enabled || self.left.marked_indices.len() < 2 {
-                    self.clear_selected_total_size_state_for(side);
-                    return;
-                }
-
-                self.left
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.left.marked_indices.contains(i))
-                    .map(|(_, e)| e.path())
-                    .collect()
-            }
-            crate::DualPanelSide::Right => {
-                if !self.size.folder_size_enabled || self.right.marked_indices.len() < 2 {
-                    self.clear_selected_total_size_state_for(side);
-                    return;
-                }
-
-                self.right
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.right.marked_indices.contains(i))
-                    .map(|(_, e)| e.path())
-                    .collect()
-            }
-        };
-
         if targets.len() < 2 {
             self.clear_selected_total_size_state_for(side);
             return;
         }
 
-        let (scan_id, cancel) = match side {
-            crate::DualPanelSide::Left => {
-                self.left.selected_total_size_items = targets.len();
-                self.left.selected_total_size_pending = true;
-                self.left.selected_total_size_bytes = None;
-                (
-                    self.left.selected_total_size.next_scan_id(),
-                    self.left.selected_total_size.renew_cancel(),
-                )
-            }
-            crate::DualPanelSide::Right => {
-                self.right.selected_total_size_items = targets.len();
-                self.right.selected_total_size_pending = true;
-                self.right.selected_total_size_bytes = None;
-                (
-                    self.right.selected_total_size.next_scan_id(),
-                    self.right.selected_total_size.renew_cancel(),
-                )
-            }
-        };
+        let panel = self.panel_mut(side);
+        panel.selected_total_size_items = targets.len();
+        panel.selected_total_size_pending = true;
+        panel.selected_total_size_bytes = None;
+        let scan_id = panel.selected_total_size.next_scan_id();
+        let cancel = panel.selected_total_size.renew_cancel();
 
         let rx = spawn_worker(move |tx| {
             let total = targets
@@ -255,45 +192,28 @@ impl App {
             }
             let _ = tx.send(SelectedTotalSizeMsg::Finished(scan_id, total));
         });
-        match side {
-            crate::DualPanelSide::Left => self.left.selected_total_size.rx = Some(rx),
-            crate::DualPanelSide::Right => self.right.selected_total_size.rx = Some(rx),
-        }
+        self.panel_mut(side).selected_total_size.rx = Some(rx);
     }
 
     pub(crate) fn pump_selected_total_size_progress(&mut self) {
-        for msg in drain_channel(&mut self.left.selected_total_size.rx) {
-            let SelectedTotalSizeMsg::Finished(scan_id, bytes) = msg;
-            if self.left.selected_total_size.is_current(scan_id) {
-                self.left.selected_total_size_bytes = Some(bytes);
-                self.left.selected_total_size_pending = false;
-                self.left.selected_total_size.clear_rx();
+        let enabled = self.size.folder_size_enabled;
+        for panel in [&mut self.left, &mut self.right] {
+            for msg in drain_channel(&mut panel.selected_total_size.rx) {
+                let SelectedTotalSizeMsg::Finished(scan_id, bytes) = msg;
+                if panel.selected_total_size.is_current(scan_id) {
+                    panel.selected_total_size_bytes = Some(bytes);
+                    panel.selected_total_size_pending = false;
+                    panel.selected_total_size.clear_rx();
+                }
             }
-        }
-        if !self.size.folder_size_enabled {
-            self.left.selected_total_size.clear_rx();
-        }
-
-        for msg in drain_channel(&mut self.right.selected_total_size.rx) {
-            let SelectedTotalSizeMsg::Finished(scan_id, bytes) = msg;
-            if self.right.selected_total_size.is_current(scan_id) {
-                self.right.selected_total_size_bytes = Some(bytes);
-                self.right.selected_total_size_pending = false;
-                self.right.selected_total_size.clear_rx();
+            if !enabled {
+                panel.selected_total_size.clear_rx();
             }
-        }
-        if !self.size.folder_size_enabled {
-            self.right.selected_total_size.clear_rx();
         }
     }
 
     pub(crate) fn selected_total_size_status(&self) -> Option<String> {
-        let side = if self.is_dual_panel_mode() && self.active_panel == crate::DualPanelSide::Right
-        {
-            crate::DualPanelSide::Right
-        } else {
-            crate::DualPanelSide::Left
-        };
+        let side = self.active_side();
         self.selected_total_size_status_for(side)
     }
 
@@ -301,20 +221,13 @@ impl App {
         &self,
         side: crate::DualPanelSide,
     ) -> Option<String> {
-        let (selected_count, pending, bytes, items) = match side {
-            crate::DualPanelSide::Left => (
-                self.left.marked_indices.len(),
-                self.left.selected_total_size_pending,
-                self.left.selected_total_size_bytes,
-                self.left.selected_total_size_items,
-            ),
-            crate::DualPanelSide::Right => (
-                self.right.marked_indices.len(),
-                self.right.selected_total_size_pending,
-                self.right.selected_total_size_bytes,
-                self.right.selected_total_size_items,
-            ),
-        };
+        let panel = self.panel(side);
+        let (selected_count, pending, bytes, items) = (
+            panel.marked_indices.len(),
+            panel.selected_total_size_pending,
+            panel.selected_total_size_bytes,
+            panel.selected_total_size_items,
+        );
 
         if selected_count == 0 {
             return None;

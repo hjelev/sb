@@ -181,7 +181,7 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `Ctrl+e`: edit system clipboard text in `$EDITOR`
 - `v`: paste
 - `m`: move (cut+paste behavior) from internal clipboard
-- `d`: delete (with confirmation)
+- `d`: delete (with confirmation; `t` in the dialog moves to the trash instead)
 - `x`: toggle executable bit on selected file(s)
 - `p`: protect/unprotect file with `age` (`.age`)
 - `F2` or `r`: rename (or bulk rename with `vidir` when multiple are marked)

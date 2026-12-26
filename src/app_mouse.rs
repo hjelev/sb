@@ -647,17 +647,13 @@ impl App {
                     } else {
                         self.preview_scroll_down(1);
                     }
-                } else if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-                    if !self.right.entries.is_empty() {
-                        let max_idx = self.right.entries.len() - 1;
-                        let next = if scroll_up {
-                            self.right.selected_index.saturating_sub(1)
-                        } else {
-                            (self.right.selected_index + 1).min(max_idx)
-                        };
-                        self.right.selected_index = next;
-                        self.right.table_state.select(Some(next));
-                    }
+                } else if self.right_panel_active() {
+                    let from = self.right.selected_index;
+                    self.right.move_cursor_to(if scroll_up {
+                        from.saturating_sub(1)
+                    } else {
+                        from + 1
+                    });
                 } else {
                     let delta = if scroll_up { -1 } else { 1 };
                     self.move_selection_delta(delta);

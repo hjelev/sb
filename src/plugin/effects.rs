@@ -16,20 +16,8 @@ impl App {
     pub(crate) fn plugin_ctx(&self) -> PluginCtx {
         let cwd = self.active_panel_dir();
         let selected = self.active_selected_entry_path();
-        let on_right = self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right;
-        let panel = if on_right {
-            (&self.right, "right")
-        } else {
-            (&self.left, "left")
-        };
-        let mut files: Vec<PathBuf> = panel
-            .0
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| panel.0.marked_indices.contains(i))
-            .map(|(_, e)| e.path())
-            .collect();
+        let panel = self.active_panel_state();
+        let mut files: Vec<PathBuf> = panel.marked_entries().map(|e| e.path()).collect();
         if files.is_empty()
             && let Some(sel) = &selected
         {
@@ -39,7 +27,10 @@ impl App {
             cwd,
             selected,
             files,
-            panel: panel.1,
+            panel: match self.active_side() {
+                DualPanelSide::Left => "left",
+                DualPanelSide::Right => "right",
+            },
             prev_dir: None,
         }
     }
@@ -80,27 +71,21 @@ impl App {
                 }
             }
             PluginEffect::RefreshDir => {
-                if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+                if self.right_panel_active() {
                     self.refresh_right_panel_or_report();
                 } else {
                     self.refresh_entries_or_status();
                 }
             }
             PluginEffect::SelectName(name) => {
-                if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+                if self.right_panel_active() {
                     self.select_right_entry_named(&name);
                 } else {
                     self.select_entry_named(&name);
                 }
             }
             PluginEffect::MarkNames(names) => {
-                let on_right =
-                    self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right;
-                let panel = if on_right {
-                    &mut self.right
-                } else {
-                    &mut self.left
-                };
+                let panel = self.active_panel_state_mut();
                 for name in names {
                     if let Some(index) = panel
                         .entries
@@ -113,13 +98,7 @@ impl App {
                 self.start_selected_total_size_scan();
             }
             PluginEffect::ClearMarks => {
-                let on_right =
-                    self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right;
-                let panel = if on_right {
-                    &mut self.right
-                } else {
-                    &mut self.left
-                };
+                let panel = self.active_panel_state_mut();
                 panel.marked_indices.clear();
             }
             PluginEffect::ClipboardSet(paths) => {

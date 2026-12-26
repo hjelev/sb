@@ -399,10 +399,15 @@ impl App {
         self.enter_dir(DualPanelSide::Left, target, None);
     }
 
+    /// Whether actions apply to the right panel.
+    pub(crate) fn right_panel_active(&self) -> bool {
+        self.active_side() == DualPanelSide::Right
+    }
+
     /// The panel actions apply to: the right one only while it is active in
     /// dual-panel mode.
     pub(crate) fn active_panel_state(&self) -> &PanelState {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+        if self.right_panel_active() {
             &self.right
         } else {
             &self.left
@@ -410,7 +415,7 @@ impl App {
     }
 
     pub(crate) fn active_panel_state_mut(&mut self) -> &mut PanelState {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+        if self.right_panel_active() {
             &mut self.right
         } else {
             &mut self.left
@@ -471,25 +476,11 @@ impl App {
     }
 
     pub(crate) fn active_selected_entry_path(&self) -> Option<PathBuf> {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            self.right
-                .entries
-                .get(self.right.selected_index)
-                .map(|e| e.path())
-        } else {
-            self.left
-                .entries
-                .get(self.left.selected_index)
-                .map(|e| e.path())
-        }
+        self.active_panel_state().cursor_path()
     }
 
     pub(crate) fn active_entries_empty(&self) -> bool {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            self.right.entries.is_empty()
-        } else {
-            self.left.entries.is_empty()
-        }
+        self.active_panel_state().entries.is_empty()
     }
 
     pub(crate) fn try_enter_dir_on_active_panel(&mut self, target: PathBuf) {
@@ -498,26 +489,23 @@ impl App {
 
     /// Whether the folder-filter box currently applies to the left/main panel.
     pub(crate) fn folder_filter_on_left(&self) -> bool {
-        self.folder_filter_visible
-            && !(self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right)
+        self.folder_filter_visible && !(self.right_panel_active())
     }
 
     /// Whether the folder-filter box currently applies to the right panel.
     pub(crate) fn folder_filter_on_right(&self) -> bool {
-        self.folder_filter_visible
-            && self.is_dual_panel_mode()
-            && self.active_panel == DualPanelSide::Right
+        self.folder_filter_visible && self.right_panel_active()
     }
 
     /// Open the folder-filter box on the active panel, seeding it with the
     /// current filter pattern (if any) so it can be edited in place.
     pub(crate) fn begin_folder_filter(&mut self) {
-        let current = if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            self.right.folder_filter.as_ref().map(|f| f.pattern.clone())
-        } else {
-            self.left.folder_filter.as_ref().map(|f| f.pattern.clone())
-        }
-        .unwrap_or_default();
+        let current = self
+            .active_panel_state()
+            .folder_filter
+            .as_ref()
+            .map(|f| f.pattern.clone())
+            .unwrap_or_default();
         self.folder_filter_visible = true;
         self.begin_input_edit(AppMode::FolderFilter, current);
     }
@@ -541,7 +529,7 @@ impl App {
                 }
             }
         };
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+        if self.right_panel_active() {
             self.right.folder_filter = new_filter;
             self.refresh_active_filter();
         } else {
@@ -559,7 +547,7 @@ impl App {
         self.folder_filter_visible = false;
         self.clear_input_edit();
         self.mode = AppMode::Browsing;
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+        if self.right_panel_active() {
             if self.right.folder_filter.take().is_some() {
                 self.refresh_right_panel_or_report();
             }
@@ -799,7 +787,7 @@ impl App {
         let last_created = created.last().cloned();
         self.mode = AppMode::Browsing;
         self.clear_input_edit();
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+        if self.right_panel_active() {
             if !self.refresh_right_panel_or_status() {
                 return;
             }
@@ -901,39 +889,7 @@ impl App {
     }
 
     pub(crate) fn delete_targets(&self) -> Vec<PathBuf> {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
-            if !self.right.marked_indices.is_empty() {
-                self.right
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.right.marked_indices.contains(i))
-                    .map(|(_, e)| e.path())
-                    .collect()
-            } else {
-                self.right
-                    .entries
-                    .get(self.right.selected_index)
-                    .map(|e| e.path())
-                    .into_iter()
-                    .collect()
-            }
-        } else if !self.left.marked_indices.is_empty() {
-            self.left
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| self.left.marked_indices.contains(i))
-                .map(|(_, e)| e.path())
-                .collect()
-        } else {
-            self.left
-                .entries
-                .get(self.left.selected_index)
-                .map(|e| e.path())
-                .into_iter()
-                .collect()
-        }
+        self.active_panel_state().marked_or_cursor_paths()
     }
 
     pub(crate) fn begin_confirm_delete(&mut self) {
@@ -1049,6 +1005,7 @@ impl App {
                 self.confirm_delete.scroll_offset =
                     (self.confirm_delete.scroll_offset + 8).min(self.confirm_delete.max_offset);
             }
+            KeyCode::Char('t') => self.trash_selected_targets(),
             KeyCode::Enter | KeyCode::Char('y') => {
                 if key.code == KeyCode::Enter && self.confirm_delete.button_focus == 1 {
                     self.mode = AppMode::Browsing;
@@ -1280,6 +1237,37 @@ impl PanelState {
             path_at(&self.selected_index),
             self.marked_indices.iter().filter_map(path_at).collect(),
         )
+    }
+
+    /// Put the cursor on row `index`, or the last one if there are fewer.
+    pub(crate) fn move_cursor_to(&mut self, index: usize) {
+        if let Some(last) = self.entries.len().checked_sub(1) {
+            self.selected_index = index.min(last);
+            self.table_state.select(Some(self.selected_index));
+        }
+    }
+
+    pub(crate) fn cursor_path(&self) -> Option<PathBuf> {
+        self.entries.get(self.selected_index).map(|e| e.path())
+    }
+
+    /// The marked entries in list order.
+    pub(crate) fn marked_entries(&self) -> impl Iterator<Item = &fs::DirEntry> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.marked_indices.contains(i))
+            .map(|(_, e)| e)
+    }
+
+    /// What actions apply to: the marked entries, or else the one under the
+    /// cursor.
+    pub(crate) fn marked_or_cursor_paths(&self) -> Vec<PathBuf> {
+        if self.marked_indices.is_empty() {
+            self.cursor_path().into_iter().collect()
+        } else {
+            self.marked_entries().map(|e| e.path()).collect()
+        }
     }
 
     pub(crate) fn restore_cursor_and_marks(

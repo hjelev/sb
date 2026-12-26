@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
-use crate::{App, AppMode, DualPanelSide, EntryRenderConfig, SortMode};
+use crate::{App, AppMode, EntryRenderConfig, SortMode};
 
 impl App {
     pub(crate) fn sort_mode_options() -> [SortMode; 7] {
@@ -235,7 +235,7 @@ impl App {
         let options = Self::sort_mode_options();
         if let Some(mode) = options.get(self.sort_menu_selected).copied() {
             self.active_panel_state_mut().sort_mode = mode;
-            if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+            if self.right_panel_active() {
                 self.resort_right_panel();
             } else {
                 self.apply_sort_to_current_entries();

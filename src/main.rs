@@ -36,7 +36,6 @@ mod app_archive;
 mod app_core;
 mod app_delete;
 mod app_download;
-mod app_entry_iter;
 mod app_files;
 mod app_git;
 mod app_images;

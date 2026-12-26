@@ -139,7 +139,7 @@ impl App {
 
     pub(crate) fn set_status(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+        if self.right_panel_active() {
             self.right_status_message = msg;
         } else {
             self.status_message = msg;
@@ -150,7 +150,7 @@ impl App {
     /// older message is stale. Progress of a running copy/archive job (shown on
     /// the left) is kept.
     pub(crate) fn clear_status(&mut self) {
-        if self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right {
+        if self.right_panel_active() {
             self.right_status_message.clear();
         } else if self.copy.rx.is_none() && self.archive.rx.is_none() {
             self.status_message.clear();

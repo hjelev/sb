@@ -61,6 +61,16 @@ fn git_failure_reason(stdout: &str, stderr: &str) -> String {
         .unwrap_or_else(|| "no reason given".to_string())
 }
 
+/// Push an amended commit, unless that would overwrite somebody else's.
+const AMEND_PUSH_ARGS: &[&str] = &[
+    "-c",
+    "push.useForceIfIncludes=true",
+    "push",
+    "--force-with-lease",
+    "origin",
+    "HEAD",
+];
+
 impl App {
     pub(crate) fn pump_git_info(&mut self) {
         if let Some((path, info)) = pump_once(&mut self.git.info_rx) {
@@ -358,10 +368,14 @@ impl App {
 
         if failed_step.is_none() {
             if amend {
-                println!("$ git push origin HEAD -f");
+                // Refuses to overwrite commits others pushed meanwhile. The
+                // setting covers those already fetched; old gits ignore it.
+                println!("$ git push --force-with-lease origin HEAD");
                 push_forced = true;
-                if let Err(e) = git_step(&dir, &["push", "origin", "HEAD", "-f"]) {
-                    failed_step = Some(format!("git push -f failed: {e}"));
+                if let Err(e) = git_step(&dir, AMEND_PUSH_ARGS) {
+                    failed_step = Some(format!(
+                        "commit amended, but the remote has changed or refused the push: {e}"
+                    ));
                 }
             } else {
                 println!("$ git push origin HEAD");
@@ -413,7 +427,7 @@ impl App {
         if let Some(step) = failed_step {
             self.set_status(step);
         } else if push_forced {
-            self.set_status("amend commit pushed with -f");
+            self.set_status("amended commit pushed");
             if tag_requested {
                 let prefill = self
                     .latest_git_tag()
@@ -484,6 +498,43 @@ mod tests {
     use super::git_failure_reason;
     use crate::App;
     use crate::util::command::CommandBuilder;
+
+    #[test]
+    fn amend_push_keeps_commits_of_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |dir: &str, args: &[&str]| {
+            let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            all.extend(["-c", "commit.gpgsign=false"]);
+            all.extend(args);
+            let dir = tmp.path().join(dir);
+            CommandBuilder::git_command(&dir, &all)
+                .unwrap()
+                .status
+                .success()
+        };
+        let commit = |dir: &str, args: &[&str]| {
+            assert!(git(
+                dir,
+                &[&["commit", "-q", "--allow-empty", "-m", "x"], args].concat()
+            ));
+        };
+        assert!(git(".", &["init", "-q", "--bare", "-b", "main", "remote"]));
+        assert!(git(".", &["clone", "-q", "remote", "mine"]));
+        commit("mine", &[]);
+        // Also for a branch the remote doesn't have yet.
+        assert!(git("mine", super::AMEND_PUSH_ARGS));
+        commit("mine", &["--amend"]);
+        assert!(git("mine", super::AMEND_PUSH_ARGS));
+
+        assert!(git(".", &["clone", "-q", "remote", "other"]));
+        commit("other", &[]);
+        assert!(git("other", &["push", "-q", "origin", "HEAD"]));
+        commit("mine", &["--amend"]);
+        assert!(!git("mine", super::AMEND_PUSH_ARGS));
+        // Having fetched the other commit doesn't mean it may go.
+        assert!(git("mine", &["fetch", "-q"]));
+        assert!(!git("mine", super::AMEND_PUSH_ARGS));
+    }
 
     #[test]
     fn git_info_before_first_commit_and_after_touch() {

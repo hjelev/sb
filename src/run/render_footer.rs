@@ -9,24 +9,9 @@ pub(crate) fn render_footer(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
     let nf = app.nerd_font_active;
 
     // --- Footer ---
-    let (total_entries, selected_ordinal) =
-        if app.is_dual_panel_mode() && app.active_panel == crate::DualPanelSide::Right {
-            let total = app.right.entries.len();
-            let ord = if total == 0 {
-                0
-            } else {
-                app.right.selected_index.min(total - 1) + 1
-            };
-            (total, ord)
-        } else {
-            let total = app.left.entries.len();
-            let ord = if total == 0 {
-                0
-            } else {
-                app.left.selected_index.min(total - 1) + 1
-            };
-            (total, ord)
-        };
+    let panel = app.active_panel_state();
+    let total_entries = panel.entries.len();
+    let selected_ordinal = total_entries.min(panel.selected_index + 1);
     let ordinal_str = selected_ordinal.to_string();
     let total_str = total_entries.to_string();
 

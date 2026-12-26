@@ -394,7 +394,14 @@ where
         .border_type(BorderType::Rounded)
         .title(title)
         .title_style(Style::default().fg(theme.text_normal))
-        .border_style(Style::default().fg(theme.error));
+        .border_style(Style::default().fg(theme.error))
+        .title_bottom(
+            Line::from(Span::styled(
+                " y: delete for good   t: move to trash ",
+                Style::default().fg(theme.text_dim),
+            ))
+            .centered(),
+        );
     let inner = block.inner(confirm_area);
     f.render_widget(block, confirm_area);
 

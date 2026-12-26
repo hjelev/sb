@@ -244,7 +244,10 @@ function M.entry(ctx)
         want_tag = tag ~= nil and tag ~= ""
     end
 
-    local push = amend and "push origin HEAD -f" or "push origin HEAD"
+    -- Refuses to overwrite commits others pushed meanwhile.
+    local push = amend
+            and "-c push.useForceIfIncludes=true push --force-with-lease origin HEAD"
+        or "push origin HEAD"
     local retry = amend and "" or " || (git pull --rebase && git push origin HEAD)"
     local cmd = string.format(
         "set -e; git add --all && git commit -m %s%s && (git %s%s)",

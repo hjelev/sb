@@ -135,12 +135,11 @@ pub(crate) fn render_table(f: &mut Frame, app: &mut App, ctx: &RenderCtx) -> Tab
     };
     let date_rank_by_ts = &app.left.list_aggregates.date_rank_by_ts;
     let use_main_pill = true;
-    let left_pill_color =
-        if app.is_dual_panel_mode() && app.active_panel == crate::DualPanelSide::Right {
-            active_theme.bg_inactive_panel
-        } else {
-            active_theme.bg_selected
-        };
+    let left_pill_color = if app.right_panel_active() {
+        active_theme.bg_inactive_panel
+    } else {
+        active_theme.bg_selected
+    };
 
     // While typing in the folder-filter box the list has no focus, so don't
     // highlight a row; Down then visibly lands on the first match.

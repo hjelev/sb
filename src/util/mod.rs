@@ -11,4 +11,5 @@ pub mod mounts;
 pub mod signals;
 pub mod title;
 pub mod tmp;
+pub mod trash;
 pub mod tui;

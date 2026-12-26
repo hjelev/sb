@@ -427,7 +427,7 @@ pub fn render_help_overlay(
                 ),
                 (
                     format!("{} / Del", k(Action::Delete)),
-                    "Delete selected item(s)".to_string(),
+                    "Delete selected item(s), or move them to the trash".to_string(),
                 ),
                 (k(Action::ToggleExec), "Toggle executable flag".to_string()),
                 (k(Action::Zip), "Create or extract archive".to_string()),

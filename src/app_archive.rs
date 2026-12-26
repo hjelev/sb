@@ -139,7 +139,7 @@ impl App {
     }
 
     pub(crate) fn try_leave_archive(&mut self) -> bool {
-        if self.is_dual_panel_mode() && self.active_panel == crate::DualPanelSide::Right {
+        if self.right_panel_active() {
             let Some(mount_idx) = self
                 .archive_mounts
                 .iter()
@@ -226,39 +226,7 @@ impl App {
     }
 
     pub(crate) fn archive_targets(&self) -> Vec<PathBuf> {
-        if self.is_dual_panel_mode() && self.active_panel == crate::DualPanelSide::Right {
-            if !self.right.marked_indices.is_empty() {
-                self.right
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.right.marked_indices.contains(i))
-                    .map(|(_, e)| e.path())
-                    .collect()
-            } else {
-                self.right
-                    .entries
-                    .get(self.right.selected_index)
-                    .map(|e| e.path())
-                    .into_iter()
-                    .collect()
-            }
-        } else if !self.left.marked_indices.is_empty() {
-            self.left
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| self.left.marked_indices.contains(i))
-                .map(|(_, e)| e.path())
-                .collect()
-        } else {
-            self.left
-                .entries
-                .get(self.left.selected_index)
-                .map(|e| e.path())
-                .into_iter()
-                .collect()
-        }
+        self.active_panel_state().marked_or_cursor_paths()
     }
 
     pub(crate) fn run_zip_action(&mut self) {

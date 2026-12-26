@@ -6,7 +6,7 @@ use std::{
 
 use crate::util::background::{drain_channel, spawn_worker};
 use crate::util::tui::{self, ResumeMode};
-use crate::{App, AppMode, DualPanelSide, NotesLoadMsg};
+use crate::{App, AppMode, NotesLoadMsg};
 
 impl App {
     pub(crate) fn notes_file_path(dir: &Path) -> PathBuf {
@@ -121,27 +121,19 @@ impl App {
     }
 
     pub(crate) fn selected_note_targets(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let is_right = self.is_dual_panel_mode() && self.active_panel == DualPanelSide::Right;
-        if is_right {
-            if !self.right.marked_indices.is_empty() {
-                for idx in &self.right.marked_indices {
-                    if let Some(entry) = self.right.entries.get(*idx) {
-                        out.push(crate::util::classify::entry_name(entry));
-                    }
-                }
-            } else if let Some(entry) = self.right.entries.get(self.right.selected_index) {
-                out.push(crate::util::classify::entry_name(entry));
-            }
-        } else if !self.left.marked_indices.is_empty() {
-            for idx in &self.left.marked_indices {
-                if let Some(entry) = self.left.entries.get(*idx) {
-                    out.push(crate::util::classify::entry_name(entry));
-                }
-            }
-        } else if let Some(entry) = self.left.entries.get(self.left.selected_index) {
-            out.push(crate::util::classify::entry_name(entry));
-        }
+        let panel = self.active_panel_state();
+        let mut out: Vec<String> = if panel.marked_indices.is_empty() {
+            let current = panel.entries.get(panel.selected_index);
+            current
+                .map(crate::util::classify::entry_name)
+                .into_iter()
+                .collect()
+        } else {
+            panel
+                .marked_entries()
+                .map(crate::util::classify::entry_name)
+                .collect()
+        };
         out.sort();
         out.dedup();
         out

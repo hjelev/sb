@@ -30,14 +30,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_init_config() {
-        let config = init_config();
-        // Config should always be initialized with sensible defaults
-        assert_eq!(config.preview_line_limit, 1000);
-        assert_eq!(config.dir_list_limit, 10000);
-    }
-
-    #[test]
     fn test_init_current_dir() {
         let dir = init_current_dir();
         // Should successfully get current directory

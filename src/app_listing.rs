@@ -203,14 +203,14 @@ impl App {
         }
     }
 
-    fn panel(&self, side: DualPanelSide) -> &PanelState {
+    pub(crate) fn panel(&self, side: DualPanelSide) -> &PanelState {
         match side {
             DualPanelSide::Left => &self.left,
             DualPanelSide::Right => &self.right,
         }
     }
 
-    fn panel_mut(&mut self, side: DualPanelSide) -> &mut PanelState {
+    pub(crate) fn panel_mut(&mut self, side: DualPanelSide) -> &mut PanelState {
         match side {
             DualPanelSide::Left => &mut self.left,
             DualPanelSide::Right => &mut self.right,

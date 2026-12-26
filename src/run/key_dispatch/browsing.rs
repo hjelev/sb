@@ -51,30 +51,14 @@ pub(crate) fn handle_browsing_key(
             }
         }
         KeyCode::Char(' ') | KeyCode::Insert => {
-            if app.is_dual_panel_mode() && app.active_panel == crate::DualPanelSide::Right {
-                if !app.right.entries.is_empty() {
-                    if app.right.marked_indices.contains(&app.right.selected_index) {
-                        app.right.marked_indices.remove(&app.right.selected_index);
-                    } else {
-                        app.right.marked_indices.insert(app.right.selected_index);
-                    }
-                    app.start_selected_total_size_scan();
-                    if app.right.selected_index < app.right.entries.len() - 1 {
-                        app.right.selected_index += 1;
-                        app.right.table_state.select(Some(app.right.selected_index));
-                    }
+            let panel = app.active_panel_state_mut();
+            if !panel.entries.is_empty() {
+                let idx = panel.selected_index;
+                if !panel.marked_indices.remove(&idx) {
+                    panel.marked_indices.insert(idx);
                 }
-            } else if !app.left.entries.is_empty() {
-                if app.left.marked_indices.contains(&app.left.selected_index) {
-                    app.left.marked_indices.remove(&app.left.selected_index);
-                } else {
-                    app.left.marked_indices.insert(app.left.selected_index);
-                }
+                panel.move_cursor_to(idx + 1);
                 app.start_selected_total_size_scan();
-                if app.left.selected_index < app.left.entries.len() - 1 {
-                    app.left.selected_index += 1;
-                    app.left.table_state.select(Some(app.left.selected_index));
-                }
             }
         }
         KeyCode::Char(c @ '0'..='9') => {
@@ -95,51 +79,33 @@ pub(crate) fn handle_browsing_key(
         KeyCode::PageUp => {
             if app.preview_focus_is_preview() {
                 app.preview_scroll_up(app.preview_page_step());
-            } else if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
-                app.right.selected_index = app.right.selected_index.saturating_sub(app.page_size);
-                app.right.table_state.select(Some(app.right.selected_index));
             } else {
-                app.left.selected_index = app.left.selected_index.saturating_sub(app.page_size);
-                app.left.table_state.select(Some(app.left.selected_index));
+                let step = app.page_size;
+                let panel = app.active_panel_state_mut();
+                panel.move_cursor_to(panel.selected_index.saturating_sub(step));
             }
         }
         KeyCode::PageDown => {
             if app.preview_focus_is_preview() {
                 app.preview_scroll_down(app.preview_page_step());
-            } else if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
-                if !app.right.entries.is_empty() {
-                    app.right.selected_index =
-                        (app.right.selected_index + app.page_size).min(app.right.entries.len() - 1);
-                    app.right.table_state.select(Some(app.right.selected_index));
-                }
-            } else if !app.left.entries.is_empty() {
-                app.left.selected_index =
-                    (app.left.selected_index + app.page_size).min(app.left.entries.len() - 1);
-                app.left.table_state.select(Some(app.left.selected_index));
+            } else {
+                let step = app.page_size;
+                let panel = app.active_panel_state_mut();
+                panel.move_cursor_to(panel.selected_index + step);
             }
         }
         KeyCode::Home => {
             if app.preview_focus_is_preview() {
                 app.preview.scroll_offset = 0;
-            } else if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
-                app.right.selected_index = 0;
-                app.right.table_state.select(Some(0));
             } else {
-                app.left.selected_index = 0;
-                app.left.table_state.select(Some(0));
+                app.active_panel_state_mut().move_cursor_to(0);
             }
         }
         KeyCode::End => {
             if app.preview_focus_is_preview() {
                 app.preview.scroll_offset = app.preview_max_scroll();
-            } else if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
-                if !app.right.entries.is_empty() {
-                    app.right.selected_index = app.right.entries.len() - 1;
-                    app.right.table_state.select(Some(app.right.selected_index));
-                }
-            } else if !app.left.entries.is_empty() {
-                app.left.selected_index = app.left.entries.len() - 1;
-                app.left.table_state.select(Some(app.left.selected_index));
+            } else {
+                app.active_panel_state_mut().move_cursor_to(usize::MAX);
             }
         }
         // Sideways scroll of the preview: plain arrows while the preview
@@ -155,7 +121,7 @@ pub(crate) fn handle_browsing_key(
             }
         }
         KeyCode::Left | KeyCode::Backspace => {
-            if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
+            if app.right_panel_active() {
                 if !app.try_leave_archive()
                     && !app.try_leave_ssh_mount()
                     && let Some(parent) = app.right.dir.parent()
@@ -285,20 +251,12 @@ fn dispatch_action(
         }
         Action::GitLog => return handle_git_log_key(terminal, app),
         Action::MarkAll => {
-            if app.is_dual_panel_mode() && app.active_panel == crate::DualPanelSide::Right {
-                if !app.right.entries.is_empty() {
-                    if app.right.marked_indices.len() == app.right.entries.len() {
-                        app.right.marked_indices.clear();
-                    } else {
-                        app.right.marked_indices = (0..app.right.entries.len()).collect();
-                    }
-                    app.start_selected_total_size_scan();
-                }
-            } else if !app.left.entries.is_empty() {
-                if app.left.marked_indices.len() == app.left.entries.len() {
-                    app.left.marked_indices.clear();
+            let panel = app.active_panel_state_mut();
+            if !panel.entries.is_empty() {
+                if panel.marked_indices.len() == panel.entries.len() {
+                    panel.marked_indices.clear();
                 } else {
-                    app.left.marked_indices = (0..app.left.entries.len()).collect();
+                    panel.marked_indices = (0..panel.entries.len()).collect();
                 }
                 app.start_selected_total_size_scan();
             }
@@ -659,11 +617,7 @@ fn handle_vertical_move_key(
     // With the folder-filter box open and focus on the list, pressing Up
     // at the top row returns keyboard focus to the box.
     if key.code == KeyCode::Up && app.folder_filter_visible {
-        let at_top = if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
-            app.right.selected_index == 0
-        } else {
-            app.left.selected_index == 0
-        };
+        let at_top = app.active_panel_state().selected_index == 0;
         if at_top {
             app.mode = AppMode::FolderFilter;
             app.input_cursor = app.input_buffer.chars().count();
@@ -679,20 +633,18 @@ fn handle_vertical_move_key(
         return Ok(KeyDispatchOutcome::ContinueLoop);
     }
 
-    if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
+    if app.right_panel_active() {
         if app.right.entries.is_empty() {
             return Ok(KeyDispatchOutcome::ContinueLoop);
         }
 
         let steps = coalesce_repeats(key, deferred)?;
-        let max_idx = app.right.entries.len().saturating_sub(1);
-        let next_idx = if key.code == KeyCode::Up {
-            app.right.selected_index.saturating_sub(steps)
+        let from = app.right.selected_index;
+        app.right.move_cursor_to(if key.code == KeyCode::Up {
+            from.saturating_sub(steps)
         } else {
-            (app.right.selected_index + steps).min(max_idx)
-        };
-        app.right.selected_index = next_idx;
-        app.right.table_state.select(Some(next_idx));
+            from + steps
+        });
         return Ok(KeyDispatchOutcome::ContinueLoop);
     }
 
@@ -712,15 +664,8 @@ fn handle_enter_or_right(
     key: KeyEvent,
 ) -> io::Result<KeyDispatchOutcome> {
     // Right in the right panel only navigates into directories; Enter opens everything.
-    if key.code == KeyCode::Right
-        && app.is_dual_panel_mode()
-        && app.active_panel == DualPanelSide::Right
-    {
-        if let Some(selected_path) = app
-            .right
-            .entries
-            .get(app.right.selected_index)
-            .map(|e| e.path())
+    if key.code == KeyCode::Right && app.right_panel_active() {
+        if let Some(selected_path) = app.right.cursor_path()
             && app.right.cursor_on_dir()
         {
             app.try_enter_dir_on_active_panel(selected_path);
@@ -728,17 +673,7 @@ fn handle_enter_or_right(
         return Ok(KeyDispatchOutcome::ContinueLoop);
     }
 
-    let selected_path = if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
-        app.right
-            .entries
-            .get(app.right.selected_index)
-            .map(|e| e.path())
-    } else {
-        app.left
-            .entries
-            .get(app.left.selected_index)
-            .map(|e| e.path())
-    };
+    let selected_path = app.active_selected_entry_path();
 
     if let Some(selected_path) = selected_path {
         if app.active_panel_state().cursor_on_dir() {

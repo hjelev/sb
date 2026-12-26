@@ -10,9 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Quitting while files are being copied, moved, zipped, extracted, downloaded or deleted asks first. The dialog can also stop the job without quitting.
+- `t` in the delete dialog moves the items to the trash, from where a file manager can restore them. Not available on remotes and in archives.
 
 ### Changed
 
+- Git: pushing an amended commit no longer overwrites commits somebody else pushed meanwhile (`--force-with-lease` instead of `-f`). A `git-commit` plugin already installed keeps its own code: delete `git-commit.lua` from the plugins folder and copy the new one from `examples/plugins` to get this there.
 - Files being copied and archives being extracted get their name only once complete. Stopping a job, or closing the terminal, removes what is unfinished instead of leaving a cut-off file that looks whole.
 - Large files moved to another filesystem are removed from the source in the background.
 

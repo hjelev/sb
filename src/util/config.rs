@@ -3,7 +3,6 @@
 //! Parses environment variables and provides a singleton configuration struct
 //! used throughout the application. This replaces scattered env reads throughout
 //! the codebase.
-#![allow(dead_code)]
 
 use std::env;
 
@@ -23,27 +22,6 @@ pub struct AppConfig {
 
     /// Show file-type icons in list view (via TERMINAL_ICONS; defaults to true)
     pub show_icons: bool,
-
-    /// Editor command for opening files (via EDITOR; fallback: "nano")
-    pub editor: String,
-
-    /// Maximum preview lines to render (default: 1000)
-    pub preview_line_limit: usize,
-
-    /// Maximum files to list in a directory (default: 10000)
-    pub dir_list_limit: usize,
-
-    /// File size threshold for binary detection (default: 10*1024*1024 bytes = 10 MB)
-    pub binary_threshold: u64,
-
-    /// Search candidate limit (default: 5000)
-    pub search_candidate_limit: usize,
-
-    /// Search content lines limit (default: 500)
-    pub search_content_line_limit: usize,
-
-    /// Database preview row limit (default: 1000)
-    pub db_preview_row_limit: usize,
 }
 
 impl AppConfig {
@@ -58,13 +36,6 @@ impl AppConfig {
                 .unwrap_or(false),
             no_color: env_flag_true(&["NO_COLOR"]),
             show_icons: env::var("TERMINAL_ICONS").map(|v| v != "0").unwrap_or(true),
-            editor: crate::util::command::editor_command(),
-            preview_line_limit: 1000,
-            dir_list_limit: 10000,
-            binary_threshold: 10 * 1024 * 1024,
-            search_candidate_limit: 5000,
-            search_content_line_limit: 500,
-            db_preview_row_limit: 1000,
         }
     }
 }
@@ -532,15 +503,6 @@ mod tests {
         let cfg = SbPersistConfig::load_from(&path).unwrap();
         assert!(cfg.hide_notes);
         assert_eq!(cfg.ai_api_keys["groq"], "secret");
-    }
-
-    #[test]
-    fn test_config_from_env_defaults() {
-        let config = AppConfig::from_env();
-        // These values should always be present even if env vars are unset
-        assert_eq!(config.preview_line_limit, 1000);
-        assert_eq!(config.dir_list_limit, 10000);
-        assert_eq!(config.binary_threshold, 10 * 1024 * 1024);
     }
 
     #[test]
