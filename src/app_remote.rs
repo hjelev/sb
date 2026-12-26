@@ -28,7 +28,8 @@ const REMOTE_MOUNT_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// The command mounting `mount`; unless `interactive`, one that fails instead
 /// of asking anything. ssh logs its errors to `log`, as sshfs discards them.
-fn remote_mount_command(mount: &SshMount, is_ssh: bool, interactive: bool, log: &Path) -> Command {
+fn remote_mount_command(mount: &SshMount, interactive: bool, log: &Path) -> Command {
+    let is_ssh = mount.is_ssh;
     let mut cmd = Command::new(if is_ssh { "sshfs" } else { "rclone" });
     // The alias, not the parsed host name: ssh then applies everything
     // configured for the host (user, port, keys, jump hosts, ...).
@@ -390,13 +391,10 @@ impl App {
         let alias = entry.alias().to_string();
         let return_dir = self.active_panel_dir();
         self.mode = AppMode::Browsing;
-        if let Some(mount) = self
-            .remote
-            .ssh_mounts
-            .iter_mut()
-            .find(|m| m.host_alias == alias)
-        {
-            mount.return_dir = return_dir;
+        if let Some(mount) = self.remote.ssh_mounts.iter_mut().find(|m| m.is_of(entry)) {
+            if !return_dir.starts_with(&mount.mount_path) {
+                mount.return_dir = return_dir;
+            }
             let mount_path = mount.mount_path.clone();
             self.try_enter_dir_on_active_panel(mount_path);
             return Ok(false);
@@ -422,23 +420,25 @@ impl App {
         // From here on every way out of sb unmounts it.
         crate::util::cleanup::register_mount(&mount_path);
         let mount = SshMount {
-            host_alias: alias.clone(),
+            is_ssh,
+            host_alias: alias,
             mount_path,
             return_dir,
             remote_label,
             remote_root: remote_root.to_string(),
             remote_os_icon: None,
         };
-        if self.remote.login_needed.take().as_ref() == Some(&alias) {
-            self.login_to_remote(mount, is_ssh)?;
+        let login_needed = self.remote.login_needed.take();
+        if login_needed.is_some_and(|needed| mount.is_of(&needed)) {
+            self.login_to_remote(mount, entry.clone())?;
             return Ok(true);
         }
-        self.start_remote_job(mount, is_ssh, false);
+        self.start_remote_job(mount, entry.clone(), false);
         Ok(false)
     }
 
     /// Mount (unless `already_mounted`) and check the mount on a worker thread.
-    fn start_remote_job(&mut self, mount: SshMount, is_ssh: bool, already_mounted: bool) {
+    fn start_remote_job(&mut self, mount: SshMount, entry: RemoteEntry, already_mounted: bool) {
         self.set_status(format!("connecting to {}...", mount.host_alias));
         let cancel = Arc::new(AtomicBool::new(false));
         let icon_color = ui::theme::theme_spec(self.active_theme).icon_os;
@@ -450,7 +450,7 @@ impl App {
                 Ok(())
             } else {
                 with_mount_log(|log| {
-                    let cmd = remote_mount_command(&target, is_ssh, false, log);
+                    let cmd = remote_mount_command(&target, false, log);
                     run_mount_tool(cmd, log, &worker_cancel)
                 })
                 .unwrap_or_else(|e| Err(RemoteMountError::Failed(e.to_string())))
@@ -463,7 +463,8 @@ impl App {
             let _ = tx.send(RemoteMountMsg::Finished(result));
             if mounted {
                 let icon = ui::icons::remote_os_nerd_icon(&path).or_else(|| {
-                    is_ssh
+                    target
+                        .is_ssh
                         .then(|| ssh_remote_os_icon(&target.host_alias))
                         .flatten()
                 });
@@ -474,7 +475,7 @@ impl App {
         });
         self.remote.job = Some(RemoteMountJob {
             mount,
-            is_ssh,
+            entry,
             cancel,
             rx,
         });
@@ -482,7 +483,7 @@ impl App {
 
     /// Mount on the plain terminal, where ssh can ask for a password or about
     /// an unknown host key.
-    fn login_to_remote(&mut self, mount: SshMount, is_ssh: bool) -> io::Result<()> {
+    fn login_to_remote(&mut self, mount: SshMount, entry: RemoteEntry) -> io::Result<()> {
         // Not println!, which panics if the terminal is closed meanwhile.
         let say = |text: &str| {
             let _ = io::stdout().write_all(text.as_bytes());
@@ -492,7 +493,7 @@ impl App {
             let _tui = tui::suspend(ResumeMode::Plain)?;
             say(&format!("Connecting to {}...\n", mount.host_alias));
             let result = with_mount_log(|log| {
-                let result = match remote_mount_command(&mount, is_ssh, true, log).status() {
+                let result = match remote_mount_command(&mount, true, log).status() {
                     Ok(status) if status.success() => Ok(()),
                     Ok(_) => Err("login failed".to_string()),
                     Err(e) => Err(e.to_string()),
@@ -511,7 +512,7 @@ impl App {
             result
         };
         match result {
-            Ok(()) => self.start_remote_job(mount, is_ssh, true),
+            Ok(()) => self.start_remote_job(mount, entry, true),
             Err(e) => {
                 discard_mount_dir(&mount.mount_path);
                 self.set_status(format!("failed to mount {}: {e}", mount.host_alias));
@@ -566,13 +567,13 @@ impl App {
                 }
             }
             Err(RemoteMountError::LoginNeeded) if user_waits => {
-                self.login_to_remote(job.mount, job.is_ssh)?;
+                self.login_to_remote(job.mount, job.entry)?;
                 return Ok(true);
             }
             Err(RemoteMountError::LoginNeeded) => {
                 discard_mount_dir(&job.mount.mount_path);
                 self.set_status(format!("{alias} asks for a login, open it again with S"));
-                self.remote.login_needed = Some(alias);
+                self.remote.login_needed = Some(job.entry);
             }
             Err(RemoteMountError::Failed(e)) => {
                 discard_mount_dir(&job.mount.mount_path);
@@ -596,20 +597,15 @@ impl App {
         discard_mount_dir(&job.mount.mount_path);
     }
 
+    /// Go back from the top folder of a mount to where it was opened. The
+    /// mount stays, shown as mounted in the S picker.
     pub(crate) fn try_leave_ssh_mount(&mut self) -> bool {
-        // Check if we are at the mount root (not just a subdir) — only intercept at the boundary
-        let mount_idx = self
-            .remote
-            .ssh_mounts
-            .iter()
-            .rposition(|m| self.left.dir == m.mount_path);
-        let Some(idx) = mount_idx else { return false };
-        self.remember_current_selection();
-        let return_dir = self.remote.ssh_mounts[idx].return_dir.clone();
-        // Navigate back without unmounting — mount stays active, shown as mounted in S picker
-        self.left.dir = return_dir;
-        self.clear_status();
-        self.refresh_entries_or_status();
+        let dir = self.active_panel_dir();
+        let Some(mount) = self.remote.ssh_mounts.iter().find(|m| m.mount_path == dir) else {
+            return false;
+        };
+        let return_dir = mount.return_dir.clone();
+        self.try_enter_dir_on_active_panel(return_dir);
         true
     }
 
@@ -631,12 +627,12 @@ impl App {
     }
 
     /// Also cancels a connection still being made.
-    pub(crate) fn unmount_ssh_mount_by_alias(&mut self, alias: &str) -> io::Result<()> {
+    pub(crate) fn unmount_remote(&mut self, entry: &RemoteEntry) -> io::Result<()> {
         if self
             .remote
             .job
             .as_ref()
-            .is_some_and(|job| job.mount.host_alias == alias)
+            .is_some_and(|job| job.mount.is_of(entry))
         {
             self.cancel_remote_job();
             return Ok(());
@@ -645,7 +641,7 @@ impl App {
             .remote
             .ssh_mounts
             .iter()
-            .rposition(|m| m.host_alias == alias)
+            .rposition(|m| m.is_of(entry))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not mounted"))?;
 
         let mount_path = self.remote.ssh_mounts[idx].mount_path.clone();
@@ -706,8 +702,9 @@ impl App {
 mod tests {
     use super::*;
 
-    fn mount() -> SshMount {
+    fn mount(is_ssh: bool) -> SshMount {
         SshMount {
+            is_ssh,
             host_alias: "box".to_string(),
             mount_path: PathBuf::from("/m"),
             return_dir: PathBuf::from("/"),
@@ -718,11 +715,27 @@ mod tests {
     }
 
     #[test]
+    fn same_named_remotes_are_told_apart() {
+        let ssh = RemoteEntry::Ssh(SshHost {
+            alias: "box".to_string(),
+            hostname: String::new(),
+            user: None,
+            port: None,
+        });
+        let rclone = RemoteEntry::Rclone {
+            name: "box".to_string(),
+            rtype: String::new(),
+        };
+        assert!(mount(true).is_of(&ssh) && !mount(true).is_of(&rclone));
+        assert!(mount(false).is_of(&rclone) && !mount(false).is_of(&ssh));
+    }
+
+    #[test]
     fn only_background_mounts_refuse_prompts() {
         let args = |is_ssh, interactive| {
             format!(
                 "{:?}",
-                remote_mount_command(&mount(), is_ssh, interactive, Path::new("/t/a b"))
+                remote_mount_command(&mount(is_ssh), interactive, Path::new("/t/a b"))
             )
         };
         assert!(args(true, false).contains("BatchMode=yes"));

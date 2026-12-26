@@ -21,7 +21,7 @@ use render_types::*;
 use render_util::*;
 
 use std::{
-    collections::HashSet,
+    collections::VecDeque,
     env,
     io::{self, Stdout},
     time::Duration,

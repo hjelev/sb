@@ -34,6 +34,7 @@ use std::{
 mod app_ai;
 mod app_archive;
 mod app_core;
+mod app_delete;
 mod app_download;
 mod app_entry_iter;
 mod app_files;
@@ -370,7 +371,7 @@ struct RemoteState {
     icon_rx: Option<Receiver<RemoteMountMsg>>,
     /// Remote whose background connection failed for want of a login; opening
     /// it again asks for it right away.
-    login_needed: Option<String>,
+    login_needed: Option<RemoteEntry>,
     entries: Vec<RemoteEntry>,
     picker_selection: usize,
 }
@@ -517,6 +518,7 @@ struct App {
     /// Delete-confirmation overlay: captured targets, scroll, and button focus
     /// (including the bookmark-delete variant).
     confirm_delete: ConfirmDeleteState,
+    delete: app_delete::DeleteOperation,
     /// Help overlay scroll + logo-image render state.
     help: HelpState,
     confirm_integration_install_button_focus: u8,

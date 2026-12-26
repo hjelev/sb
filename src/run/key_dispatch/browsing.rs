@@ -13,7 +13,7 @@ pub(crate) fn handle_browsing_key(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
     key: KeyEvent,
-    deferred_key: &mut Option<KeyEvent>,
+    deferred: &mut VecDeque<Event>,
 ) -> io::Result<KeyDispatchOutcome> {
     match key.code {
         KeyCode::Esc if app.folder_filter_visible => {
@@ -91,7 +91,7 @@ pub(crate) fn handle_browsing_key(
                 app.try_enter_dir_on_active_panel(path);
             }
         }
-        KeyCode::Up | KeyCode::Down => return handle_vertical_move_key(app, key, deferred_key),
+        KeyCode::Up | KeyCode::Down => return handle_vertical_move_key(app, key, deferred),
         KeyCode::PageUp => {
             if app.preview_focus_is_preview() {
                 app.preview_scroll_up(app.preview_page_step());
@@ -157,6 +157,7 @@ pub(crate) fn handle_browsing_key(
         KeyCode::Left | KeyCode::Backspace => {
             if app.is_dual_panel_mode() && app.active_panel == DualPanelSide::Right {
                 if !app.try_leave_archive()
+                    && !app.try_leave_ssh_mount()
                     && let Some(parent) = app.right.dir.parent()
                 {
                     let parent = parent.to_path_buf();
@@ -631,10 +632,29 @@ fn handle_git_log_key(
     Ok(KeyDispatchOutcome::Ok)
 }
 
+/// How often `key` was pressed in a row: takes its queued repeats, and defers
+/// the event that ends them.
+fn coalesce_repeats(key: KeyEvent, deferred: &mut VecDeque<Event>) -> io::Result<usize> {
+    let mut steps = 1;
+    while steps < 32 && deferred.is_empty() && event::poll(Duration::from_millis(0))? {
+        match event::read()? {
+            Event::Key(next)
+                if next.code == key.code
+                    && next.modifiers == key.modifiers
+                    && next.kind == key.kind =>
+            {
+                steps += 1;
+            }
+            other => deferred.push_back(other),
+        }
+    }
+    Ok(steps)
+}
+
 fn handle_vertical_move_key(
     app: &mut App,
     key: KeyEvent,
-    deferred_key: &mut Option<KeyEvent>,
+    deferred: &mut VecDeque<Event>,
 ) -> io::Result<KeyDispatchOutcome> {
     // With the folder-filter box open and focus on the list, pressing Up
     // at the top row returns keyboard focus to the box.
@@ -664,24 +684,7 @@ fn handle_vertical_move_key(
             return Ok(KeyDispatchOutcome::ContinueLoop);
         }
 
-        let mut steps: usize = 1;
-        while steps < 32 && event::poll(Duration::from_millis(0))? {
-            match event::read()? {
-                Event::Key(next)
-                    if next.code == key.code
-                        && next.modifiers == key.modifiers
-                        && next.kind == key.kind =>
-                {
-                    steps += 1;
-                }
-                Event::Key(next) => {
-                    *deferred_key = Some(next);
-                    break;
-                }
-                _ => {}
-            }
-        }
-
+        let steps = coalesce_repeats(key, deferred)?;
         let max_idx = app.right.entries.len().saturating_sub(1);
         let next_idx = if key.code == KeyCode::Up {
             app.right.selected_index.saturating_sub(steps)
@@ -693,24 +696,7 @@ fn handle_vertical_move_key(
         return Ok(KeyDispatchOutcome::ContinueLoop);
     }
 
-    let mut steps: usize = 1;
-    while steps < 32 && event::poll(Duration::from_millis(0))? {
-        match event::read()? {
-            Event::Key(next)
-                if next.code == key.code
-                    && next.modifiers == key.modifiers
-                    && next.kind == key.kind =>
-            {
-                steps += 1;
-            }
-            Event::Key(next) => {
-                *deferred_key = Some(next);
-                break;
-            }
-            _ => {}
-        }
-    }
-
+    let steps = coalesce_repeats(key, deferred)?;
     let delta = if key.code == KeyCode::Up {
         -(steps as isize)
     } else {

@@ -1,11 +1,4 @@
 use super::*;
-fn unmount_remote(app: &mut App, alias: &str) {
-    match app.unmount_ssh_mount_by_alias(alias) {
-        Ok(()) => app.set_status(format!("unmounted {alias}")),
-        Err(e) => app.set_status(format!("unmount failed for {alias}: {e}")),
-    }
-}
-
 pub(crate) fn handle_ssh_picker_key(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
@@ -70,11 +63,12 @@ pub(crate) fn handle_ssh_picker_key(
         KeyCode::Char('u') | KeyCode::Delete => {
             if let Some(entry) = app.remote.entries.get(app.remote.picker_selection).cloned() {
                 match entry {
-                    RemoteEntry::Ssh(host) => {
-                        unmount_remote(app, &host.alias);
-                    }
-                    RemoteEntry::Rclone { name, .. } => {
-                        unmount_remote(app, &name);
+                    entry @ (RemoteEntry::Ssh(_) | RemoteEntry::Rclone { .. }) => {
+                        let alias = entry.alias();
+                        match app.unmount_remote(&entry) {
+                            Ok(()) => app.set_status(format!("unmounted {alias}")),
+                            Err(e) => app.set_status(format!("unmount failed for {alias}: {e}")),
+                        }
                     }
                     RemoteEntry::ArchiveMount {
                         mount_path,

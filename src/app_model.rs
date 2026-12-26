@@ -142,12 +142,24 @@ impl RemoteEntry {
 
 #[derive(Clone)]
 pub(crate) struct SshMount {
+    /// An SSH host; otherwise an rclone remote, which may have the same name.
+    pub(crate) is_ssh: bool,
     pub(crate) host_alias: String,
     pub(crate) mount_path: PathBuf,
     pub(crate) return_dir: PathBuf,
     pub(crate) remote_label: String,
     pub(crate) remote_root: String,
     pub(crate) remote_os_icon: Option<(&'static str, Color)>,
+}
+
+impl SshMount {
+    pub(crate) fn is_of(&self, entry: &RemoteEntry) -> bool {
+        match entry {
+            RemoteEntry::Ssh(host) => self.is_ssh && self.host_alias == host.alias,
+            RemoteEntry::Rclone { name, .. } => !self.is_ssh && self.host_alias == *name,
+            RemoteEntry::ArchiveMount { .. } | RemoteEntry::LocalMount { .. } => false,
+        }
+    }
 }
 
 /// Why a remote could not be mounted in the background.
@@ -166,7 +178,7 @@ pub(crate) enum RemoteMountMsg {
 /// A remote being connected to in the background.
 pub(crate) struct RemoteMountJob {
     pub(crate) mount: SshMount,
-    pub(crate) is_ssh: bool,
+    pub(crate) entry: RemoteEntry,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) rx: Receiver<RemoteMountMsg>,
 }

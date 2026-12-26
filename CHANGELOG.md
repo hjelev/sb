@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Quitting while files are being copied, moved, zipped, extracted or downloaded asks first. The dialog can also stop the job without quitting.
+- Quitting while files are being copied, moved, zipped, extracted, downloaded or deleted asks first. The dialog can also stop the job without quitting.
 
 ### Changed
 
@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Protecting a link with `age` is refused. It replaced only the link, reported success and left the file it points to readable.
 - Moving many items no longer freezes sb.
 - Git: a repository without commits is no longer reported as "not a git repository", so the first commit can be made from sb, and a file that was only touched no longer shows the repository as changed.
+- Deleting large or remote folders no longer freezes sb.
+- An SSH host and an rclone remote with the same name are no longer mixed up when opening or unmounting one of them.
+- Dual panel: going up from the top folder of an SSH/rclone mount in the right panel returns to where the mount was opened.
+- Plugins: `sb.spawn` calls back when the command ends, even if it left a process running in the background. It used to wait for that too, ignoring the timeout.
+- Keys pressed and clicks made while scrolling are no longer lost.
+- Built-in search ignores case for all letters, not only English ones.
 
 ## [0.14.1] - 2026-12-25
 

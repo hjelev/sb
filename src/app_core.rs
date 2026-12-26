@@ -87,6 +87,7 @@ impl App {
             },
             integration: IntegrationUiState::default(),
             confirm_delete: ConfirmDeleteState::default(),
+            delete: Default::default(),
             help: HelpState::default(),
             confirm_integration_install_button_focus: 0,
             git: GitInfoState::default(),
@@ -288,6 +289,7 @@ impl App {
         self.copy.rx.is_some()
             || self.copy.total_rx.is_some()
             || !self.transfer.paste_queue.is_empty()
+            || self.delete.rx.is_some()
             || self.archive.rx.is_some()
             || self.archive.extract_rx.is_some()
             || self.left.pending_listing.is_some()
@@ -935,6 +937,10 @@ impl App {
     }
 
     pub(crate) fn begin_confirm_delete(&mut self) {
+        if self.delete.rx.is_some() {
+            self.set_status("still deleting other items");
+            return;
+        }
         // Stat the targets once here; the dialog is redrawn every frame and
         // must not touch the filesystem while rendering.
         self.confirm_delete.targets = self
@@ -950,30 +956,6 @@ impl App {
         self.confirm_delete.max_offset = 0;
         self.confirm_delete.button_focus = 0;
         self.mode = AppMode::ConfirmDelete;
-    }
-
-    pub(crate) fn confirm_delete_selected_targets(&mut self) {
-        // Delete exactly what the dialog listed, not the current selection.
-        let to_delete = std::mem::take(&mut self.confirm_delete.targets);
-        let mut failed = 0usize;
-        let mut first_err: Option<String> = None;
-        for target in to_delete {
-            if let Err(e) = crate::util::fsops::remove_entry(&target.path) {
-                failed += 1;
-                first_err.get_or_insert_with(|| {
-                    format!("{}: {e}", crate::util::classify::display_name(&target.path))
-                });
-            }
-        }
-        self.mode = AppMode::Browsing;
-        self.clear_status();
-        self.refresh_active_panel_entries_or_status();
-        self.sync_inactive_panel_if_same_dir();
-        // Surface delete failures (e.g. permission denied) instead of silently
-        // leaving the item in place; this status takes priority over refresh's.
-        if let Some(err) = first_err {
-            self.set_status(format!("delete failed for {} item(s): {}", failed, err));
-        }
     }
 
     pub(crate) fn cancel_integration_install_prompt(&mut self) {

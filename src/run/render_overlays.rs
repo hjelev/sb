@@ -450,7 +450,11 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
         let area = f.area();
         let lines = [
             format!("Still {}.", app.running_jobs().join(", ")),
-            "Stopping removes unfinished files.".to_string(),
+            if app.running_jobs() == ["deleting"] {
+                "What is already deleted stays deleted.".to_string()
+            } else {
+                "Stopping removes unfinished files.".to_string()
+            },
             String::new(),
             "y = stop and quit".to_string(),
             "s = stop, but stay in sb".to_string(),

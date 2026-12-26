@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::{
     env, fs,
     io::{self, Stdout},
@@ -35,7 +36,7 @@ pub(crate) fn handle_app_key_event(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
     key: KeyEvent,
-    deferred_key: &mut Option<KeyEvent>,
+    deferred: &mut VecDeque<Event>,
 ) -> io::Result<KeyDispatchOutcome> {
-    key_dispatch_body::handle_app_key_event_body(terminal, app, key, deferred_key)
+    key_dispatch_body::handle_app_key_event_body(terminal, app, key, deferred)
 }

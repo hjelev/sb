@@ -707,17 +707,11 @@ pub(crate) fn render_ssh_picker_overlay(
             Style::default().fg(active_theme.error),
         )));
     } else {
-        let mounted_aliases: HashSet<String> = app
-            .remote
-            .ssh_mounts
-            .iter()
-            .map(|m| m.host_alias.clone())
-            .collect();
         for (i, entry) in app.remote.entries.iter().enumerate() {
             let is_selected = i == app.remote.picker_selection;
             let is_mounted = match entry {
                 RemoteEntry::ArchiveMount { .. } | RemoteEntry::LocalMount { .. } => true,
-                _ => mounted_aliases.contains(entry.alias()),
+                _ => app.remote.ssh_mounts.iter().any(|m| m.is_of(entry)),
             };
             let mount_tag = if is_mounted { "  \u{25cf} mounted" } else { "" };
             let (type_tag, detail) = match entry {

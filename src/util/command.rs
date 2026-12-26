@@ -224,20 +224,39 @@ impl Default for CaptureLimits<'_> {
 }
 
 /// Read `pipe` to the end, or until `max_lines` newlines / `max_bytes` bytes
-/// have arrived, setting `full` when a limit cut the read short.
-fn read_capped(
-    pipe: Option<Box<dyn Read + Send>>,
+/// have arrived, setting `full` when a limit cut the read short. Once `ended`
+/// is set, only what is still arriving is read: a process the tool left in the
+/// background may hold the pipe open for good.
+fn read_capped<P: Read + std::os::fd::AsRawFd>(
+    pipe: Option<P>,
     max_lines: Option<usize>,
     max_bytes: Option<usize>,
     full: &AtomicBool,
+    ended: &AtomicBool,
 ) -> Vec<u8> {
+    /// Without output for this long after the end, nothing more is expected.
+    const QUIET: Duration = Duration::from_millis(50);
+    /// Reading stops this long after the end, even from a busy pipe.
+    const MAX_LINGER: Duration = Duration::from_secs(1);
     let mut buf = Vec::new();
     let Some(mut p) = pipe else {
         return buf;
     };
+    let mut ended_at: Option<Instant> = None;
     let mut chunk = [0u8; 8192];
     let mut lines = 0usize;
     loop {
+        if ended.load(Ordering::Acquire)
+            && ended_at.get_or_insert_with(Instant::now).elapsed() > MAX_LINGER
+        {
+            return buf;
+        }
+        if !wait_readable(&p, QUIET) {
+            if ended_at.is_some() {
+                return buf;
+            }
+            continue;
+        }
         let n = match p.read(&mut chunk) {
             Ok(0) | Err(_) => return buf,
             Ok(n) => n,
@@ -291,22 +310,25 @@ pub fn output_with_limits(mut cmd: Command, limits: CaptureLimits<'_>) -> io::Re
         .stderr(Stdio::piped())
         .spawn()?;
     let stdout_full = Arc::new(AtomicBool::new(false));
-    let stdout_pipe = child
-        .stdout
-        .take()
-        .map(|p| Box::new(p) as Box<dyn Read + Send>);
+    let ended = Arc::new(AtomicBool::new(false));
+    let stdout_pipe = child.stdout.take();
     let stdout = {
         let full = Arc::clone(&stdout_full);
+        let ended = Arc::clone(&ended);
         let (max_lines, max_bytes) = (limits.max_lines, limits.max_bytes);
-        std::thread::spawn(move || read_capped(stdout_pipe, max_lines, max_bytes, &full))
+        std::thread::spawn(move || read_capped(stdout_pipe, max_lines, max_bytes, &full, &ended))
     };
-    let stderr_pipe = child
-        .stderr
-        .take()
-        .map(|p| Box::new(p) as Box<dyn Read + Send>);
+    let stderr_pipe = child.stderr.take();
+    let stderr_ended = Arc::clone(&ended);
     // stderr is diagnostics only: cap it so a chatty tool can't grow memory.
     let stderr = std::thread::spawn(move || {
-        read_capped(stderr_pipe, None, Some(64 * 1024), &AtomicBool::new(false))
+        read_capped(
+            stderr_pipe,
+            None,
+            Some(64 * 1024),
+            &AtomicBool::new(false),
+            &stderr_ended,
+        )
     });
 
     let kill_group = |child: &mut Child| {
@@ -343,6 +365,7 @@ pub fn output_with_limits(mut cmd: Command, limits: CaptureLimits<'_>) -> io::Re
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    ended.store(true, Ordering::Release);
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
     let ok = |status| {
@@ -1079,6 +1102,22 @@ mod tests {
         let stop = AtomicBool::new(true);
         assert_eq!(run("sleep 30 | cat", plain, &stop), Err("cancelled".into()));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn output_with_limits_does_not_wait_for_background_processes() {
+        let run = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            let start = Instant::now();
+            let out = output_with_timeout(c, Duration::from_secs(20)).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(5), "{script}");
+            out.stdout
+        };
+        assert_eq!(run("sleep 9 & echo hi"), b"hi\n");
+        assert!(run("timeout 9 yes & sleep 0.1").starts_with(b"y\n"));
+        // Output that needs several reads arrives in full.
+        assert_eq!(run("head -c 1000000 /dev/zero").len(), 1_000_000);
     }
 
     #[test]

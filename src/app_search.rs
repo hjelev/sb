@@ -11,6 +11,14 @@ use crate::{
     PathFilterMode, PathInputFilter,
 };
 
+/// Compare ignoring case, in any script.
+fn same_letter(a: char, b: char) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(&b);
+    }
+    a == b || a.to_lowercase().eq(b.to_lowercase())
+}
+
 impl App {
     pub(crate) fn build_path_filter_regex(filter: &PathInputFilter) -> Result<Regex, String> {
         let pattern = match filter.mode {
@@ -100,7 +108,7 @@ impl App {
                 break;
             }
 
-            if ch.eq_ignore_ascii_case(&query_chars[q_idx]) {
+            if same_letter(*ch, query_chars[q_idx]) {
                 score += 5;
                 if c_idx == 0 || matches!(cand_chars[c_idx - 1], '/' | '_' | '-' | ' ') {
                     score += 8;
@@ -176,7 +184,7 @@ impl App {
         None
     }
 
-    pub(crate) fn literal_match_ranges_ascii(text: &str, needle: &str) -> Vec<(usize, usize)> {
+    pub(crate) fn literal_match_ranges(text: &str, needle: &str) -> Vec<(usize, usize)> {
         let query_chars: Vec<char> = needle.chars().collect();
         if query_chars.is_empty() {
             return Vec::new();
@@ -193,7 +201,7 @@ impl App {
             let mut matched = true;
             for (j, qch) in query_chars.iter().enumerate() {
                 let tch = text_chars[i + j].1;
-                if !tch.eq_ignore_ascii_case(qch) {
+                if !same_letter(tch, *qch) {
                     matched = false;
                     break;
                 }
@@ -427,7 +435,7 @@ impl App {
                         re.find_iter(line).map(|m| (m.start(), m.end())).collect(),
                     ),
                     (InternalSearchPattern::Literal(query), _) => {
-                        Self::literal_match_ranges_ascii(line, query)
+                        Self::literal_match_ranges(line, query)
                     }
                     _ => Vec::new(),
                 };
@@ -722,5 +730,22 @@ impl App {
             InternalSearchResult::Content { rel_path, .. } => rel_path,
         };
         Some(self.active_panel_dir().join(rel))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::App;
+
+    #[test]
+    fn search_ignores_case_in_any_script() {
+        assert_eq!(
+            App::literal_match_ranges("Моето ФОТО, photo", "фото"),
+            vec![(11, 19)]
+        );
+        assert_eq!(App::literal_match_ranges("a ÉTÉ", "été"), vec![(2, 7)]);
+        assert_eq!(App::literal_match_ranges("PHOTO", "photo"), vec![(0, 5)]);
+        assert!(App::literal_match_ranges("фото", "фата").is_empty());
+        assert!(App::fuzzy_score_and_ranges("Фото/Лято.jpg", "фля").is_some());
     }
 }

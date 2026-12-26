@@ -4,7 +4,8 @@ pub(crate) fn run_tui_body(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
 ) -> io::Result<()> {
-    let mut deferred_key: Option<KeyEvent> = None;
+    // Events read while looking for others, handled before new ones.
+    let mut deferred: VecDeque<Event> = VecDeque::new();
     let hostname = hostname::get()
         .map(|h| h.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "host".to_string());
@@ -29,6 +30,7 @@ pub(crate) fn run_tui_body(
         app.pump_copy_total_prescan();
         app.pump_copy_progress();
         app.pump_download_progress();
+        app.pump_delete_progress();
         app.pump_confirm_quit();
         app.pump_folder_size_progress();
         app.pump_recursive_mtime_progress();
@@ -317,11 +319,15 @@ pub(crate) fn run_tui_body(
         // with timg): runs after the draw so `preview.native_area` is current.
         app.sync_pane_video();
 
-        let mut next_key: Option<KeyEvent> = deferred_key.take();
-        if next_key.is_none()
+        let mut next_key: Option<KeyEvent> = None;
+        let mut next_event = deferred.pop_front();
+        if next_event.is_none()
             && crate::util::signals::poll_event(app.event_poll_timeout(Duration::from_millis(80)))?
         {
-            match event::read()? {
+            next_event = Some(event::read()?);
+        }
+        if let Some(event) = next_event {
+            match event {
                 Event::Key(key) => {
                     app.pause_pane_video_for_input();
                     next_key = Some(key);
@@ -333,34 +339,21 @@ pub(crate) fn run_tui_body(
                         crossterm::event::MouseEventKind::ScrollUp
                             | crossterm::event::MouseEventKind::ScrollDown
                     );
-                    if is_scroll {
+                    let mut other = None;
+                    if is_scroll && deferred.is_empty() {
                         // Drain queued scroll events so one wheel tick = one move
-                        while event::poll(Duration::from_millis(0))? {
-                            match event::read()? {
-                                Event::Mouse(m) if m.kind == mouse.kind => {}
-                                other => {
-                                    // Non-scroll event — put it back via deferred handling isn't
-                                    // possible, so just process it immediately before the scroll.
-                                    if let Event::Mouse(m2) = other {
-                                        let area = Rect::from((
-                                            ratatui::layout::Position::ORIGIN,
-                                            terminal.size()?,
-                                        ));
-                                        if let Some(simulated_key) =
-                                            app.handle_mouse_event(m2, area)
-                                        {
-                                            deferred_key = Some(simulated_key);
-                                        }
-                                    }
-                                    break;
-                                }
-                            }
+                        while other.is_none() && event::poll(Duration::from_millis(0))? {
+                            other = match event::read()? {
+                                Event::Mouse(m) if m.kind == mouse.kind => None,
+                                event => Some(event),
+                            };
                         }
                     }
                     let area = Rect::from((ratatui::layout::Position::ORIGIN, terminal.size()?));
                     if let Some(simulated_key) = app.handle_mouse_event(mouse, area) {
-                        deferred_key = Some(simulated_key);
+                        deferred.push_front(Event::Key(simulated_key));
                     }
+                    deferred.extend(other);
                     app.needs_redraw = true;
                     continue;
                 }
@@ -371,7 +364,7 @@ pub(crate) fn run_tui_body(
         if let Some(key) = next_key {
             // Any dispatched key may mutate state; repaint on the next iteration.
             app.needs_redraw = true;
-            match key_dispatch::handle_app_key_event(terminal, app, key, &mut deferred_key) {
+            match key_dispatch::handle_app_key_event(terminal, app, key, &mut deferred) {
                 Ok(key_dispatch::KeyDispatchOutcome::Quit) => {
                     // The dialog itself answers with Quit as well.
                     if app.mode == AppMode::ConfirmQuit || app.running_jobs().is_empty() {

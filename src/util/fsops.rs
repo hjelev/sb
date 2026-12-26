@@ -136,6 +136,27 @@ pub fn remove_entry(path: &Path) -> io::Result<()> {
     }
 }
 
+/// [`remove_entry`] that stops once `cancel` is set, failing with
+/// `Interrupted`. What was removed until then is gone.
+pub fn remove_entry_cancellable(path: &Path, cancel: &AtomicBool) -> io::Result<()> {
+    /// Deeper folders are removed in one go, to not exhaust the stack.
+    const MAX_DEPTH: usize = 32;
+    fn remove(path: &Path, cancel: &AtomicBool, depth: usize) -> io::Result<()> {
+        check_cancel(cancel)?;
+        if depth >= MAX_DEPTH || !fs::symlink_metadata(path)?.is_dir() {
+            return remove_entry(path);
+        }
+        // Listed in full first: some network filesystems skip entries when
+        // others are removed meanwhile.
+        let children = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+        for child in children {
+            remove(&child.path(), cancel, depth + 1)?;
+        }
+        fs::remove_dir(path)
+    }
+    remove(path, cancel, 0)
+}
+
 /// Fail if `dst` lies inside the directory `src`: copying would never end.
 fn ensure_not_inside(src: &Path, dst: &Path) -> io::Result<()> {
     let is_real_dir = fs::symlink_metadata(src).is_ok_and(|m| m.is_dir());
@@ -506,6 +527,24 @@ mod tests {
         assert!(dir.join("f").exists());
         remove_entry(&dir).unwrap();
         assert!(!dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellable_removal_keeps_link_targets_and_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, kept) = (tmp.path().join("dir"), tmp.path().join("kept"));
+        let deep: PathBuf = std::iter::repeat_n("d", 100).collect();
+        fs::create_dir_all(dir.join(deep)).unwrap();
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("f"), "").unwrap();
+        std::os::unix::fs::symlink(&kept, dir.join("link")).unwrap();
+        let err = remove_entry_cancellable(&dir, &AtomicBool::new(true)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(dir.join("link").exists());
+        remove_entry_cancellable(&dir, &AtomicBool::new(false)).unwrap();
+        assert!(!dir.exists());
+        assert!(kept.join("f").exists());
     }
 
     #[test]

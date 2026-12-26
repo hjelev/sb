@@ -1,5 +1,5 @@
-//! Stopping background jobs that write files: copies and moves, zipping,
-//! extracting and downloads. Each watches [`App::jobs_cancel`], and removes
+//! Stopping background jobs that change files: copies and moves, zipping,
+//! extracting, downloads and deletions. Each watches [`App::jobs_cancel`], and removes
 //! what it left unfinished once that is set.
 
 use std::sync::Arc;
@@ -36,6 +36,7 @@ impl App {
             (self.archive.rx.is_some(), "creating an archive"),
             (self.archive.extract_rx.is_some(), "extracting"),
             (self.transfer.download_rx.is_some(), "downloading"),
+            (self.delete.rx.is_some(), "deleting"),
         ]
         .into_iter()
         .filter_map(|(running, what)| running.then_some(what))
@@ -67,6 +68,7 @@ impl App {
         wait_for_worker(self.archive.rx.take(), deadline);
         wait_for_worker(self.archive.extract_rx.take(), deadline);
         wait_for_worker(self.transfer.download_rx.take(), deadline);
+        wait_for_worker(self.delete.rx.take(), deadline);
     }
 
     /// Close the quit dialog once there is nothing left to ask about.

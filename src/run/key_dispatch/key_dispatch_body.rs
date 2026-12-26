@@ -30,7 +30,7 @@ pub(crate) fn handle_app_key_event_body(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
     key: KeyEvent,
-    deferred_key: &mut Option<KeyEvent>,
+    deferred: &mut VecDeque<Event>,
 ) -> io::Result<KeyDispatchOutcome> {
     // F1 toggles the tabbed overlay: pressing it again on any of its screens
     // closes it (unless a key-binding capture is waiting for input).
@@ -55,7 +55,7 @@ pub(crate) fn handle_app_key_event_body(
         return Ok(KeyDispatchOutcome::ContinueLoop);
     }
     match app.mode {
-        AppMode::Browsing => return handle_browsing_key(terminal, app, key, deferred_key),
+        AppMode::Browsing => return handle_browsing_key(terminal, app, key, deferred),
         AppMode::PathEditing => match key.code {
             KeyCode::Enter | KeyCode::Tab => {
                 app.apply_path_input();
