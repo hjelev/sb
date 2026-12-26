@@ -340,6 +340,8 @@ pub(crate) enum AppMode {
     NewFolder,
     ArchiveCreate,
     ConfirmExtract,
+    /// Quitting while files are being written.
+    ConfirmQuit,
     ConfirmDownloadOverwrite,
     ConfirmIntegrationInstall,
     Help,

@@ -103,6 +103,7 @@ impl App {
             plugins: plugin::runtime::PluginRuntime::empty(),
             shortcuts_panel: ShortcutsPanelState::default(),
             plugins_panel: PluginsPanelState::default(),
+            jobs_cancel: Default::default(),
             ai: AiState {
                 provider: "groq".to_string(),
                 ..Default::default()
@@ -286,6 +287,7 @@ impl App {
     pub(crate) fn has_active_async_work(&self) -> bool {
         self.copy.rx.is_some()
             || self.copy.total_rx.is_some()
+            || !self.transfer.paste_queue.is_empty()
             || self.archive.rx.is_some()
             || self.archive.extract_rx.is_some()
             || self.left.pending_listing.is_some()

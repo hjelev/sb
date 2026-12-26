@@ -142,42 +142,32 @@ impl App {
                     })
             })?;
 
-        // Fast tracked-change dirty check: exit code 1 means dirty, 0 means clean.
-        let dirty_status =
-            CommandBuilder::git_command(path, &["diff-index", "--quiet", "HEAD", "--"]).ok()?;
-
-        let tracked_dirty = match dirty_status.status.code() {
-            Some(0) => false,
-            Some(1) => true,
-            _ => return None,
-        };
-
-        // Only "is there any untracked file?" matters: collapse untracked
-        // directories and stop git at the first byte of output instead of
-        // buffering the full list (huge in repos with big untracked trees).
-        // This runs every few seconds while idle.
-        let has_untracked = {
+        // Only "is there any change?" matters: stop git at the first byte of
+        // output instead of buffering the full list. Unlike `diff-index HEAD`
+        // this works before the first commit, and doesn't take a file that was
+        // merely touched for a changed one. This runs every few seconds while
+        // idle, so it must not lock the index against the user's own git.
+        let is_dirty = {
             let mut cmd = std::process::Command::new("git");
             cmd.current_dir(path).args([
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "--directory",
-                "--no-empty-directory",
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
             ]);
-            crate::util::command::output_with_limits(
+            let out = crate::util::command::output_with_limits(
                 cmd,
                 crate::util::command::CaptureLimits {
-                    timeout: Duration::from_secs(10),
                     max_bytes: Some(1),
                     ..Default::default()
                 },
             )
-            .map(|out| !out.stdout.is_empty())
-            .unwrap_or(false)
+            .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            !out.stdout.is_empty()
         };
-
-        let is_dirty = tracked_dirty || has_untracked;
 
         let latest_tag = CommandBuilder::git_command(
             path,
@@ -227,9 +217,14 @@ impl App {
     /// [`crate::app_ai::truncate_diff`] so a huge changeset stays request-sized.
     pub(crate) fn collect_commit_diff(&self) -> String {
         let dir = self.active_panel_dir();
-        let mut diff = CommandBuilder::git_command(&dir, &["diff", "HEAD"])
-            .ok()
-            .filter(|out| out.status.success())
+        let diff_of = |args: &[&str]| {
+            CommandBuilder::git_command(&dir, args)
+                .ok()
+                .filter(|out| out.status.success())
+        };
+        // Before the first commit there is no HEAD, only what is staged.
+        let mut diff = diff_of(&["diff", "HEAD"])
+            .or_else(|| diff_of(&["diff", "--cached"]))
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
             .unwrap_or_default();
 
@@ -487,6 +482,44 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::git_failure_reason;
+    use crate::App;
+    use crate::util::command::CommandBuilder;
+
+    #[test]
+    fn git_info_before_first_commit_and_after_touch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let git = |args: &[&str]| {
+            let out = CommandBuilder::git_command(&dir, args).unwrap();
+            assert!(out.status.success(), "{args:?}");
+        };
+        let dirty = || App::get_git_info(&dir).map(|(_, dirty, _)| dirty);
+        git(&["init", "-q"]);
+        assert_eq!(dirty(), Some(false));
+        let file = dir.join("a");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(dirty(), Some(true));
+        git(&["add", "a"]);
+        assert_eq!(dirty(), Some(true));
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "i",
+        ]);
+        assert_eq!(dirty(), Some(false));
+        let old = std::time::SystemTime::UNIX_EPOCH;
+        let touched = std::fs::File::options().write(true).open(&file).unwrap();
+        touched.set_modified(old).unwrap();
+        assert_eq!(dirty(), Some(false));
+        std::fs::write(&file, "y").unwrap();
+        assert_eq!(dirty(), Some(true));
+    }
 
     #[test]
     fn git_failure_reason_picks_the_cause() {

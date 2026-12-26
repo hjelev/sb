@@ -1,11 +1,13 @@
 use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use std::{
-    fs,
-    io::{self, Read, Seek},
+    fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
 use crossterm::{
@@ -13,9 +15,8 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 
-use crate::util::command::{
-    CommandBuilder, first_message_line, run_captured, run_captured_allowing,
-};
+use crate::util::command::{CommandBuilder, JobOptions, run_captured, run_job};
+use crate::util::fsops::rename_noreplace;
 use crate::{App, AppMode, ArchiveKind, ArchiveMount, ArchiveProgressMsg};
 
 impl App {
@@ -347,8 +348,12 @@ impl App {
         self.start_archive_job(archive_name, targets);
     }
 
-    /// Extract `archive` into the new directory `out_dir`.
-    fn extract_archive(archive: &PathBuf, out_dir: &PathBuf) -> Result<(), String> {
+    /// Extract `archive` into the empty directory `out_dir`.
+    fn extract_archive(
+        archive: &PathBuf,
+        out_dir: &PathBuf,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
         let mut cmd = match Self::archive_kind(archive) {
             Some(ArchiveKind::Zip) => {
                 let mut c = Command::new("unzip");
@@ -374,10 +379,13 @@ impl App {
             }
             None => return Err("not a supported archive".to_string()),
         };
-        fs::create_dir_all(out_dir).map_err(|e| format!("can't create folder: {e}"))?;
         // unzip exits with 1 when it extracted everything but had warnings.
         let ok_code = matches!(Self::archive_kind(archive), Some(ArchiveKind::Zip)).then_some(1);
-        run_captured_allowing(&mut cmd, ok_code)
+        let options = JobOptions {
+            ok_code,
+            ..Default::default()
+        };
+        run_job(&mut cmd, options, cancel, &mut || {})
     }
 
     pub(crate) fn extract_archives_confirmed(&mut self) {
@@ -395,8 +403,9 @@ impl App {
         let dir = self.active_panel_dir();
         self.archive.extract_dir = dir.clone();
         self.set_status(format!("extracting {} archive(s)...", targets.len()));
+        let cancel = Arc::clone(&self.jobs_cancel);
         self.archive.extract_rx = Some(spawn_worker(move |tx| {
-            let _ = tx.send(Self::extract_archives(&dir, &targets));
+            let _ = tx.send(Self::extract_archives(&dir, &targets, &cancel));
         }));
     }
 
@@ -419,29 +428,23 @@ impl App {
 
     /// Extract each archive into its own new folder under `dir`; returns the
     /// summary for the status line. Runs on a worker thread.
-    fn extract_archives(dir: &Path, targets: &[PathBuf]) -> String {
+    fn extract_archives(dir: &Path, targets: &[PathBuf], cancel: &AtomicBool) -> String {
         let mut ok_count = 0usize;
         let mut fail_count = 0usize;
         let mut first_error: Option<String> = None;
         for archive in targets {
-            let base = Self::archive_base_name(archive);
-
-            let mut out_dir = dir.join(&base);
-            let mut n = 2usize;
-            while out_dir.exists() {
-                out_dir = dir.join(format!("{}-{}", base, n));
-                n += 1;
+            let result = Self::extract_to_new_folder(dir, archive, cancel);
+            if cancel.load(Ordering::Relaxed) {
+                ok_count += usize::from(result.is_ok());
+                return format!("extraction stopped: {ok_count} archive(s) extracted");
             }
-
-            match Self::extract_archive(archive, &out_dir) {
+            match result {
                 Ok(()) => ok_count += 1,
                 Err(e) => {
                     fail_count += 1;
                     first_error.get_or_insert_with(|| {
                         format!("{}: {e}", crate::util::classify::display_name(archive))
                     });
-                    // Only succeeds if nothing was extracted.
-                    let _ = fs::remove_dir(&out_dir);
                 }
             }
         }
@@ -455,6 +458,44 @@ impl App {
                 fail_count,
                 first_error.unwrap_or_default()
             )
+        }
+    }
+
+    /// Extract `archive` into a folder of its name under `dir`. The folder is
+    /// hidden until the tool is done, so that an interrupted extraction isn't
+    /// mistaken for a whole one. What a failing tool did extract is kept.
+    fn extract_to_new_folder(
+        dir: &Path,
+        archive: &PathBuf,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let folder_error = |e: io::Error| format!("can't create folder: {e}");
+        let staging = tempfile::Builder::new()
+            .prefix(".sbrs_extract_")
+            .tempdir_in(dir)
+            .map_err(folder_error)?;
+        let result = Self::extract_archive(archive, &staging.path().to_path_buf(), cancel);
+        if result.is_err() {
+            let empty = fs::read_dir(staging.path()).is_ok_and(|mut d| d.next().is_none());
+            if empty || cancel.load(Ordering::Relaxed) {
+                return result; // drops, and so removes, the folder
+            }
+        }
+        let staging = staging.keep();
+        let base = Self::archive_base_name(archive);
+        let mut out_dir = dir.join(&base);
+        let mut n = 2usize;
+        loop {
+            match rename_noreplace(&staging, &out_dir) {
+                Ok(()) => return result,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    out_dir = dir.join(format!("{}-{}", base, n));
+                    n += 1;
+                }
+                Err(e) => {
+                    return Err(format!("extracted to {}: {e}", staging.display()));
+                }
+            }
         }
     }
 
@@ -542,6 +583,7 @@ impl App {
         self.archive.name = archive_name.clone();
         self.update_archive_status();
 
+        let cancel = Arc::clone(&self.jobs_cancel);
         self.archive.rx = Some(spawn_worker(move |tx| {
             let total_bytes = targets
                 .iter()
@@ -553,53 +595,17 @@ impl App {
             cmd.arg("-qr")
                 .arg(&archive_path)
                 .args(&items)
-                .current_dir(&cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+                .current_dir(&cwd);
             // zip reports errors on stdout or stderr depending on the error.
-            // Collect both in a file: a pipe nobody reads could fill and hang it.
-            let log = tempfile::tempfile().ok();
-            if let Some(log) = &log
-                && let (Ok(out), Ok(err)) = (log.try_clone(), log.try_clone())
-            {
-                cmd.stdout(out).stderr(err);
-            }
-
-            match cmd.spawn() {
-                Ok(mut child) => loop {
-                    let done = fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
-                    let _ = tx.send(ArchiveProgressMsg::Progress(done));
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            if status.success() {
-                                let _ =
-                                    tx.send(ArchiveProgressMsg::Finished(Ok(archive_name.clone())));
-                            } else {
-                                let mut output = Vec::new();
-                                if let Some(mut log) = log {
-                                    let _ = log.rewind();
-                                    let _ = log.read_to_end(&mut output);
-                                }
-                                let reason = first_message_line(&output)
-                                    .unwrap_or_else(|| format!("zip failed ({status})"));
-                                let _ = tx.send(ArchiveProgressMsg::Finished(Err(reason)));
-                            }
-                            break;
-                        }
-                        Ok(None) => {
-                            thread::sleep(Duration::from_millis(120));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(ArchiveProgressMsg::Finished(Err(e.to_string())));
-                            break;
-                        }
-                    }
-                },
-                Err(e) => {
-                    let _ = tx.send(ArchiveProgressMsg::Finished(Err(e.to_string())));
-                }
-            }
+            let options = JobOptions {
+                errors_on_stdout: true,
+                ..Default::default()
+            };
+            let result = run_job(&mut cmd, options, &cancel, &mut || {
+                let done = fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
+                let _ = tx.send(ArchiveProgressMsg::Progress(done));
+            });
+            let _ = tx.send(ArchiveProgressMsg::Finished(result.map(|()| archive_name)));
         }));
     }
 
@@ -640,6 +646,31 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extraction_gets_its_name_when_done_and_leaves_nothing_when_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("f"), "x").unwrap();
+        let mut tar = Command::new("tar");
+        tar.args(["-cf", "a.tar", "f"]).current_dir(dir);
+        assert!(tar.status().unwrap().success());
+        fs::write(dir.join("bad.tar"), "not a tar file").unwrap();
+        fs::create_dir(dir.join("a")).unwrap();
+        let extract = |name: &str, stop: bool| {
+            App::extract_to_new_folder(dir, &dir.join(name), &AtomicBool::new(stop))
+        };
+        extract("a.tar", false).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("a-2/f")).unwrap(), "x");
+        let entries = || fs::read_dir(dir).unwrap().count();
+        let before = entries();
+        assert!(extract("bad.tar", false).is_err());
+        assert_eq!(entries(), before);
+        // A tool that is already done when asked to stop has succeeded.
+        if extract("a.tar", true).is_err() {
+            assert_eq!(entries(), before);
+        }
+    }
 
     #[test]
     fn zip_items_are_relative_and_never_options() {

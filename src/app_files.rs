@@ -281,7 +281,20 @@ impl App {
         result
     }
 
+    /// Converting a link would replace just the link and leave the file it
+    /// points to as it was.
+    fn refuse_age_on_link(&mut self, input: &Path) -> bool {
+        let is_link = crate::util::classify::is_symlink(input);
+        if is_link {
+            self.set_status("this is a link: select the file it points to instead");
+        }
+        is_link
+    }
+
     pub(crate) fn protect_file_with_age(&mut self, input: &PathBuf) -> io::Result<()> {
+        if self.refuse_age_on_link(input) {
+            return Ok(());
+        }
         let protected_path = Self::age_protected_output_path(input);
         if protected_path.exists() {
             self.set_status(format!(
@@ -322,6 +335,9 @@ impl App {
     }
 
     pub(crate) fn unprotect_file_with_age(&mut self, input: &PathBuf) -> io::Result<()> {
+        if self.refuse_age_on_link(input) {
+            return Ok(());
+        }
         let plain_path = Self::age_plain_output_path(input);
         if plain_path.exists() {
             self.set_status(format!(

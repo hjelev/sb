@@ -394,6 +394,9 @@ impl App {
     /// How long the event loop may block waiting for input: shortened while
     /// a debounced preview build is due, so it starts on time.
     pub(crate) fn event_poll_timeout(&self, idle: Duration) -> Duration {
+        if self.has_moves_to_continue() {
+            return Duration::from_millis(1);
+        }
         match self.preview.start_at {
             Some(at) => at
                 .saturating_duration_since(std::time::Instant::now())

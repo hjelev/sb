@@ -249,6 +249,44 @@ impl App {
         Ok(notes)
     }
 
+    /// Take the note of an item along that was renamed or moved from `old` to
+    /// `new`. Returns whether it had one.
+    fn move_note(old: &Path, new: &Path) -> io::Result<bool> {
+        let (Some(old_dir), Some(new_dir)) = (old.parent(), new.parent()) else {
+            return Ok(false);
+        };
+        let old_name = crate::util::classify::display_name(old);
+        let new_name = crate::util::classify::display_name(new);
+        if old_dir == new_dir && old_name == new_name {
+            return Ok(false);
+        }
+        let Some(note) = Self::load_notes_map_for_dir(old_dir)?.remove(&old_name) else {
+            return Ok(false);
+        };
+        let mut notes = Self::load_notes_map_for_dir(new_dir)?;
+        notes.insert(new_name, note);
+        Self::write_notes_map(new_dir, &notes, 0)?;
+        // Read again: both may be the same folder, even under different paths.
+        let mut notes = Self::load_notes_map_for_dir(old_dir)?;
+        notes.remove(&old_name);
+        Self::write_notes_map(old_dir, &notes, 0)?;
+        Ok(true)
+    }
+
+    /// [`Self::move_note`], also making the panels read their notes again with
+    /// the next refresh.
+    pub(crate) fn carry_note(&mut self, old: &Path, new: &Path) -> io::Result<()> {
+        if Self::move_note(old, new)? {
+            // Discards loads under way, too.
+            self.notes.scan_id = self.notes.scan_id.wrapping_add(1);
+            self.notes.rx = None;
+            self.notes.loaded_for = None;
+            self.notes.right_rx = None;
+            self.notes.right_loaded_for = None;
+        }
+        Ok(())
+    }
+
     pub(crate) fn commit_note_edit(&mut self) {
         if self.notes.edit_targets.is_empty() {
             self.clear_input_edit();
@@ -373,5 +411,26 @@ mod tests {
         fs::write(tmp.path().join(".sb"), raw).unwrap();
         assert!(set(tmp.path(), "a", "new").is_err());
         assert_eq!(fs::read(tmp.path().join(".sb")).unwrap(), raw);
+    }
+    #[test]
+    fn notes_follow_renamed_and_moved_items() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(a.join(".sb"), "x\tnote x\ny\tnote y\n").unwrap();
+        fs::write(b.join(".sb"), "other\tkept\n").unwrap();
+        let raw = |dir: &Path| fs::read_to_string(dir.join(".sb")).unwrap_or_default();
+
+        assert!(App::move_note(&a.join("x"), &a.join("z")).unwrap());
+        assert_eq!(raw(&a), "y\tnote y\nz\tnote x\n");
+        assert!(App::move_note(&a.join("z"), &b.join("z")).unwrap());
+        assert_eq!(raw(&a), "y\tnote y\n");
+        assert_eq!(raw(&b), "other\tkept\nz\tnote x\n");
+        assert!(!App::move_note(&a.join("none"), &b.join("none")).unwrap());
+        // The same folder under another path.
+        std::os::unix::fs::symlink(&a, tmp.path().join("link")).unwrap();
+        assert!(App::move_note(&a.join("y"), &tmp.path().join("link/w")).unwrap());
+        assert_eq!(raw(&a), "w\tnote y\n");
     }
 }

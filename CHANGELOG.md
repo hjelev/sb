@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Quitting while files are being copied, moved, zipped, extracted or downloaded asks first. The dialog can also stop the job without quitting.
+
+### Changed
+
+- Files being copied and archives being extracted get their name only once complete. Stopping a job, or closing the terminal, removes what is unfinished instead of leaving a cut-off file that looks whole.
+- Large files moved to another filesystem are removed from the source in the background.
+
+### Fixed
+
+- Renaming or moving an item (also with Organize) takes its note along; it used to be lost. Bulk renaming through `vidir` still doesn't.
+- Protecting a link with `age` is refused. It replaced only the link, reported success and left the file it points to readable.
+- Moving many items no longer freezes sb.
+- Git: a repository without commits is no longer reported as "not a git repository", so the first commit can be made from sb, and a file that was only touched no longer shows the repository as changed.
+
 ## [0.14.1] - 2026-12-25
 
 ### Added

@@ -5,7 +5,7 @@
 //! - Returns consistent Result types (no silent failures)
 //! - Provides high-level methods for common commands (git, archive, preview)
 
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
@@ -558,20 +558,95 @@ fn searched_in_path(cmd: &Command) -> bool {
 /// Detached from the tty, so a tool that wants to ask something (e.g. `unzip`
 /// for a password) fails instead of prompting over the TUI.
 pub fn run_captured(cmd: &mut Command) -> Result<(), String> {
-    run_captured_allowing(cmd, None)
-}
-
-/// [`run_captured`], also treating exit code `ok_code` as success.
-pub fn run_captured_allowing(cmd: &mut Command, ok_code: Option<i32>) -> Result<(), String> {
     detach_from_tty(cmd);
     let tool = program_name(cmd);
     let via_path = searched_in_path(cmd);
     match cmd.stdin(Stdio::null()).stdout(Stdio::null()).output() {
-        Ok(out) if ok_code.is_some() && out.status.code() == ok_code => Ok(()),
         Ok(out) => describe_exit(&tool, via_path, Ok(out.status))
             .map_err(|exit| first_message_line(&out.stderr).unwrap_or(exit)),
         Err(e) => describe_exit(&tool, via_path, Err(e)),
     }
+}
+
+/// How [`run_job`] judges and reports a tool's result.
+#[derive(Clone, Copy, Default)]
+pub struct JobOptions {
+    /// Exit code that counts as success besides 0.
+    pub ok_code: Option<i32>,
+    /// The tool may print its errors on stdout too.
+    pub errors_on_stdout: bool,
+}
+
+/// [`run_captured`] for long jobs on a worker thread: calls `on_tick` while
+/// the tool runs, and stops it once `cancel` is set.
+pub fn run_job(
+    cmd: &mut Command,
+    options: JobOptions,
+    cancel: &AtomicBool,
+    on_tick: &mut dyn FnMut(),
+) -> Result<(), String> {
+    detach_from_tty(cmd);
+    let tool = program_name(cmd);
+    let via_path = searched_in_path(cmd);
+    // A file, as a pipe nobody reads could fill and hang the tool.
+    let mut log = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let log_handle = || log.try_clone().map_err(|e| e.to_string());
+    cmd.stdin(Stdio::null()).stderr(log_handle()?);
+    if options.errors_on_stdout {
+        cmd.stdout(log_handle()?);
+    } else {
+        cmd.stdout(Stdio::null());
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => return describe_exit(&tool, via_path, Err(e)),
+    };
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            terminate_group(&mut child);
+            return Err("cancelled".to_string());
+        }
+        on_tick();
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if options.ok_code.is_some() && status.code() == options.ok_code {
+        return Ok(());
+    }
+    describe_exit(&tool, via_path, Ok(status)).map_err(|exit| {
+        let mut output = Vec::new();
+        let _ = log.rewind();
+        let _ = log.read_to_end(&mut output);
+        first_message_line(&output).unwrap_or(exit)
+    })
+}
+
+/// End a child started with [`detach_from_tty`] and what it spawned. It is
+/// asked first: `zip`, for one, then removes its temporary file.
+fn terminate_group(child: &mut Child) {
+    let group = -(child.id() as libc::pid_t);
+    unsafe { libc::kill(group, libc::SIGTERM) };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    unsafe { libc::kill(group, libc::SIGKILL) };
+    let _ = child.wait();
+}
+
+/// Wait up to `timeout` for `pipe` to have data or be closed.
+fn wait_readable(pipe: &impl std::os::fd::AsRawFd, timeout: Duration) -> bool {
+    let mut fd = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    unsafe { libc::poll(&mut fd, 1, timeout.as_millis() as libc::c_int) > 0 }
 }
 
 /// First informative line of a tool's error output. Tools tend to state the
@@ -724,6 +799,7 @@ impl CommandBuilder {
         tool: &str,
         url: &str,
         output_path: &Path,
+        cancel: &AtomicBool,
         on_progress: F,
     ) -> Result<(), String>
     where
@@ -742,7 +818,7 @@ impl CommandBuilder {
             .tempfile_in(dir)
             .map_err(|e| e.to_string())?
             .into_temp_path();
-        Self::download_to(tool, url, &tmp, on_progress)?;
+        Self::download_to(tool, url, &tmp, cancel, on_progress)?;
         tmp.persist(output_path).map_err(|e| e.error.to_string())
     }
 
@@ -754,6 +830,7 @@ impl CommandBuilder {
         tool: &str,
         url: &str,
         output_path: &Path,
+        cancel: &AtomicBool,
         mut on_progress: F,
     ) -> Result<(), String>
     where
@@ -788,6 +865,8 @@ impl CommandBuilder {
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::null());
         cmd.stderr(Stdio::piped());
+        // Its own process group, so that it can be stopped as a whole.
+        detach_from_tty(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
         let mut stderr = child
@@ -805,6 +884,13 @@ impl CommandBuilder {
         let mut last_hint: Option<String> = None;
 
         loop {
+            if cancel.load(Ordering::Relaxed) {
+                terminate_group(&mut child);
+                return Err("cancelled".to_string());
+            }
+            if !wait_readable(&stderr, Duration::from_millis(100)) {
+                continue;
+            }
             match stderr.read(&mut read_buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -968,6 +1054,31 @@ mod tests {
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout), "line\n".repeat(5));
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn run_job_reports_errors_and_can_be_cancelled() {
+        let sh = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        let go = AtomicBool::new(false);
+        let run = |script: &str, options, cancel: &AtomicBool| {
+            run_job(&mut sh(script), options, cancel, &mut || {})
+        };
+        let plain = JobOptions::default();
+        assert_eq!(run("echo why >&2; exit 3", plain, &go), Err("why".into()));
+        let lenient = JobOptions {
+            ok_code: Some(1),
+            errors_on_stdout: true,
+        };
+        assert_eq!(run("exit 1", lenient, &go), Ok(()));
+        assert_eq!(run("echo why; exit 2", lenient, &go), Err("why".into()));
+        let started = Instant::now();
+        let stop = AtomicBool::new(true);
+        assert_eq!(run("sleep 30 | cat", plain, &stop), Err("cancelled".into()));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

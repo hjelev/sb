@@ -329,7 +329,13 @@ impl App {
         let mut first_error: Option<String> = None;
         for mv in &plan.moves {
             match organize_move(&dir, mv) {
-                Ok(()) => ok += 1,
+                Ok(()) => {
+                    ok += 1;
+                    let new = dir.join(&mv.folder).join(&mv.name);
+                    if let Err(e) = self.carry_note(&dir.join(&mv.name), &new) {
+                        first_error.get_or_insert_with(|| format!("note of {}: {e}", mv.name));
+                    }
+                }
                 Err(e) => {
                     failed += 1;
                     first_error.get_or_insert_with(|| format!("{}: {e}", mv.name));
@@ -343,7 +349,7 @@ impl App {
         if self.is_dual_panel_mode() {
             self.refresh_right_panel_or_report();
         }
-        if failed == 0 {
+        if first_error.is_none() {
             self.set_status(format!("organize complete: {} item(s) moved", ok));
         } else {
             self.set_status(format!(

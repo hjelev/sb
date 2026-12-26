@@ -166,7 +166,7 @@ Use the installer there if you want the fastest setup without building from sour
 
 The keys below are the defaults — most browsing commands can be rebound from the **Shortcuts** panel (see *Custom Shortcuts* below). Structural keys (arrows, `Enter`, `Esc`, `Tab`, `Space`, `PageUp`/`PageDown`, `Home`/`End`, digit bookmarks, and the fixed F-key/`Del` alternates) are not rebindable.
 
-- `q` / `Esc`: quit
+- `q` / `Esc`: quit (asks first while files are being copied, moved, zipped, extracted or downloaded; `s` in that dialog stops the job without quitting)
 - `\``: toggle modes
 - `Enter` / `Right`: open entry / preview file
 - `Left` / `Backspace`: go to parent / leave mounted view

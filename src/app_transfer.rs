@@ -3,13 +3,19 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Instant,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use crate::util::fsops;
 use crate::util::tui::{self, ResumeMode};
 use crate::{App, AppMode, CopyProgressMsg, DualPanelSide, util};
+
+/// How long moves may hold up the UI before the next key is handled.
+const MOVE_SLICE: Duration = Duration::from_millis(40);
+/// How often the panels are read again during a transfer.
+const TRANSFER_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Where `path` is after `old` became `new`; `None` if it wasn't affected.
 fn path_after_move(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
@@ -32,7 +38,7 @@ impl App {
 
     pub(crate) fn begin_transfer_from_sources(
         &mut self,
-        sources: Vec<PathBuf>,
+        mut sources: Vec<PathBuf>,
         target_dir: PathBuf,
         move_mode: bool,
     ) {
@@ -49,6 +55,11 @@ impl App {
             self.set_status("copy already in progress");
             return;
         }
+        if move_mode {
+            // The notes file first: notes carried along with other items would
+            // create one in the target folder, which is then in its way.
+            sources.sort_by_key(|p| p.file_name() != Some(".sb".as_ref()));
+        }
         self.transfer.paste_queue = sources.iter().cloned().collect();
         self.transfer.paste_current_src = None;
         self.transfer.paste_move_mode = move_mode;
@@ -57,6 +68,9 @@ impl App {
         self.transfer.paste_ok_items = 0;
         self.transfer.paste_failed_items = 0;
         self.transfer.paste_first_error = None;
+        self.transfer.paste_note_error = None;
+        self.transfer.paste_stopped = false;
+        self.transfer.paste_refreshed_at = Some(Instant::now());
         self.copy.total_rx = Some(spawn_worker(move |tx_total| {
             let total = sources
                 .iter()
@@ -417,28 +431,33 @@ impl App {
         self.copy.from_remote = self.is_path_inside_remote_mount(&src);
         self.update_copy_status();
 
-        let keep_times = self.transfer.paste_move_mode;
+        let move_mode = self.transfer.paste_move_mode;
+        let cancel = Arc::clone(&self.jobs_cancel);
         self.copy.rx = Some(spawn_worker(move |tx| {
             // Symlinks are copied as links, so don't count what they point to.
             let total = Self::compute_total_bytes_inner(&src, false).unwrap_or(0);
             let _ = tx.send(CopyProgressMsg::TotalBytes(total));
-            let result = fsops::copy_tree(&src, &dest, keep_times, &mut |copied| {
-                let _ = tx.send(CopyProgressMsg::CopiedBytes(copied));
+            let result = fsops::copy_tree_cancellable(&src, &dest, move_mode, &cancel, &mut |n| {
+                let _ = tx.send(CopyProgressMsg::CopiedBytes(n));
             })
-            .map_err(|e| e.to_string());
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                if !move_mode {
+                    return Ok(());
+                }
+                fsops::remove_entry(&src)
+                    .map_err(|e| format!("copied, but the original could not be removed: {e}"))
+            });
             let _ = tx.send(CopyProgressMsg::Finished(result));
         }));
     }
 
     pub(crate) fn pump_copy_progress(&mut self) {
         if self.copy.rx.is_none() {
-            // A name conflict came up while another dialog was open: ask now.
-            if self.mode == AppMode::Browsing
-                && self.transfer.paste_current_src.is_none()
-                && !self.transfer.paste_queue.is_empty()
-            {
+            // More to move, or a name conflict that came up while another
+            // dialog was open and can be asked about now.
+            if self.transfer.paste_current_src.is_none() && !self.transfer.paste_queue.is_empty() {
                 self.advance_paste_queue();
-                self.needs_redraw = true;
             }
             return;
         }
@@ -464,37 +483,18 @@ impl App {
 
         if let Some(result) = done_result {
             self.copy.rx = None;
+            let name = std::mem::take(&mut self.copy.item_name);
+            let paths = self
+                .copy
+                .current_src
+                .take()
+                .zip(self.copy.current_dest.take());
             match result {
                 Ok(()) => {
-                    let removed = if self.transfer.paste_move_mode
-                        && let Some(src) = self.copy.current_src.take()
+                    if self.transfer.paste_move_mode
+                        && let Some((src, dest)) = paths
                     {
-                        let removed = fsops::remove_entry(&src);
-                        if removed.is_ok()
-                            && let Some(dest) = self.copy.current_dest.take()
-                        {
-                            self.follow_moved_in_clipboard(&src, &dest);
-                        }
-                        removed
-                    } else {
-                        Ok(())
-                    };
-                    if let Err(e) = removed {
-                        let name = self.copy.item_name.clone();
-                        self.record_transfer_failure(
-                            &name,
-                            format!("copied, but the original could not be removed: {e}"),
-                        );
-                        self.copy.job_total_bytes = 0;
-                        self.copy.done_before_job = self.copy.done_bytes;
-                        self.copy.item_name.clear();
-                        self.copy.from_remote = false;
-                        self.refresh_entries_or_report();
-                        if self.is_dual_panel_mode() {
-                            self.refresh_right_panel_or_report();
-                        }
-                        self.advance_paste_queue();
-                        return;
+                        self.item_moved(&name, &src, &dest);
                     }
                     self.transfer.paste_ok_items += 1;
                     self.copy.done_bytes = self
@@ -502,20 +502,12 @@ impl App {
                         .done_before_job
                         .saturating_add(self.copy.job_total_bytes);
                 }
-                Err(e) => {
-                    let name = self.copy.item_name.clone();
-                    self.record_transfer_failure(&name, e);
-                }
+                Err(e) => self.record_transfer_failure(&name, e),
             }
             self.copy.job_total_bytes = 0;
             self.copy.done_before_job = self.copy.done_bytes;
-            self.copy.item_name.clear();
-            self.copy.current_src = None;
             self.copy.from_remote = false;
-            self.refresh_entries_or_report();
-            if self.is_dual_panel_mode() {
-                self.refresh_right_panel_or_report();
-            }
+            self.show_transfer_progress();
             self.advance_paste_queue();
         } else {
             self.update_copy_status();
@@ -553,12 +545,8 @@ impl App {
         if self.transfer.paste_move_mode {
             match fsops::try_move(&src, &dest) {
                 Ok(true) => {
-                    self.follow_moved_in_clipboard(&src, &dest);
+                    self.item_moved(&name, &src, &dest);
                     self.transfer.paste_ok_items += 1;
-                    self.refresh_entries_or_report();
-                    if self.is_dual_panel_mode() {
-                        self.refresh_right_panel_or_report();
-                    }
                     return false;
                 }
                 Ok(false) => {}
@@ -572,10 +560,45 @@ impl App {
         true
     }
 
+    /// Whether more items can be moved right away.
+    pub(crate) fn has_moves_to_continue(&self) -> bool {
+        self.mode == AppMode::Browsing
+            && self.copy.rx.is_none()
+            && !self.transfer.paste_queue.is_empty()
+    }
+
+    /// Update what refers to an item that was moved.
+    fn item_moved(&mut self, name: &str, src: &Path, dest: &Path) {
+        self.follow_moved_in_clipboard(src, dest);
+        if let Err(e) = self.carry_note(src, dest) {
+            self.transfer
+                .paste_note_error
+                .get_or_insert_with(|| format!("{name}: {e}"));
+        }
+    }
+
+    /// Show the items transferred so far, now and then: reading the folders
+    /// again for each one takes far longer than moving it.
+    fn show_transfer_progress(&mut self) {
+        let recent = self
+            .transfer
+            .paste_refreshed_at
+            .is_some_and(|at| at.elapsed() < TRANSFER_REFRESH_INTERVAL);
+        if recent {
+            return;
+        }
+        self.refresh_entries_or_report();
+        if self.is_dual_panel_mode() {
+            self.refresh_right_panel_or_report();
+        }
+        self.transfer.paste_refreshed_at = Some(Instant::now());
+    }
+
     pub(crate) fn advance_paste_queue(&mut self) {
         if self.copy.rx.is_some() {
             return;
         }
+        let started = Instant::now();
         while let Some(src) = self.transfer.paste_queue.pop_front() {
             let name = src
                 .file_name()
@@ -605,6 +628,15 @@ impl App {
             if self.start_transfer_item(src, dest, name) {
                 return;
             }
+            if started.elapsed() > MOVE_SLICE && !self.transfer.paste_queue.is_empty() {
+                self.show_transfer_progress();
+                self.set_status(format!(
+                    "moving {}/{}",
+                    self.transfer.paste_ok_items + self.transfer.paste_failed_items,
+                    self.transfer.paste_total_items
+                ));
+                return; // continued by `pump_copy_progress`
+            }
         }
 
         self.transfer.paste_current_src = None;
@@ -617,7 +649,19 @@ impl App {
         if self.is_dual_panel_mode() {
             self.refresh_right_panel_or_report();
         }
-        if self.transfer.paste_failed_items == 0 && self.transfer.paste_ok_items > 0 {
+        let note_error = self.transfer.paste_note_error.take();
+        if std::mem::take(&mut self.transfer.paste_stopped)
+            && self.transfer.paste_ok_items < self.transfer.paste_total_items
+        {
+            self.set_status(format!(
+                "transfer stopped: {} of {} items done",
+                self.transfer.paste_ok_items, self.transfer.paste_total_items
+            ));
+        } else if self.transfer.paste_failed_items == 0
+            && let Some(e) = note_error
+        {
+            self.set_status(format!("transfer complete, but a note stayed behind: {e}"));
+        } else if self.transfer.paste_failed_items == 0 && self.transfer.paste_ok_items > 0 {
             self.set_status(format!(
                 "transfer complete: {} item",
                 self.transfer.paste_ok_items

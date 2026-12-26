@@ -229,6 +229,9 @@ pub(crate) fn handle_app_key_event_body(
                     match crate::util::fsops::rename_noreplace(&old_path, &new_path) {
                         Ok(()) => {
                             app.follow_moved_in_clipboard(&old_path, &new_path);
+                            if let Err(e) = app.carry_note(&old_path, &new_path) {
+                                app.set_status(format!("renamed, but its note was not kept: {e}"));
+                            }
                             renamed = Some(new_path);
                         }
                         // Keep the dialog open so the name can be corrected.
@@ -748,6 +751,11 @@ pub(crate) fn handle_app_key_event_body(
         }
         AppMode::Organize => {
             app.handle_organize_key(key);
+        }
+        AppMode::ConfirmQuit => {
+            if app.handle_confirm_quit_key(key.code) {
+                return Ok(KeyDispatchOutcome::Quit);
+            }
         }
         AppMode::ConfirmExtract => {
             app.handle_confirm_extract_key(key);

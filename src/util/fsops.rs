@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Rename `src` to `dst`, failing with `AlreadyExists` instead of silently
 /// replacing `dst` the way [`fs::rename`] does.
@@ -156,13 +157,67 @@ fn ensure_not_inside(src: &Path, dst: &Path) -> io::Result<()> {
 /// symlinks; with `keep_times`, modification times are preserved too (for
 /// moves). `on_progress` receives the total bytes copied so far. Stops at the
 /// first error, which names the entry; a partly written file is removed.
-///
-/// Walks with an explicit stack: recursion overflowed the worker thread's
-/// stack on deeply nested trees.
 pub fn copy_tree(
     src: &Path,
     dst: &Path,
     keep_times: bool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    copy_tree_cancellable(src, dst, keep_times, &AtomicBool::new(false), on_progress)
+}
+
+/// [`copy_tree`] that stops once `cancel` is set, failing with `Interrupted`
+/// and removing what it had copied.
+///
+/// Walks with an explicit stack: recursion overflowed the worker thread's
+/// stack on deeply nested trees.
+pub fn copy_tree_cancellable(
+    src: &Path,
+    dst: &Path,
+    keep_times: bool,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    let mut created = Vec::new();
+    let result = copy_steps(src, dst, keep_times, cancel, &mut created, on_progress);
+    if result.is_err() && cancel.load(Ordering::Relaxed) {
+        remove_created(&created);
+    }
+    result
+}
+
+/// Undo a copy: remove `created` (parents listed first), but nothing somebody
+/// else put into the new folders meanwhile.
+fn remove_created(created: &[PathBuf]) {
+    let is_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    // Finished folders may be read-only already.
+    #[cfg(unix)]
+    for dir in created.iter().filter(|p| is_dir(p)) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    for path in created.iter().rev() {
+        let _ = if is_dir(path) {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        };
+    }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    }
+    Ok(())
+}
+
+fn copy_steps(
+    src: &Path,
+    dst: &Path,
+    keep_times: bool,
+    cancel: &AtomicBool,
+    created: &mut Vec<PathBuf>,
     on_progress: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
     enum Step {
@@ -181,6 +236,7 @@ pub fn copy_tree(
             Step::FinishDir(dir, meta) => apply_metadata(&dir, &meta, keep_times),
             Step::Copy(from, to) => {
                 let result = (|| {
+                    check_cancel(cancel)?;
                     let mut meta = fs::symlink_metadata(&from)?;
                     if meta.is_symlink() {
                         match copy_symlink(&from, &to) {
@@ -194,11 +250,16 @@ pub fn copy_tree(
                             {
                                 meta = fs::metadata(&from)?;
                             }
-                            result => return result,
+                            result => {
+                                result?;
+                                created.push(to.clone());
+                                return Ok(());
+                            }
                         }
                     }
                     if meta.is_dir() {
                         fs::create_dir(&to)?;
+                        created.push(to.clone());
                         steps.push(Step::FinishDir(to.clone(), meta));
                         for child in fs::read_dir(&from)? {
                             let child = child?;
@@ -206,10 +267,11 @@ pub fn copy_tree(
                         }
                         Ok(())
                     } else if meta.is_file() {
-                        copy_file(&from, &to, &mut buffer, &mut |n| {
+                        copy_file(&from, &to, &mut buffer, cancel, &mut |n| {
                             copied = copied.saturating_add(n);
                             on_progress(copied);
                         })?;
+                        created.push(to.clone());
                         apply_metadata(&to, &meta, keep_times);
                         Ok(())
                     } else {
@@ -233,39 +295,44 @@ fn with_name(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", name.to_string_lossy()))
 }
 
+/// Copy into a temporary file next to `dst` that gets its name only once
+/// complete, so that no interruption leaves a cut-off file looking whole.
 fn copy_file(
     src: &Path,
     dst: &Path,
     buffer: &mut [u8],
+    cancel: &AtomicBool,
     on_chunk: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
+    // Checked again by the rename; this saves copying for nothing.
+    if fs::symlink_metadata(dst).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
     let mut input = File::open(src)?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
+    let dir = dst
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     // Owner-only until complete, so a private file is never exposed midway.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    // Removed again when dropped on an error.
+    let mut output = tempfile::Builder::new()
+        .prefix(".sbrs_copy_")
+        .tempfile_in(dir)?;
+    loop {
+        check_cancel(cancel)?;
+        let n = match input.read(buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        output.write_all(&buffer[..n])?;
+        on_chunk(n as u64);
     }
-    let mut output = options.open(dst)?;
-    let result = (|| {
-        loop {
-            let n = match input.read(buffer) {
-                Ok(0) => return Ok(()),
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            };
-            output.write_all(&buffer[..n])?;
-            on_chunk(n as u64);
-        }
-    })();
-    if result.is_err() {
-        // Ours: create_new guarantees it didn't exist before.
-        let _ = fs::remove_file(dst);
-    }
-    result
+    let output = output.into_temp_path();
+    rename_noreplace(&output, dst)?;
+    // Renamed: nothing left to remove.
+    let _ = output.keep();
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -365,6 +432,28 @@ mod tests {
         // Default test-thread stack size, like the copy worker's.
         copy(&src, &dst).unwrap();
         assert_eq!(fs::read_to_string(dst.join(&deep).join("f")).unwrap(), "x");
+    }
+
+    #[test]
+    fn cancelled_copy_removes_only_what_it_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("s"), tmp.path().join("d"));
+        fs::create_dir_all(src.join("sub")).unwrap();
+        for f in ["a", "sub/b"] {
+            fs::write(src.join(f), vec![0; 200_000]).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        // Stop midway through the second file.
+        let mut stop = |n| cancel.store(n > 250_000, Ordering::Relaxed);
+        let err = copy_tree_cancellable(&src, &dst, false, &cancel, &mut stop).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(!dst.exists());
+
+        // Already cancelled: an existing target isn't ours to remove.
+        fs::write(&dst, "mine").unwrap();
+        copy_tree_cancellable(&src, &dst, false, &cancel, &mut |_| {}).unwrap_err();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "mine");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
 
     #[test]

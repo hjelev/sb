@@ -41,6 +41,7 @@ mod app_git;
 mod app_images;
 mod app_init;
 mod app_input;
+mod app_jobs;
 mod app_listing;
 mod app_meta;
 mod app_mouse;
@@ -133,6 +134,12 @@ struct TransferState {
     paste_failed_items: usize,
     /// "name: reason" of the first failed item, for the final summary.
     paste_first_error: Option<String>,
+    /// Why the note of a moved item stayed behind, for the final summary.
+    paste_note_error: Option<String>,
+    /// The user stopped the transfer before all items were done.
+    paste_stopped: bool,
+    /// When the panels last showed the progress of the running transfer.
+    paste_refreshed_at: Option<Instant>,
     download_rx: Option<Receiver<DownloadProgressMsg>>,
     download_pending_url: Option<String>,
     download_pending_name: Option<String>,
@@ -544,6 +551,8 @@ struct App {
     /// Plugins panel: selected plugin row and whether it is capturing a key to
     /// bind the selected plugin's `entry()`.
     plugins_panel: PluginsPanelState,
+    /// Watched by the running file jobs; see `app_jobs`.
+    jobs_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// AI commit-message settings and runtime: provider/model/key edit buffers,
     /// stored per-provider keys, the auto-commit flag, the in-flight
     /// commit-request + key-validation channels, and key-validation state.
@@ -733,6 +742,7 @@ fn exit_with(code: io::Result<i32>) -> io::Result<()> {
 /// with an error: plugin quit hooks, unmounting, and persisting view state.
 fn shutdown_app(app: &mut App) {
     util::signals::shutdown_started();
+    app.stop_jobs_for_exit();
     // Fire plugin on_quit hooks; the UI is going away, so their effects are
     // discarded (side effects like writing files still happen in Lua).
     if app.plugins.wants_hook(plugin::runtime::Hook::Quit) {

@@ -446,6 +446,41 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
         );
     } else if app.mode == AppMode::SshPicker {
         render_ssh_picker_overlay(f, app, ctx, tab_overlay_anchor);
+    } else if app.mode == AppMode::ConfirmQuit {
+        let area = f.area();
+        let lines = [
+            format!("Still {}.", app.running_jobs().join(", ")),
+            "Stopping removes unfinished files.".to_string(),
+            String::new(),
+            "y = stop and quit".to_string(),
+            "s = stop, but stay in sb".to_string(),
+            "n / Esc = keep going".to_string(),
+        ];
+        let content_w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
+        let dialog_w = (content_w + 2)
+            .max(40)
+            .min(area.width.saturating_sub(4).max(1));
+        let dialog_h = (lines.len() as u16 + 2).min(area.height.saturating_sub(4).max(1));
+        let confirm_area = Rect::new(
+            (area.width.saturating_sub(dialog_w)) / 2,
+            (area.height.saturating_sub(dialog_h)) / 2,
+            dialog_w,
+            dialog_h,
+        );
+        f.render_widget(Clear, confirm_area);
+        f.render_widget(
+            Paragraph::new(lines.join("\n"))
+                .wrap(Wrap { trim: true })
+                .style(Style::default().fg(active_theme.overlay_section))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .title(" Quit? ")
+                        .title_style(Style::default().fg(active_theme.text_normal)),
+                ),
+            confirm_area,
+        );
     } else if app.mode == AppMode::ConfirmExtract {
         let area = f.area();
         let to_extract = &app.archive.extract_targets;

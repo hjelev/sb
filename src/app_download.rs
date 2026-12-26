@@ -223,11 +223,13 @@ impl App {
         self.mode = AppMode::Browsing;
         self.set_status(format!("downloading {} via {}", file_name, tool));
 
+        let cancel = std::sync::Arc::clone(&self.jobs_cancel);
         self.transfer.download_rx = Some(util::background::spawn_worker(move |tx| {
             let result = util::command::CommandBuilder::download_with_progress(
                 tool,
                 &url,
                 &output_path,
+                &cancel,
                 |hint| {
                     let _ = tx.send(DownloadProgressMsg::Status(hint.to_string()));
                 },

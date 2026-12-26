@@ -29,6 +29,7 @@ pub(crate) fn run_tui_body(
         app.pump_copy_total_prescan();
         app.pump_copy_progress();
         app.pump_download_progress();
+        app.pump_confirm_quit();
         app.pump_folder_size_progress();
         app.pump_recursive_mtime_progress();
         app.pump_current_dir_total_size_progress();
@@ -371,7 +372,13 @@ pub(crate) fn run_tui_body(
             // Any dispatched key may mutate state; repaint on the next iteration.
             app.needs_redraw = true;
             match key_dispatch::handle_app_key_event(terminal, app, key, &mut deferred_key) {
-                Ok(key_dispatch::KeyDispatchOutcome::Quit) => break,
+                Ok(key_dispatch::KeyDispatchOutcome::Quit) => {
+                    // The dialog itself answers with Quit as well.
+                    if app.mode == AppMode::ConfirmQuit || app.running_jobs().is_empty() {
+                        break;
+                    }
+                    app.mode = AppMode::ConfirmQuit;
+                }
                 Ok(key_dispatch::KeyDispatchOutcome::ContinueLoop) => continue,
                 Ok(key_dispatch::KeyDispatchOutcome::Ok) => {}
                 // A failed action (external tool, file I/O, ...) must not end
