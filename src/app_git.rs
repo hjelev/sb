@@ -162,6 +162,47 @@ impl App {
         })
     }
 
+    /// Whether `path` is in a git repository. Quick, however big that is.
+    pub(crate) fn is_in_git_repo(path: &Path) -> bool {
+        CommandBuilder::git_command(path, &["rev-parse", "--git-dir"])
+            .is_ok_and(|out| out.status.success())
+    }
+
+    /// Whether anything is changed, failing with `TimedOut` after `timeout`.
+    pub(crate) fn git_is_dirty(path: &Path, timeout: Duration) -> io::Result<bool> {
+        // Only "is there any change?" matters: stop git at the first byte of
+        // output instead of buffering the full list. Unlike `diff-index HEAD`
+        // this works before the first commit, and doesn't take a file that was
+        // merely touched for a changed one. This runs every few seconds while
+        // idle, so it must not lock the index against the user's own git.
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(path)
+            .arg("--no-optional-locks")
+            .args(repo_command_overrides(path))
+            .args([
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                // Looking into submodules would obey their settings.
+                "--ignore-submodules=dirty",
+            ]);
+        let out = crate::util::command::output_with_limits(
+            cmd,
+            crate::util::command::CaptureLimits {
+                timeout,
+                max_bytes: Some(1),
+                ..Default::default()
+            },
+        )?;
+        if !out.status.success() {
+            let reason = crate::util::command::first_message_line(&out.stderr);
+            return Err(io::Error::other(
+                reason.unwrap_or_else(|| out.status.to_string()),
+            ));
+        }
+        Ok(!out.stdout.is_empty())
+    }
+
     pub(crate) fn get_git_info(path: &PathBuf) -> Option<GitInfo> {
         let branch = CommandBuilder::git_command(path, &["symbolic-ref", "--short", "-q", "HEAD"])
             .ok()
@@ -186,36 +227,7 @@ impl App {
                     })
             })?;
 
-        // Only "is there any change?" matters: stop git at the first byte of
-        // output instead of buffering the full list. Unlike `diff-index HEAD`
-        // this works before the first commit, and doesn't take a file that was
-        // merely touched for a changed one. This runs every few seconds while
-        // idle, so it must not lock the index against the user's own git.
-        let is_dirty = {
-            let mut cmd = std::process::Command::new("git");
-            cmd.current_dir(path)
-                .arg("--no-optional-locks")
-                .args(repo_command_overrides(path))
-                .args([
-                    "status",
-                    "--porcelain",
-                    "--untracked-files=normal",
-                    // Looking into submodules would obey their settings.
-                    "--ignore-submodules=dirty",
-                ]);
-            let out = crate::util::command::output_with_limits(
-                cmd,
-                crate::util::command::CaptureLimits {
-                    max_bytes: Some(1),
-                    ..Default::default()
-                },
-            )
-            .ok()?;
-            if !out.status.success() {
-                return None;
-            }
-            !out.stdout.is_empty()
-        };
+        let is_dirty = App::git_is_dirty(path, Duration::from_secs(600)).ok()?;
 
         let latest_tag = CommandBuilder::git_command(
             path,

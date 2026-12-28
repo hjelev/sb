@@ -436,7 +436,9 @@ impl App {
                 }
             }
             Err(e) => {
+                // Keep the dialog open, so that the text isn't lost.
                 self.set_status(format!("save note failed: {}", e));
+                return;
             }
         }
 

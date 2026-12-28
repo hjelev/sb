@@ -635,12 +635,12 @@ impl App {
         path: PathBuf,
         opts: PreviewBuildOptions,
         regs: &[crate::plugin::PreviewerReg],
-        cancel: &AtomicBool,
+        cancel: &std::sync::Arc<AtomicBool>,
     ) -> PreviewContentMsg {
         if !path.is_dir()
             && let Some(reg) = crate::plugin::preview::match_previewer(regs, &path)
         {
-            return match crate::plugin::preview::run_peek(reg, &path, 1000) {
+            return match crate::plugin::preview::run_peek(reg, &path, 1000, cancel) {
                 Ok((lines, footer)) => PreviewContentMsg::Ready {
                     request_id,
                     path,

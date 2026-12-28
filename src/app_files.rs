@@ -291,6 +291,13 @@ impl App {
         is_link
     }
 
+    /// Take the note of a converted file along to its new name.
+    fn carry_note_or_status(&mut self, old: &Path, new: &Path) {
+        if let Err(e) = self.carry_note(old, new) {
+            self.set_status(format!("converted, but its note was not kept: {e}"));
+        }
+    }
+
     pub(crate) fn protect_file_with_age(&mut self, input: &PathBuf) -> io::Result<()> {
         if self.refuse_age_on_link(input) {
             return Ok(());
@@ -319,7 +326,10 @@ impl App {
         match result {
             Ok(()) => {
                 match fs::remove_file(input) {
-                    Ok(()) => self.set_status("file protected with age password"),
+                    Ok(()) => {
+                        self.set_status("file protected with age password");
+                        self.carry_note_or_status(input, &protected_path);
+                    }
                     Err(e) => self.set_status(format!(
                         "encrypted copy created, but the UNPROTECTED original could not be removed: {e}"
                     )),
@@ -358,7 +368,10 @@ impl App {
         match result {
             Ok(()) => {
                 match fs::remove_file(input) {
-                    Ok(()) => self.set_status("password protection removed"),
+                    Ok(()) => {
+                        self.set_status("password protection removed");
+                        self.carry_note_or_status(input, &plain_path);
+                    }
                     Err(e) => self.set_status(format!(
                         "decrypted, but the .age file could not be removed: {e}"
                     )),

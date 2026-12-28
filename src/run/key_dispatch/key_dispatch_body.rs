@@ -89,7 +89,7 @@ pub(crate) fn handle_app_key_event_body(
         },
         AppMode::DbPreview => match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
-                app.mode = AppMode::Browsing;
+                app.close_sqlite_preview();
             }
             KeyCode::Left => {
                 app.switch_sqlite_preview_table(-1);

@@ -12,6 +12,7 @@ use mlua::{Lua, Table};
 use crate::util::keymap::KeyCombo;
 
 use super::api::{self, SpawnReq};
+use super::limit::{CPU_LIMIT, limited};
 use super::{
     LoadedPlugin, PluginCtx, PluginEffect, PluginHooks, PluginMsg, PluginSource, PreviewerReg,
 };
@@ -135,7 +136,8 @@ impl PluginRuntime {
             p.hooks = PluginHooks::default();
             (p.source.script.clone(), p.source.name.clone())
         };
-        let result: Result<(), String> = (|| {
+        let lua = self.lua.clone();
+        let result: Result<(), String> = limited(&lua, CPU_LIMIT, None, || {
             let code = std::fs::read_to_string(&script).map_err(|e| e.to_string())?;
             let module: Table = self
                 .lua
@@ -171,7 +173,7 @@ impl PluginRuntime {
                 setup.call::<()>(()).map_err(|e| e.to_string())?;
             }
             Ok(())
-        })();
+        });
         if let Err(msg) = result {
             self.plugins[idx].last_error = Some(msg);
         }
@@ -328,7 +330,7 @@ impl PluginRuntime {
             self.lua.globals().set("sb", sb)?;
             func.call::<()>(ctx_t)
         };
-        let result = call().map_err(|e| e.to_string());
+        let result = limited(&self.lua, CPU_LIMIT, None, call).map_err(|e| e.to_string());
 
         if let Some(reqs) = spawns {
             for req in reqs.take() {
@@ -426,7 +428,7 @@ impl PluginRuntime {
             res.set("stderr", stderr)?;
             cb.call::<()>(res)
         };
-        let result = call().map_err(|e| e.to_string());
+        let result = limited(&self.lua, CPU_LIMIT, None, call).map_err(|e| e.to_string());
         let _ = self.lua.remove_registry_value(key);
         for req in spawns.take() {
             self.start_spawn(plugin, req);

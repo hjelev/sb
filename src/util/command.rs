@@ -575,22 +575,6 @@ fn searched_in_path(cmd: &Command) -> bool {
     !cmd.get_program().to_string_lossy().contains('/')
 }
 
-/// Run a non-interactive `cmd` with its output captured, returning on failure
-/// the reason the tool itself gave rather than just its exit status.
-///
-/// Detached from the tty, so a tool that wants to ask something (e.g. `unzip`
-/// for a password) fails instead of prompting over the TUI.
-pub fn run_captured(cmd: &mut Command) -> Result<(), String> {
-    detach_from_tty(cmd);
-    let tool = program_name(cmd);
-    let via_path = searched_in_path(cmd);
-    match cmd.stdin(Stdio::null()).stdout(Stdio::null()).output() {
-        Ok(out) => describe_exit(&tool, via_path, Ok(out.status))
-            .map_err(|exit| first_message_line(&out.stderr).unwrap_or(exit)),
-        Err(e) => describe_exit(&tool, via_path, Err(e)),
-    }
-}
-
 /// How [`run_job`] judges and reports a tool's result.
 #[derive(Clone, Copy, Default)]
 pub struct JobOptions {
@@ -600,8 +584,12 @@ pub struct JobOptions {
     pub errors_on_stdout: bool,
 }
 
-/// [`run_captured`] for long jobs on a worker thread: calls `on_tick` while
-/// the tool runs, and stops it once `cancel` is set.
+/// Run a non-interactive `cmd` on a worker thread, returning on failure the
+/// reason the tool itself gave rather than just its exit status. Calls
+/// `on_tick` while the tool runs, and stops it once `cancel` is set.
+///
+/// Detached from the tty, so a tool that wants to ask something (e.g. `unzip`
+/// for a password) fails instead of prompting over the TUI.
 pub fn run_job(
     cmd: &mut Command,
     options: JobOptions,
@@ -1025,8 +1013,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn run_captured_reports_the_tools_own_message() {
-        let sh = |script: &str| run_captured(Command::new("sh").args(["-c", script]));
+    fn run_job_reports_the_tools_own_message() {
+        let run = |cmd: &mut Command| {
+            let go = AtomicBool::new(false);
+            run_job(cmd, JobOptions::default(), &go, &mut || {})
+        };
+        let sh = |script: &str| run(Command::new("sh").args(["-c", script]));
         assert_eq!(sh("echo noise; exit 0"), Ok(()));
         assert_eq!(
             sh("printf '[x.zip]\\n\\n  no such entry\\nexiting\\n' >&2; exit 9"),
@@ -1034,7 +1026,7 @@ mod tests {
         );
         assert_eq!(sh("exit 3"), Err("sh exited with status 3".to_string()));
         assert_eq!(
-            run_captured(&mut Command::new("sbrs-no-such-tool")),
+            run(&mut Command::new("sbrs-no-such-tool")),
             Err("sbrs-no-such-tool not found in PATH".to_string())
         );
     }

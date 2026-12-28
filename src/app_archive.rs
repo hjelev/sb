@@ -17,7 +17,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 
-use crate::util::command::{CommandBuilder, JobOptions, run_captured, run_job};
+use crate::util::command::{CommandBuilder, JobOptions, run_job};
 use crate::util::fsops::rename_noreplace;
 use crate::{App, AppMode, ArchiveKind, ArchiveMount, ArchiveProgressMsg};
 
@@ -66,6 +66,11 @@ impl App {
             return true;
         }
 
+        if self.archive.mount_rx.is_some() {
+            self.set_status("still opening another archive");
+            return false;
+        }
+
         let mount_path = match self.create_archive_mount_path() {
             Ok(path) => path,
             Err(e) => {
@@ -74,28 +79,55 @@ impl App {
             }
         };
 
-        // Captured: the TUI is on screen, so the tool must neither print over it
-        // nor wait for a passphrase.
-        match run_captured(Command::new(tool).arg(&archive_path).arg(&mount_path)) {
-            Ok(()) => {
-                let archive_name = crate::util::classify::display_name(&archive_path);
-                let return_dir = self.active_panel_dir();
-                crate::util::cleanup::register_mount(&mount_path);
-                self.archive_mounts.push(ArchiveMount {
-                    archive_path,
-                    mount_path: mount_path.clone(),
-                    return_dir,
-                    archive_name,
-                });
-                self.try_enter_dir_on_active_panel(mount_path);
-                true
-            }
-            Err(reason) => {
+        // On a worker thread: reading a big archive's index takes a while.
+        let mount = ArchiveMount {
+            archive_name: crate::util::classify::display_name(&archive_path),
+            archive_path,
+            mount_path,
+            return_dir: self.active_panel_dir(),
+        };
+        self.set_status(format!("opening {}...", mount.archive_name));
+        let tool = tool.to_string();
+        let cancel = Arc::clone(&self.jobs_cancel);
+        self.archive.mount_rx = Some(spawn_worker(move |tx| {
+            // Captured: the TUI is on screen, so the tool must neither print
+            // over it nor wait for a passphrase.
+            let mut cmd = Command::new(&tool);
+            cmd.arg(&mount.archive_path).arg(&mount.mount_path);
+            let result = run_job(&mut cmd, JobOptions::default(), &cancel, &mut || {});
+            match &result {
+                Ok(()) => crate::util::cleanup::register_mount(&mount.mount_path),
                 // remove_dir, never recursive: the tool may have mounted anyway.
-                let _ = fs::remove_dir(&mount_path);
-                self.set_status(format!("failed to mount archive with {tool}: {reason}"));
-                false
+                Err(_) => {
+                    let _ = fs::remove_dir(&mount.mount_path);
+                }
             }
+            let result =
+                result.map_err(|reason| format!("failed to mount archive with {tool}: {reason}"));
+            let _ = tx.send((mount, result));
+        }));
+        true
+    }
+
+    /// Enter an archive once it is mounted, unless the user went on to
+    /// something else.
+    pub(crate) fn pump_archive_mount(&mut self) {
+        let Some((mount, result)) = pump_once(&mut self.archive.mount_rx) else {
+            return;
+        };
+        if let Err(reason) = result {
+            self.set_status(reason);
+            return;
+        }
+        let (mount_path, name) = (mount.mount_path.clone(), mount.archive_name.clone());
+        let still_there =
+            self.mode == AppMode::Browsing && self.active_panel_dir() == mount.return_dir;
+        self.archive_mounts.push(mount);
+        if still_there {
+            self.clear_status();
+            self.try_enter_dir_on_active_panel(mount_path);
+        } else {
+            self.set_status(format!("{name} is mounted: open it from the Remote tab"));
         }
     }
 

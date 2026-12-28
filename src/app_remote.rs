@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::ui;
-use crate::util::background::{drain_channel, spawn_worker};
+use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use crate::util::command::{CommandBuilder, detach_from_tty, first_message_line};
 use crate::util::tui::{self, ResumeMode};
 use crate::{
@@ -286,12 +286,10 @@ impl App {
     }
 
     pub(crate) fn parse_rclone_remotes() -> Vec<RemoteEntry> {
-        let out = match Command::new("rclone")
-            // Never ask for the config password over the TUI.
-            .args(["listremotes", "--long", "--ask-password=false"])
-            .stdin(Stdio::null())
-            .output()
-        {
+        let mut cmd = Command::new("rclone");
+        // Never ask for the config password over the TUI.
+        cmd.args(["listremotes", "--long", "--ask-password=false"]);
+        let out = match crate::util::command::output_with_timeout(cmd, Duration::from_secs(20)) {
             Ok(o) if o.status.success() => o,
             _ => return Vec::new(),
         };
@@ -349,7 +347,42 @@ impl App {
         mounts
     }
 
+    /// List the remotes, those of rclone as known so far: asking it anew may
+    /// take a while (or for good, with a `password_command` that hangs), so
+    /// that runs on a worker thread.
     pub(crate) fn refresh_remote_entries(&mut self) {
+        if self.integration_active("rclone") && self.remote.rclone_rx.is_none() {
+            self.remote.rclone_rx = Some(spawn_worker(|tx| {
+                let _ = tx.send(App::parse_rclone_remotes());
+            }));
+        }
+        self.collect_remote_entries();
+    }
+
+    pub(crate) fn pump_rclone_remotes(&mut self) {
+        let Some(remotes) = pump_once(&mut self.remote.rclone_rx) else {
+            return;
+        };
+        self.remote.rclone = remotes;
+        // Rows may shift: keep the same one selected.
+        let selected = self
+            .remote
+            .entries
+            .get(self.remote.picker_selection)
+            .map(|e| (std::mem::discriminant(e), e.alias().to_string()));
+        self.collect_remote_entries();
+        if let Some((kind, alias)) = selected
+            && let Some(row) = self
+                .remote
+                .entries
+                .iter()
+                .position(|e| std::mem::discriminant(e) == kind && e.alias() == alias)
+        {
+            self.remote.picker_selection = row;
+        }
+    }
+
+    fn collect_remote_entries(&mut self) {
         let has_sshfs = self.integration_active("sshfs");
         let has_rclone = self.integration_active("rclone");
         let mut entries: Vec<RemoteEntry> = Vec::new();
@@ -357,7 +390,7 @@ impl App {
             entries.extend(App::parse_ssh_config().into_iter().map(RemoteEntry::Ssh));
         }
         if has_rclone {
-            entries.extend(App::parse_rclone_remotes());
+            entries.extend(self.remote.rclone.iter().cloned());
         }
         entries.extend(
             self.archive_mounts

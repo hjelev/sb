@@ -17,11 +17,12 @@
 //! snapshot plus an `sb` API table whose functions queue [`PluginEffect`]s,
 //! applied to `&mut App` after the call returns. Lua errors are contained
 //! (recorded on the plugin, surfaced in the status line / Plugins panel) and
-//! must never crash the TUI.
+//! must never crash the TUI. Code that keeps computing is stopped (see [`limit`]).
 
 pub(crate) mod api;
 pub(crate) mod discovery;
 pub(crate) mod effects;
+pub(crate) mod limit;
 pub(crate) mod preview;
 pub(crate) mod prompt;
 pub(crate) mod runtime;

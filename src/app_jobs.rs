@@ -74,6 +74,10 @@ impl App {
         }
         wait_for_worker(self.archive.rx.take(), deadline);
         wait_for_worker(self.archive.extract_rx.take(), deadline);
+        // Mounted before it could be stopped: to be unmounted with the others.
+        if let Some((mount, Ok(()))) = wait_for_worker(self.archive.mount_rx.take(), deadline) {
+            self.archive_mounts.push(mount);
+        }
         wait_for_worker(self.transfer.download_rx.take(), deadline);
         wait_for_worker(self.delete.rx.take(), deadline);
     }

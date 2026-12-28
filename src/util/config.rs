@@ -124,7 +124,7 @@ pub fn last_path_file() -> std::path::PathBuf {
 /// This is separate from [`AppConfig`] (which is env-only / runtime flags).
 /// Settings here survive across application restarts. Unknown settings are preserved
 /// for forward compatibility (allowing new settings to be added without loss).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SbPersistConfig {
     /// The view mode to restore on next launch: `"Normal"`, `"Preview"`, or `"DualPanel"`.
     pub view_mode: String,
@@ -449,7 +449,9 @@ impl SbPersistConfig {
         for (n, path) in sorted_bookmarks {
             lines.push(format!("bookmark_{} = {}", n, path));
         }
-        for (key, val) in &self.unknown {
+        let mut unknown: Vec<(&String, &String)> = self.unknown.iter().collect();
+        unknown.sort();
+        for (key, val) in unknown {
             lines.push(format!("{} = {}", key, val));
         }
         let content = lines.join("\n") + "\n";
@@ -527,308 +529,67 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_bookmark_serialization_round_trip() {
-        let mut cfg = SbPersistConfig::default();
-        cfg.bookmarks.insert(0, "/tmp/test0".to_string());
-        cfg.bookmarks.insert(3, "/home/user/projects".to_string());
-        cfg.bookmarks.insert(9, "/var/log".to_string());
-
+    /// `cfg` after being saved and loaded again.
+    fn saved_and_loaded(cfg: &SbPersistConfig) -> SbPersistConfig {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-
-        // Simulate what save() would write
-        let mut lines = vec!["# sb config".to_string()];
-        lines.push(format!("view_mode = {}", cfg.view_mode));
-        lines.push(format!("current_theme = {}", cfg.current_theme));
-        let mut sorted: Vec<(&u8, &String)> = cfg.bookmarks.iter().collect();
-        sorted.sort_by_key(|(n, _)| *n);
-        for (n, bpath) in &sorted {
-            lines.push(format!("bookmark_{} = {}", n, bpath));
-        }
-        let content = lines.join("\n") + "\n";
-        std::fs::write(&path, &content).unwrap();
-
-        // Parse it back
-        let loaded = content
-            .lines()
-            .fold(SbPersistConfig::default(), |mut c, line| {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    return c;
-                }
-                if let Some((k, v)) = line.split_once('=') {
-                    let k = k.trim();
-                    let v = v.trim();
-                    if k.starts_with("bookmark_")
-                        && let Ok(n) = k["bookmark_".len()..].parse::<u8>()
-                        && n <= 9
-                        && !v.is_empty()
-                    {
-                        c.bookmarks.insert(n, v.to_string());
-                    }
-                }
-                c
-            });
-
-        assert_eq!(loaded.bookmarks.get(&0), Some(&"/tmp/test0".to_string()));
-        assert_eq!(
-            loaded.bookmarks.get(&3),
-            Some(&"/home/user/projects".to_string())
-        );
-        assert_eq!(loaded.bookmarks.get(&9), Some(&"/var/log".to_string()));
+        cfg.save_to(&path).unwrap();
+        SbPersistConfig::load_from(&path).unwrap()
     }
 
-    #[test]
-    fn test_shortcut_serialization_round_trip() {
-        let mut cfg = SbPersistConfig::default();
-        cfg.shortcuts.insert("rename".to_string(), "u".to_string());
-        cfg.shortcuts
-            .insert("sort_menu".to_string(), "ctrl+t".to_string());
-
-        // Simulate what save() writes for shortcuts (sorted by id).
-        let mut sorted: Vec<(&String, &String)> = cfg.shortcuts.iter().collect();
-        sorted.sort_by_key(|(k, _)| *k);
-        let content = sorted
+    fn map(items: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+        items
             .iter()
-            .map(|(id, combo)| format!("shortcut_{} = {}", id, combo))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(content, "shortcut_rename = u\nshortcut_sort_menu = ctrl+t");
-
-        // Parse it back with load()'s prefix logic.
-        let loaded = content
-            .lines()
-            .fold(SbPersistConfig::default(), |mut c, line| {
-                if let Some((k, v)) = line.split_once('=') {
-                    let (k, v) = (k.trim(), v.trim());
-                    if let Some(id) = k.strip_prefix("shortcut_")
-                        && !id.is_empty()
-                        && !v.is_empty()
-                    {
-                        c.shortcuts.insert(id.to_string(), v.to_string());
-                    }
-                }
-                c
-            });
-        assert_eq!(loaded.shortcuts.get("rename"), Some(&"u".to_string()));
-        assert_eq!(
-            loaded.shortcuts.get("sort_menu"),
-            Some(&"ctrl+t".to_string())
-        );
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
-    fn test_plugin_settings_round_trip() {
-        let mut cfg = SbPersistConfig {
-            disabled_plugins: vec!["cdlog".to_string(), "linecount".to_string()],
-            ..Default::default()
-        };
-        cfg.plugin_bindings
-            .insert("touch-notify".to_string(), "ctrl+t".to_string());
-
-        // Simulate what save() writes for plugin settings.
-        let mut lines = Vec::new();
-        lines.push(format!(
-            "disabled_plugins = {}",
-            cfg.disabled_plugins.join(",")
-        ));
-        let mut sorted: Vec<(&String, &String)> = cfg.plugin_bindings.iter().collect();
-        sorted.sort_by_key(|(k, _)| *k);
-        for (name, combo) in sorted {
-            lines.push(format!("plugin_key_{} = {}", name, combo));
-        }
-        let content = lines.join("\n");
-        assert_eq!(
-            content,
-            "disabled_plugins = cdlog,linecount\nplugin_key_touch-notify = ctrl+t"
-        );
-
-        // Parse it back with load()'s prefix logic.
-        let loaded = content
-            .lines()
-            .fold(SbPersistConfig::default(), |mut c, line| {
-                if let Some((k, v)) = line.split_once('=') {
-                    let (k, v) = (k.trim(), v.trim());
-                    if k == "disabled_plugins" {
-                        c.disabled_plugins = v
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                            .collect();
-                    } else if let Some(name) = k.strip_prefix("plugin_key_")
-                        && !name.is_empty()
-                        && !v.is_empty()
-                    {
-                        c.plugin_bindings.insert(name.to_string(), v.to_string());
-                    }
-                }
-                c
-            });
-        assert_eq!(loaded.disabled_plugins, vec!["cdlog", "linecount"]);
-        assert_eq!(
-            loaded.plugin_bindings.get("touch-notify"),
-            Some(&"ctrl+t".to_string())
-        );
-    }
-
-    /// Reproduce `load()`'s parse of one config line into `cfg`, including the
-    /// per-provider `ai_model_*`/`ai_api_key_*` and legacy `ai_model`/
-    /// `ai_api_key` handling. Legacy migration is applied by the caller after
-    /// all lines are folded.
-    fn parse_line_into(
-        mut c: SbPersistConfig,
-        line: &str,
-        legacy_key: &mut Option<String>,
-        legacy_model: &mut Option<String>,
-    ) -> SbPersistConfig {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            return c;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            let (k, v) = (k.trim(), v.trim());
-            match k {
-                "ai_provider" => c.ai_provider = v.to_string(),
-                "ai_model" => *legacy_model = Some(v.to_string()),
-                "ai_api_key" => *legacy_key = Some(v.to_string()),
-                k if k.starts_with("ai_model_") => {
-                    let provider = &k["ai_model_".len()..];
-                    if !provider.is_empty() && !v.is_empty() {
-                        c.ai_models.insert(provider.to_string(), v.to_string());
-                    }
-                }
-                k if k.starts_with("ai_api_key_") => {
-                    let provider = &k["ai_api_key_".len()..];
-                    if !provider.is_empty() && !v.is_empty() {
-                        c.ai_api_keys.insert(provider.to_string(), v.to_string());
-                    }
-                }
-                "ai_auto_commit" => {
-                    c.ai_auto_commit = matches!(v.to_ascii_lowercase().as_str(), "1" | "true");
-                }
-                _ => {}
-            }
-        }
-        c
-    }
-
-    #[test]
-    fn test_ai_settings_round_trip() {
-        // Default provider is groq; models/keys empty so they fall back at runtime.
-        let def = SbPersistConfig::default();
-        assert_eq!(def.ai_provider, "groq");
-        assert!(def.ai_models.is_empty() && def.ai_api_keys.is_empty());
-        assert!(!def.ai_auto_commit);
-
-        // Separate per-provider models/keys are written as `ai_model_<provider>`
-        // / `ai_api_key_<provider>` and parsed back into their maps.
-        let mut cfg = SbPersistConfig {
+    fn all_settings_survive_saving() {
+        let cfg = SbPersistConfig {
+            view_mode: "DualPanel".to_string(),
+            current_theme: "nord".to_string(),
+            nerd_font: Some(true),
+            disable_clock: Some(false),
+            hide_notes: true,
+            preview_wrap: true,
+            filename_color_mode: FilenameColorMode::Less,
+            folder_size_enabled: true,
+            disabled_integrations: vec!["bat".to_string(), "timg".to_string()],
+            bookmarks: [(0, "/tmp/test0"), (3, "/home/user/a = b"), (9, "/var/log")]
+                .map(|(n, path)| (n, path.to_string()))
+                .into(),
             ai_provider: "github".to_string(),
-            ..Default::default()
+            ai_models: map(&[("groq", "llama-3.3"), ("github", "openai/gpt-4o-mini")]),
+            ai_api_keys: map(&[("groq", "secret="), ("github", "other")]),
+            ai_auto_commit: true,
+            shortcuts: map(&[("rename", "u"), ("sort_menu", "ctrl+t")]),
+            disabled_plugins: vec!["cdlog".to_string(), "linecount".to_string()],
+            seeded_plugins: vec!["duh".to_string()],
+            plugin_bindings: map(&[("touch-notify", "ctrl+t")]),
+            unknown: map(&[("from_the_future", "1")]),
         };
-        cfg.ai_models
-            .insert("groq".to_string(), "llama-3.3-70b-versatile".to_string());
-        cfg.ai_models
-            .insert("github".to_string(), "openai/gpt-4o-mini".to_string());
-        cfg.ai_api_keys
-            .insert("groq".to_string(), "groq-secret".to_string());
-        cfg.ai_api_keys
-            .insert("github".to_string(), "github-secret".to_string());
-        cfg.ai_auto_commit = true;
-
-        let content = {
-            let mut lines = vec!["# sb config".to_string()];
-            lines.push(format!("ai_provider = {}", cfg.ai_provider));
-            lines.push(format!("ai_auto_commit = {}", cfg.ai_auto_commit));
-            let mut sorted_models: Vec<(&String, &String)> = cfg.ai_models.iter().collect();
-            sorted_models.sort_by_key(|(k, _)| *k);
-            for (provider, model) in sorted_models {
-                lines.push(format!("ai_model_{} = {}", provider, model));
-            }
-            let mut sorted: Vec<(&String, &String)> = cfg.ai_api_keys.iter().collect();
-            sorted.sort_by_key(|(k, _)| *k);
-            for (provider, key) in sorted {
-                lines.push(format!("ai_api_key_{} = {}", provider, key));
-            }
-            lines.join("\n") + "\n"
-        };
-
-        let mut legacy_key = None;
-        let mut legacy_model = None;
-        let loaded = content.lines().fold(SbPersistConfig::default(), |c, line| {
-            parse_line_into(c, line, &mut legacy_key, &mut legacy_model)
-        });
-
-        assert_eq!(loaded.ai_provider, "github");
-        assert_eq!(
-            loaded.ai_models.get("groq"),
-            Some(&"llama-3.3-70b-versatile".to_string())
-        );
-        assert_eq!(
-            loaded.ai_models.get("github"),
-            Some(&"openai/gpt-4o-mini".to_string())
-        );
-        assert_eq!(
-            loaded.ai_api_keys.get("groq"),
-            Some(&"groq-secret".to_string())
-        );
-        assert_eq!(
-            loaded.ai_api_keys.get("github"),
-            Some(&"github-secret".to_string())
-        );
-        assert!(loaded.ai_auto_commit);
+        // Compares all fields, also ones added later.
+        assert_eq!(saved_and_loaded(&cfg), cfg);
+        let defaults = SbPersistConfig::default();
+        assert_eq!(saved_and_loaded(&defaults), defaults);
     }
 
     #[test]
-    fn test_legacy_ai_api_key_migrates_to_active_provider() {
-        // An old config with a single `ai_api_key` line should migrate that key
-        // into the active provider's slot on load.
-        let content = "ai_provider = github\nai_api_key = old-token\n";
-        let mut legacy_key = None;
-        let mut legacy_model = None;
-        let mut loaded = content.lines().fold(SbPersistConfig::default(), |c, line| {
-            parse_line_into(c, line, &mut legacy_key, &mut legacy_model)
-        });
-        // Apply the same post-loop migration as load().
-        if let Some(key) = legacy_key
-            && !key.is_empty()
-        {
-            loaded
-                .ai_api_keys
-                .entry(loaded.ai_provider.clone())
-                .or_insert(key);
-        }
-        assert_eq!(
-            loaded.ai_api_keys.get("github"),
-            Some(&"old-token".to_string())
-        );
+    fn unusable_entries_are_ignored() {
+        let cfg = SbPersistConfig::parse("bookmark_10 = /a\nbookmark_x = /b\nbookmark_1 =\n");
+        assert_eq!(cfg, SbPersistConfig::default());
     }
 
     #[test]
-    fn test_legacy_ai_model_migrates_to_active_provider() {
-        // An old config with a single `ai_model` line should migrate that model
-        // into the active provider's slot on load.
-        let content = "ai_provider = github\nai_model = openai/gpt-4o-mini\n";
-        let mut legacy_key = None;
-        let mut legacy_model = None;
-        let mut loaded = content.lines().fold(SbPersistConfig::default(), |c, line| {
-            parse_line_into(c, line, &mut legacy_key, &mut legacy_model)
-        });
-        // Apply the same post-loop migration as load().
-        if let Some(model) = legacy_model
-            && !model.is_empty()
-        {
-            loaded
-                .ai_models
-                .entry(loaded.ai_provider.clone())
-                .or_insert(model);
-        }
-        assert_eq!(
-            loaded.ai_models.get("github"),
-            Some(&"openai/gpt-4o-mini".to_string())
-        );
+    fn legacy_ai_settings_go_to_the_active_provider() {
+        // Before the provider line, to show that the order doesn't matter.
+        let legacy = "ai_api_key = old-token\nai_model = old-model\nai_provider = github\n";
+        let cfg = SbPersistConfig::parse(legacy);
+        assert_eq!(cfg.ai_api_keys, map(&[("github", "old-token")]));
+        assert_eq!(cfg.ai_models, map(&[("github", "old-model")]));
+        // A value of its own wins.
+        let cfg = SbPersistConfig::parse(&format!("{legacy}ai_api_key_github = new\n"));
+        assert_eq!(cfg.ai_api_keys, map(&[("github", "new")]));
     }
 }

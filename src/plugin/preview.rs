@@ -7,10 +7,13 @@
 //! must be self-contained.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use mlua::{Lua, Table, Value};
 
 use super::PreviewerReg;
+use super::limit::{CPU_LIMIT, limited};
 
 /// Pick the previewer for `path`: first registration listing the exact
 /// (lowercased) extension wins; `"*"` catch-alls are only consulted when no
@@ -27,14 +30,15 @@ pub(crate) fn match_previewer<'a>(
 
 /// Run `peek()` in a fresh Lua. Returns the preview lines and optional
 /// footer. `peek` may return a `{ lines = {...}, footer = str }` table or a
-/// plain string (split on newlines).
+/// plain string (split on newlines). Setting `cancel` stops it.
 pub(crate) fn run_peek(
     reg: &PreviewerReg,
     path: &Path,
     max_lines: usize,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<(Vec<String>, Option<String>), String> {
+    let lua = Lua::new();
     let run = || -> mlua::Result<(Vec<String>, Option<String>)> {
-        let lua = Lua::new();
         let code = std::fs::read_to_string(&reg.script)
             .map_err(|e| mlua::Error::runtime(e.to_string()))?;
         let module: Table = lua
@@ -61,7 +65,7 @@ pub(crate) fn run_peek(
         let result: Value = peek.call(ctx)?;
         coerce_peek_result(result, max_lines)
     };
-    run().map_err(|e| e.to_string())
+    limited(&lua, CPU_LIMIT, Some(Arc::clone(cancel)), run).map_err(|e| e.to_string())
 }
 
 fn coerce_peek_result(
@@ -135,7 +139,7 @@ mod tests {
         let target = tmp.path().join("data.txt");
         std::fs::write(&target, "a\nb\nc\n").unwrap();
         let r = reg("count", &["txt"], script);
-        let (lines, footer) = run_peek(&r, &target, 100).unwrap();
+        let (lines, footer) = run_peek(&r, &target, 100, &Arc::default()).unwrap();
         assert_eq!(lines, ["first"]);
         assert_eq!(footer.as_deref(), Some("3 lines"));
     }
@@ -150,7 +154,7 @@ mod tests {
         )
         .unwrap();
         let r = reg("bad", &["txt"], script);
-        let err = run_peek(&r, Path::new("/tmp/x.txt"), 10).unwrap_err();
+        let err = run_peek(&r, Path::new("/tmp/x.txt"), 10, &Arc::default()).unwrap_err();
         assert!(err.contains("nope"), "got: {err}");
     }
 
@@ -164,7 +168,7 @@ mod tests {
         )
         .unwrap();
         let r = reg("naughty", &["txt"], script);
-        let err = run_peek(&r, Path::new("/tmp/x.txt"), 10).unwrap_err();
+        let err = run_peek(&r, Path::new("/tmp/x.txt"), 10, &Arc::default()).unwrap_err();
         assert!(err.contains("not available in previewers"), "got: {err}");
     }
 }

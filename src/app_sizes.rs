@@ -2,7 +2,7 @@ use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use std::{
     collections::HashSet,
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     str::FromStr,
     sync::atomic::{AtomicBool, Ordering},
@@ -116,44 +116,23 @@ impl App {
     }
 
     pub(crate) fn compute_latest_modified_unix_recursive(
-        path: &PathBuf,
+        path: &Path,
         cancel: Option<&AtomicBool>,
     ) -> io::Result<u64> {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Ok(0);
-        }
-        let meta = match fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(_) => return Ok(0),
+        let modified = |meta: &fs::Metadata| {
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs())
         };
-
-        let mut latest = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return Ok(0);
+        };
+        let latest = modified(&meta);
+        if !meta.is_dir() {
             return Ok(latest);
         }
-
-        let children = match fs::read_dir(path) {
-            Ok(rd) => rd,
-            Err(_) => return Ok(latest),
-        };
-
-        for child in children.flatten() {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                return Ok(latest);
-            }
-            let child_path = child.path();
-            let child_latest =
-                Self::compute_latest_modified_unix_recursive(&child_path, cancel).unwrap_or(0);
-            latest = latest.max(child_latest);
-        }
-
-        Ok(latest)
+        Ok(latest.max(fold_tree(path, cancel, &modified, u64::max)))
     }
 
     pub(crate) fn clear_selected_total_size_state_for(&mut self, side: crate::DualPanelSide) {
@@ -625,7 +604,8 @@ impl App {
             Err(_) => return Ok(0),
         };
         if metadata.is_dir() {
-            return Self::compute_dir_total_bytes(src);
+            let len = |meta: &fs::Metadata| if meta.is_dir() { 0 } else { meta.len() };
+            return Ok(fold_tree(src, None, &len, u64::saturating_add));
         }
         Ok(metadata.len())
     }
@@ -660,66 +640,15 @@ impl App {
         Ok(Self::display_leaf_size(&metadata))
     }
 
-    pub(crate) fn compute_dir_total_bytes(dir: &PathBuf) -> io::Result<u64> {
-        const SIZE_WALK_PAR_THRESHOLD: usize = 32;
-        let children = match fs::read_dir(dir) {
-            Ok(rd) => rd,
-            Err(_) => return Ok(0),
+    fn compute_dir_total_display_bytes(dir: &Path, cancel: Option<&AtomicBool>) -> io::Result<u64> {
+        let size = |meta: &fs::Metadata| {
+            if meta.is_dir() {
+                0
+            } else {
+                Self::display_leaf_size(meta)
+            }
         };
-
-        let child_paths: Vec<PathBuf> = children
-            .filter_map(|child| child.ok().map(|entry| entry.path()))
-            .collect();
-
-        let total = if child_paths.len() >= SIZE_WALK_PAR_THRESHOLD {
-            child_paths
-                .par_iter()
-                .map(|child_path| Self::compute_total_bytes(child_path).unwrap_or(0))
-                .reduce(|| 0u64, |acc, v| acc.saturating_add(v))
-        } else {
-            child_paths
-                .iter()
-                .map(|child_path| Self::compute_total_bytes(child_path).unwrap_or(0))
-                .fold(0u64, |acc, v| acc.saturating_add(v))
-        };
-
-        Ok(total)
-    }
-
-    pub(crate) fn compute_dir_total_display_bytes(
-        dir: &PathBuf,
-        cancel: Option<&AtomicBool>,
-    ) -> io::Result<u64> {
-        const SIZE_WALK_PAR_THRESHOLD: usize = 32;
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Ok(0);
-        }
-        let children = match fs::read_dir(dir) {
-            Ok(rd) => rd,
-            Err(_) => return Ok(0),
-        };
-
-        let child_paths: Vec<PathBuf> = children
-            .filter_map(|child| child.ok().map(|entry| entry.path()))
-            .collect();
-
-        let total = if child_paths.len() >= SIZE_WALK_PAR_THRESHOLD {
-            child_paths
-                .par_iter()
-                .map(|child_path| {
-                    Self::compute_total_display_bytes_inner(child_path, false, cancel).unwrap_or(0)
-                })
-                .reduce(|| 0u64, |acc, v| acc.saturating_add(v))
-        } else {
-            child_paths
-                .iter()
-                .map(|child_path| {
-                    Self::compute_total_display_bytes_inner(child_path, false, cancel).unwrap_or(0)
-                })
-                .fold(0u64, |acc, v| acc.saturating_add(v))
-        };
-
-        Ok(total)
+        Ok(fold_tree(dir, cancel, &size, u64::saturating_add))
     }
 
     pub(crate) fn display_leaf_size(metadata: &fs::Metadata) -> u64 {
@@ -735,6 +664,70 @@ impl App {
     }
 }
 
+/// Combine the `value` of everything under the folder `root`, skipping what
+/// can't be read. Links are not followed, except `root` itself.
+///
+/// Goes level by level instead of recursively: on deep trees recursion
+/// overflowed the stack, which ends sb.
+fn fold_tree(
+    root: &Path,
+    cancel: Option<&AtomicBool>,
+    value: &(impl Fn(&fs::Metadata) -> u64 + Sync),
+    combine: fn(u64, u64) -> u64,
+) -> u64 {
+    /// With fewer items, spreading them over threads costs more than it saves.
+    const PARALLEL_MIN: usize = 32;
+    type Found = (u64, Vec<PathBuf>);
+
+    let merge = |mut a: Found, mut b: Found| -> Found {
+        if a.1.len() < b.1.len() {
+            std::mem::swap(&mut a.1, &mut b.1);
+        }
+        a.1.append(&mut b.1);
+        (combine(a.0, b.0), a.1)
+    };
+    let of_entry = |entry: &fs::DirEntry| -> Found {
+        let Ok(meta) = entry.metadata() else {
+            return Found::default();
+        };
+        let folder = meta.is_dir().then(|| entry.path());
+        (value(&meta), folder.into_iter().collect())
+    };
+    let of_folder = |dir: &PathBuf| -> Found {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Found::default();
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Found::default();
+        };
+        let entries: Vec<fs::DirEntry> = entries.flatten().collect();
+        if entries.len() < PARALLEL_MIN {
+            entries.iter().map(of_entry).fold(Found::default(), merge)
+        } else {
+            entries
+                .par_iter()
+                .map(of_entry)
+                .reduce(Found::default, merge)
+        }
+    };
+
+    let mut total = 0;
+    let mut level = vec![root.to_path_buf()];
+    while !level.is_empty() {
+        let found = if level.len() < PARALLEL_MIN {
+            level.iter().map(of_folder).fold(Found::default(), merge)
+        } else {
+            level
+                .par_iter()
+                .map(of_folder)
+                .reduce(Found::default, merge)
+        };
+        total = combine(total, found.0);
+        level = found.1;
+    }
+    total
+}
+
 /// Map each entry's path to its index, for applying batched scan results.
 fn entry_index_by_path(entries: &[fs::DirEntry]) -> std::collections::HashMap<PathBuf, usize> {
     entries
@@ -742,4 +735,55 @@ fn entry_index_by_path(entries: &[fs::DirEntry]) -> std::collections::HashMap<Pa
         .enumerate()
         .map(|(idx, e)| (e.path(), idx))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_and_dates_cover_the_tree_without_following_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(tmp.path().join("outside"), vec![1; 100_000]).unwrap();
+        std::os::unix::fs::symlink("../outside", root.join("link")).unwrap();
+        fs::write(root.join("a/b/f"), vec![1; 5000]).unwrap();
+        for i in 0..100 {
+            fs::write(root.join("a").join(i.to_string()), [1; 10]).unwrap();
+        }
+        let link_len = "../outside".len() as u64;
+        assert_eq!(App::compute_total_bytes(&root).unwrap(), 6000 + link_len);
+        let shown = App::compute_total_display_bytes(&root, None).unwrap();
+        assert!((5000..100_000 * 512).contains(&shown), "{shown}");
+
+        let newest = UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
+        let file = fs::File::open(root.join("a/b/f")).unwrap();
+        file.set_modified(newest).unwrap();
+        let latest = App::compute_latest_modified_unix_recursive(&root, None);
+        assert_eq!(latest.unwrap(), 4_000_000_000);
+        let stop = AtomicBool::new(true);
+        let stopped = App::compute_total_display_bytes(&root, Some(&stop));
+        assert_eq!(stopped.unwrap(), 0);
+    }
+
+    #[test]
+    fn deep_trees_do_not_overflow_the_stack() {
+        const DEPTH: usize = 800;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut dir = tmp.path().join("root");
+        let root = dir.clone();
+        for _ in 0..DEPTH {
+            fs::create_dir(&dir).unwrap();
+            // Enough items to have them spread over threads.
+            for i in 0..33 {
+                fs::write(dir.join(i.to_string()), "x").unwrap();
+            }
+            dir.push("d");
+        }
+        assert_eq!(App::compute_total_bytes(&root).unwrap(), 33 * DEPTH as u64);
+        App::compute_total_display_bytes(&root, None).unwrap();
+        App::compute_latest_modified_unix_recursive(&root, None).unwrap();
+        crate::util::fsops::remove_entry(&root).unwrap();
+    }
 }

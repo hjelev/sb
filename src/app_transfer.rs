@@ -105,43 +105,10 @@ impl App {
             return;
         }
 
-        let (sources, target_dir) = match self.active_panel {
-            DualPanelSide::Left => {
-                let sources = if !self.left.marked_indices.is_empty() {
-                    self.left
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| self.left.marked_indices.contains(i))
-                        .map(|(_, e)| e.path())
-                        .collect()
-                } else {
-                    self.left
-                        .entries
-                        .get(self.left.selected_index)
-                        .map(|e| vec![e.path()])
-                        .unwrap_or_default()
-                };
-                (sources, self.right.dir.clone())
-            }
-            DualPanelSide::Right => {
-                let sources = if !self.right.marked_indices.is_empty() {
-                    self.right
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| self.right.marked_indices.contains(i))
-                        .map(|(_, e)| e.path())
-                        .collect()
-                } else {
-                    self.right
-                        .entries
-                        .get(self.right.selected_index)
-                        .map(|e| vec![e.path()])
-                        .unwrap_or_default()
-                };
-                (sources, self.left.dir.clone())
-            }
+        let sources = self.active_panel_state().marked_or_cursor_paths();
+        let target_dir = match self.active_panel {
+            DualPanelSide::Left => self.right.dir.clone(),
+            DualPanelSide::Right => self.left.dir.clone(),
         };
 
         // Refreshes during the transfer keep marks, so drop the used ones now.

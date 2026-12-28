@@ -485,10 +485,15 @@ pub(crate) fn render_db_preview_overlay(
         "Tables: ",
         Style::default().fg(active_theme.text_dim),
     )];
+    let loading = app.db_preview.job.rx.is_some();
     if app.db_preview.tables.is_empty() {
         table_spans.push(Span::styled(
-            "(none)",
-            Style::default().fg(active_theme.error),
+            if loading { "…" } else { "(none)" },
+            Style::default().fg(if loading {
+                active_theme.text_dim
+            } else {
+                active_theme.error
+            }),
         ));
     } else {
         for (idx, table_name) in app.db_preview.tables.iter().enumerate() {
@@ -528,7 +533,7 @@ pub(crate) fn render_db_preview_overlay(
         lines.push(Line::from(""));
         if app.db_preview.output_lines.is_empty() {
             lines.push(Line::from(Span::styled(
-                "(no rows)",
+                if loading { "loading…" } else { "(no rows)" },
                 Style::default().fg(active_theme.text_dim),
             )));
         } else {
@@ -702,10 +707,17 @@ pub(crate) fn render_ssh_picker_overlay(
 
     let mut lines: Vec<Line> = vec![Line::from("")];
     if app.remote.entries.is_empty() {
-        lines.push(Line::from(Span::styled(
-            " No SSH/rclone/media mounts or mounted archives found",
-            Style::default().fg(active_theme.error),
-        )));
+        lines.push(Line::from(if app.remote.rclone_rx.is_some() {
+            Span::styled(
+                " looking for rclone remotes…",
+                Style::default().fg(active_theme.text_dim),
+            )
+        } else {
+            Span::styled(
+                " No SSH/rclone/media mounts or mounted archives found",
+                Style::default().fg(active_theme.error),
+            )
+        }));
     } else {
         for (i, entry) in app.remote.entries.iter().enumerate() {
             let is_selected = i == app.remote.picker_selection;

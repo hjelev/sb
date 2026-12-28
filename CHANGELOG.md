@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a note no longer overwrites the target of a link planted in the folder under the name of sb's temp file, and keeps the permissions of the `.sb` file.
 - `sb -l | head` no longer ends with a panic message when the reader closes the pipe; `--help` and `--version` neither.
 - Content search no longer keeps whole lines of minified files in memory: of a long line only the text around the match is stored and shown. Searching for plain text is also several times faster.
+- Adding up the sizes of very deeply nested folders no longer crashes sb.
+- Protecting a file with age, or removing the protection, keeps its note.
+- When a note can't be saved, its dialog stays open instead of dropping the text.
+- Opening an archive or a SQLite database, switching between its tables and listing rclone remotes no longer freeze sb while the tool is working. The commit key waits for a slow `git status` for 3 seconds at most, then shows the diff.
+- A Lua plugin stuck in an endless loop is stopped after 5 seconds of computing. Waiting, e.g. for a command or an answer, doesn't count.
+
+### Changed
+
+- `sb -l` and the other lists print no colors when the output is not a terminal, as `ls` does.
+- `sb PATH`, `sb -l PATH` and `sb -e PATH` report a path that doesn't exist instead of opening the file manager.
+- The AI settings are saved when you pause typing, not on every key.
 
 ## [0.14.2] - 2026-12-26
 

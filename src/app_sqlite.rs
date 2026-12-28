@@ -6,8 +6,16 @@ use std::{
     time::Duration,
 };
 
+use crate::util::background::{pump_once, spawn_worker};
 use crate::util::command::{CaptureLimits, output_with_limits};
 use crate::{App, AppMode};
+
+/// What a worker read for the database overlay.
+pub(crate) struct DbPreviewData {
+    /// The tables, if it had to look them up.
+    tables: Option<Vec<String>>,
+    rows: io::Result<Vec<String>>,
+}
 
 /// Runs a query with a time limit: a costly view, or a database locked by
 /// another process, must not block the caller for good.
@@ -152,60 +160,75 @@ impl App {
         Some(lines)
     }
 
+    /// Load the rows of the selected table, and first the list of tables if it
+    /// is not known yet, on a worker thread: a query may take its full time limit.
     pub(crate) fn refresh_sqlite_preview_rows(&mut self) {
-        self.db_preview.output_lines.clear();
-        self.db_preview.error = None;
-
-        let Some(path) = self.db_preview.path.clone() else {
+        let db = &mut self.db_preview;
+        db.output_lines.clear();
+        db.error = None;
+        let Some(path) = db.path.clone() else {
             return;
         };
-        let Some(table_name) = self
-            .db_preview
-            .tables
-            .get(self.db_preview.selected)
-            .cloned()
-        else {
+        let selected = db.tables.get(db.selected).cloned();
+        let limit = db.row_limit;
+        let id = db.job.next_scan_id();
+        let cancel = db.job.renew_cancel();
+        db.job.rx = Some(spawn_worker(move |tx| {
+            let load = || -> io::Result<DbPreviewData> {
+                let (table, tables) = match selected {
+                    Some(table) => (table, None),
+                    None => {
+                        let tables = App::sqlite_list_tables(&path, Some(&cancel))?;
+                        let first = tables.first().cloned().ok_or_else(|| {
+                            io::Error::other("No tables/views found in this database")
+                        })?;
+                        (first, Some(tables))
+                    }
+                };
+                let sql = format!(
+                    "SELECT * FROM {} LIMIT {limit};",
+                    App::sqlite_quote_ident(&table)
+                );
+                // The tables are of use even if the rows can't be read.
+                let rows = App::sqlite_query_box_lines(&path, &sql, Some(&cancel));
+                Ok(DbPreviewData { tables, rows })
+            };
+            let _ = tx.send((id, load()));
+        }));
+    }
+
+    pub(crate) fn pump_sqlite_preview(&mut self) {
+        let db = &mut self.db_preview;
+        let Some((id, data)) = pump_once(&mut db.job.rx) else {
             return;
         };
-
-        let quoted_table = Self::sqlite_quote_ident(&table_name);
-        let sql = format!(
-            "SELECT * FROM {} LIMIT {};",
-            quoted_table, self.db_preview.row_limit
-        );
-        match Self::sqlite_query_box_lines(&path, &sql, None) {
-            Ok(lines) => {
-                self.db_preview.output_lines = lines;
+        if !db.job.is_current(id) {
+            return;
+        }
+        let rows = data.and_then(|data| {
+            if let Some(tables) = data.tables {
+                db.tables = tables;
             }
-            Err(err) => {
-                self.db_preview.error = Some(err.to_string());
-            }
+            data.rows
+        });
+        match rows {
+            Ok(lines) => db.output_lines = lines,
+            Err(e) => db.error = Some(e.to_string()),
         }
     }
 
     pub(crate) fn begin_sqlite_preview(&mut self, db_path: PathBuf) {
-        self.db_preview.path = Some(db_path.clone());
+        self.db_preview.path = Some(db_path);
         self.db_preview.tables.clear();
         self.db_preview.selected = 0;
-        self.db_preview.output_lines.clear();
-        self.db_preview.error = None;
-
-        match Self::sqlite_list_tables(&db_path, None) {
-            Ok(tables) => {
-                self.db_preview.tables = tables;
-                if self.db_preview.tables.is_empty() {
-                    self.db_preview.error =
-                        Some("No tables/views found in this database".to_string());
-                } else {
-                    self.refresh_sqlite_preview_rows();
-                }
-            }
-            Err(err) => {
-                self.db_preview.error = Some(err.to_string());
-            }
-        }
-
+        self.refresh_sqlite_preview_rows();
         self.mode = AppMode::DbPreview;
+    }
+
+    pub(crate) fn close_sqlite_preview(&mut self) {
+        self.db_preview.job.abort_cancel();
+        self.db_preview.job.clear_rx();
+        self.mode = AppMode::Browsing;
     }
 
     pub(crate) fn switch_sqlite_preview_table(&mut self, delta: isize) {

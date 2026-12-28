@@ -3,7 +3,7 @@ use ratatui::style::Modifier;
 use std::{
     collections::HashMap,
     env, fs,
-    io::{self},
+    io::{self, IsTerminal},
     path::PathBuf,
 };
 use unicode_width::UnicodeWidthStr;
@@ -63,7 +63,13 @@ pub fn list_current_directory(
     let persist = crate::util::config::SbPersistConfig::load();
     // Mirror the TUI startup path (src/main.rs): persisted settings override env.
     let nerd_font_active = persist.nerd_font.unwrap_or(config.nerd_font_active);
-    let no_color = config.no_color;
+    // As with `ls --color=auto`; escape codes only get in the way in a pipe.
+    let to_terminal = io::stdout().is_terminal();
+    let no_color = config.no_color || !to_terminal;
+    let paint = |text: &str, color: CtColor| {
+        let text = style(text.to_string());
+        if no_color { text } else { text.with(color) }
+    };
     let show_icons = config.show_icons;
     let theme_id = crate::ui::theme::theme_by_name(&persist.current_theme);
     let theme = crate::ui::theme::theme_spec(theme_id);
@@ -235,16 +241,16 @@ pub fn list_current_directory(
         let used_name_width = prefix_width + icon_width + rendered_name_width;
         let trailing_pad = " ".repeat(name_width.saturating_sub(used_name_width));
 
-        let mut styled_name = style(rendered_name).with(name_color);
-        if cache.name_style.add_modifier.contains(Modifier::BOLD) {
+        let mut styled_name = paint(&rendered_name, name_color);
+        if to_terminal && cache.name_style.add_modifier.contains(Modifier::BOLD) {
             styled_name = styled_name.attribute(Attribute::Bold);
         }
-        if cache.name_style.add_modifier.contains(Modifier::DIM) {
+        if to_terminal && cache.name_style.add_modifier.contains(Modifier::DIM) {
             styled_name = styled_name.attribute(Attribute::Dim);
         }
 
-        let styled_icon = style(cache.icon_glyph.clone()).with(icon_color);
-        let styled_tree = style(tree_prefix.as_str()).with(tree_color);
+        let styled_icon = paint(&cache.icon_glyph, icon_color);
+        let styled_tree = paint(&tree_prefix, tree_color);
 
         if show_meta || show_size || show_date {
             // perms_col is already left-padded to 11 chars by the cache builder
@@ -312,18 +318,18 @@ pub fn list_current_directory(
                 }
                 print!(
                     " {} {}",
-                    style(group_col.as_str()).with(rt_to_ct_color(theme.meta_group)),
-                    style(owner_col.as_str()).with(rt_to_ct_color(theme.meta_owner))
+                    paint(&group_col, rt_to_ct_color(theme.meta_group)),
+                    paint(&owner_col, rt_to_ct_color(theme.meta_owner))
                 );
             }
             if show_size {
-                print!(" {}", style(size_col.as_str()).with(size_color));
+                print!(" {}", paint(size_col, size_color));
             }
             if show_pct {
-                print!(" {}", style(pct_col.as_str()).with(pct_color));
+                print!(" {}", paint(&pct_col, pct_color));
             }
             if show_date {
-                print!(" {}", style(date_col.as_str()).with(date_color));
+                print!(" {}", paint(date_col, date_color));
             }
             println!();
         } else {

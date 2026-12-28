@@ -439,7 +439,7 @@ fn dispatch_action(
             let has_sshfs = app.integration_active("sshfs");
             let has_rclone = app.integration_active("rclone");
             app.refresh_remote_entries();
-            if app.remote.entries.is_empty() {
+            if app.remote.entries.is_empty() && app.remote.rclone_rx.is_none() {
                 if !has_sshfs && !has_rclone {
                     app.set_status(
                         "No media mounts or mounted archives found (sshfs/rclone not installed)",
@@ -514,6 +514,9 @@ fn dispatch_action(
     Ok(KeyDispatchOutcome::Ok)
 }
 
+/// How long the commit key waits to learn whether there is anything to commit.
+const GIT_STATUS_WAIT: Duration = Duration::from_secs(3);
+
 fn handle_git_commit_workflow(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
@@ -522,8 +525,17 @@ fn handle_git_commit_workflow(
     if !app.integration_active("git") {
         app.status_tool_not_found("git");
     } else {
-        match App::get_git_info(&work_dir) {
-            Some((_, true, _)) => {
+        if !App::is_in_git_repo(&work_dir) {
+            app.set_status("not a git repository");
+            return Ok(KeyDispatchOutcome::Ok);
+        }
+        let dirty = match App::git_is_dirty(&work_dir, GIT_STATUS_WAIT) {
+            // Show the diff then; that runs outside the TUI and can be stopped.
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(true),
+            other => other,
+        };
+        match dirty {
+            Ok(true) => {
                 let confirmed = app.preview_git_diff_and_confirm_commit()?;
                 terminal.clear()?;
                 if confirmed {
@@ -536,11 +548,11 @@ fn handle_git_commit_workflow(
                     app.set_status("git commit cancelled");
                 }
             }
-            Some((_, false, _)) => {
+            Ok(false) => {
                 app.set_status("repository is clean");
             }
-            None => {
-                app.set_status("not a git repository");
+            Err(e) => {
+                app.set_status(format!("git status failed: {e}"));
             }
         }
     }
@@ -563,7 +575,7 @@ fn handle_git_log_key(
     app: &mut App,
 ) -> io::Result<KeyDispatchOutcome> {
     let work_dir = app.active_panel_dir();
-    if app.integration_active("git") && App::get_git_info(&work_dir).is_some() {
+    if app.integration_active("git") && App::is_in_git_repo(&work_dir) {
         let fmt = "%C(bold blue)%h%C(reset) - %C(cyan)%ad%C(reset) | %C(yellow)%d%C(reset) %C(white)%s%C(reset) %C(green)[%an]%C(reset)";
         let _tui = tui::suspend(ResumeMode::Cleared)?;
         execute!(io::stdout(), TermClear(ClearType::All), MoveTo(0, 0))?;

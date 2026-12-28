@@ -352,7 +352,7 @@ impl App {
             }
             _ => return,
         }
-        self.persist_ai_settings();
+        self.ai.unsaved_since = Some(Instant::now());
     }
 
     /// Delete the last character of the focused Settings text field.
@@ -369,7 +369,7 @@ impl App {
             }
             _ => return,
         }
-        self.persist_ai_settings();
+        self.ai.unsaved_since = Some(Instant::now());
     }
 
     /// Mirror the live model buffer into the active provider's slot so the
@@ -433,6 +433,11 @@ impl App {
     /// Fire the debounced key check after the user pauses, and poll the
     /// validation channel. Results for a since-changed key are discarded.
     pub(crate) fn pump_ai_key_check(&mut self) {
+        if let Some(edited) = self.ai.unsaved_since
+            && edited.elapsed() >= KEY_CHECK_DEBOUNCE
+        {
+            self.persist_ai_settings();
+        }
         if let Some(edited) = self.ai.key_edit_at
             && edited.elapsed() >= KEY_CHECK_DEBOUNCE
         {
@@ -462,10 +467,18 @@ impl App {
         }
     }
 
+    /// Save what was typed into the settings right before quitting.
+    pub(crate) fn save_edited_ai_settings(&mut self) {
+        if self.ai.unsaved_since.is_some() {
+            self.persist_ai_settings();
+        }
+    }
+
     /// Persist the current AI settings (provider/model/key/auto-commit) to the
     /// config file. A failed write would silently lose the user's API key, so
     /// it is surfaced as a status message.
     fn persist_ai_settings(&mut self) {
+        self.ai.unsaved_since = None;
         let provider = self.ai.provider.clone();
         let models = self.ai.models.clone();
         let keys = self.ai.api_keys.clone();

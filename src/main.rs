@@ -202,6 +202,7 @@ struct DbPreviewState {
     output_lines: Vec<String>,
     row_limit: usize,
     error: Option<String>,
+    job: AsyncJobState<(u64, io::Result<app_sqlite::DbPreviewData>)>,
 }
 
 /// Integrations panel state: selected row, per-tool enable/disable overrides,
@@ -280,6 +281,8 @@ struct AiState {
     key_status: AiKeyStatus,
     key_checked: Option<String>,
     key_edit_at: Option<Instant>,
+    /// When settings were last typed into, until that is saved.
+    unsaved_since: Option<Instant>,
     key_check_rx: Option<Receiver<AiKeyCheckMsg>>,
 }
 
@@ -372,6 +375,9 @@ struct RemoteState {
     /// it again asks for it right away.
     login_needed: Option<RemoteEntry>,
     entries: Vec<RemoteEntry>,
+    /// The rclone remotes as last listed; `rclone_rx` brings a newer list.
+    rclone: Vec<RemoteEntry>,
+    rclone_rx: Option<Receiver<Vec<RemoteEntry>>>,
     picker_selection: usize,
 }
 
@@ -458,6 +464,8 @@ struct ArchiveOperation {
     /// Running extraction: its target folder, and the summary once done.
     extract_dir: PathBuf,
     extract_rx: Option<Receiver<String>>,
+    /// The archive being mounted, and the result once done.
+    mount_rx: Option<Receiver<(ArchiveMount, Result<(), String>)>>,
     total_bytes: u64,
     done_bytes: u64,
     started_at: Option<Instant>,
@@ -639,6 +647,11 @@ fn main() -> io::Result<()> {
         std::process::exit(2);
     }
     if let Some(list_args) = ui::cli::parse_list_mode_args(&args) {
+        if let Some(path) = list_args.path
+            && !std::path::Path::new(path).exists()
+        {
+            exit_missing_path(path);
+        }
         if !list_args.include_hidden
             && list_args.tree_depth.is_none()
             && let Some(path) = list_args.path
@@ -670,6 +683,13 @@ fn main() -> io::Result<()> {
             // If -e is used with a directory, open the TUI file manager in that directory
             let _ = env::set_current_dir(&target);
         }
+    }
+
+    // Rather than opening the file manager somewhere else.
+    if let Some((_, path)) = ui::cli::parse_direct_file_mode_args(&args)
+        && !std::path::Path::new(path).exists()
+    {
+        exit_missing_path(path);
     }
 
     // If a single argument is provided that is a directory, list it like -l
@@ -730,6 +750,12 @@ fn main() -> io::Result<()> {
     result.and(leave_result)
 }
 
+fn exit_missing_path(path: &str) -> ! {
+    let path = util::classify::printable_name(path);
+    eprintln!("Error: {path}: no such file or directory");
+    std::process::exit(1);
+}
+
 /// Finish a CLI mode that ran an external viewer/editor, exiting with its
 /// exit code when it failed so scripts can tell (`sb -e notes.md || ...`).
 fn exit_with(code: io::Result<i32>) -> io::Result<()> {
@@ -744,6 +770,7 @@ fn exit_with(code: io::Result<i32>) -> io::Result<()> {
 fn shutdown_app(app: &mut App) {
     util::signals::shutdown_started();
     app.stop_jobs_for_exit();
+    app.save_edited_ai_settings();
     // Fire plugin on_quit hooks; the UI is going away, so their effects are
     // discarded (side effects like writing files still happen in Lua).
     if app.plugins.wants_hook(plugin::runtime::Hook::Quit) {
