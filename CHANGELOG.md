@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-28
+
 ### Added
 
 - Pasting or moving an item whose name is taken now offers to overwrite it or skip it, besides renaming, also for all further conflicts. The old item goes to the trash, once the new one is complete. On remotes and in archives, which have no trash, it is deleted; the dialog says so. Folders are replaced as a whole, not merged.
@@ -419,7 +421,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard-driven file manager with no runtime config files
 - CI setup with `cargo-dist`
 
-[Unreleased]: https://github.com/hjelev/sb/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/hjelev/sb/compare/v0.14.3...HEAD
+[0.14.3]: https://github.com/hjelev/sb/compare/v0.14.2...v0.14.3
 [0.14.2]: https://github.com/hjelev/sb/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/hjelev/sb/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/hjelev/sb/compare/v0.13.0...v0.14.0
