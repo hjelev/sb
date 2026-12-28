@@ -129,7 +129,7 @@ struct CopyOperation {
 struct TransferState {
     /// Item the rename dialog was opened for; a background refresh may move
     /// the cursor while the new name is typed.
-    rename_target: Option<PathBuf>,
+    rename_target: Option<ui::dialogs::DialogTarget>,
     paste_queue: VecDeque<PathBuf>,
     paste_current_src: Option<PathBuf>,
     paste_move_mode: bool,
@@ -237,7 +237,7 @@ struct IntegrationUiState {
 /// `App`.
 #[derive(Default)]
 struct ConfirmDeleteState {
-    targets: Vec<ui::dialogs::DeleteTarget>,
+    targets: Vec<ui::dialogs::DialogTarget>,
     scroll_offset: u16,
     max_offset: u16,
     button_focus: u8,
@@ -371,6 +371,8 @@ struct PreviewState {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     native_area: Option<Rect>,
     native_last_key: Option<String>,
+    /// Where that image is on the screen.
+    native_last_area: Option<Rect>,
     image_rgb: Option<(Vec<u8>, u32, u32)>,
     image_png: Option<Vec<u8>>,
     pane_focus: PreviewPaneFocus,

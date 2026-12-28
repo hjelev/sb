@@ -86,15 +86,19 @@ pub(crate) fn render_internal_search_overlay(
         "/"
     };
     let query_icon_prefix = format!(" {}  ", query_icon);
+    app.clamp_input_cursor();
+    let query_prefix_w = UnicodeWidthStr::width(query_icon_prefix.as_str()) as u16;
+    let (visible_query, query_cursor_col) = input_view(
+        &app.input_buffer,
+        app.input_cursor,
+        query_input_area.width.saturating_sub(query_prefix_w) as usize,
+    );
     let query_line = Line::from(vec![
         Span::styled(
-            query_icon_prefix.clone(),
+            query_icon_prefix,
             Style::default().fg(active_theme.accent_primary),
         ),
-        Span::styled(
-            app.input_buffer.as_str(),
-            Style::default().fg(active_theme.key_label),
-        ),
+        Span::styled(visible_query, Style::default().fg(active_theme.key_label)),
     ]);
     f.render_widget(Paragraph::new(query_line), query_input_area);
     f.render_widget(
@@ -252,11 +256,7 @@ pub(crate) fn render_internal_search_overlay(
             };
             let base_style = if is_selected {
                 Style::default()
-                    .fg(crate::ui::palette::readable_fg(
-                        active_theme.bg_selected,
-                        Color::Black,
-                        active_theme.text_normal,
-                    ))
+                    .fg(active_theme.selection_fg())
                     .bg(active_theme.bg_selected)
             } else {
                 Style::default().fg(active_theme.text_normal)
@@ -444,10 +444,7 @@ pub(crate) fn render_internal_search_overlay(
             app.nerd_font_active,
         ));
 
-    app.clamp_input_cursor();
-    let cursor_x = query_input_area.x
-        + UnicodeWidthStr::width(query_icon_prefix.as_str()) as u16
-        + app.input_cursor as u16;
+    let cursor_x = query_input_area.x + query_prefix_w + query_cursor_col;
     let cursor_y = query_input_area.y;
     f.set_cursor_position((
         cursor_x.min(query_input_area.x + query_input_area.width.saturating_sub(1)),
@@ -610,7 +607,8 @@ pub(crate) fn render_new_entry_overlay(f: &mut Frame, app: &mut App, ctx: &Rende
     let help_area = create_chunks[1];
 
     let mut rendered_lines: Vec<Line> = Vec::new();
-    for line in shown_lines {
+    let mut cursor_x = list_area.x;
+    for (idx, line) in shown_lines.iter().enumerate() {
         let is_dir = if app.mode == AppMode::NewFolder {
             true
         } else {
@@ -633,8 +631,16 @@ pub(crate) fn render_new_entry_overlay(f: &mut Frame, app: &mut App, ctx: &Rende
         if app.show_icons && !icon_glyph.is_empty() {
             spans.push(Span::styled(format!("{} ", icon_glyph), icon_style));
         }
+        let mut text = line.to_string();
+        if window_start + idx == cursor_line {
+            let icon_w = ui::ansi::spans_width(&spans) as u16;
+            let avail_w = list_area.width.saturating_sub(icon_w) as usize;
+            let (visible, column) = input_view(line, cursor_col, avail_w);
+            text = visible;
+            cursor_x += icon_w + column;
+        }
         spans.push(Span::styled(
-            *line,
+            text,
             Style::default().fg(active_theme.text_normal),
         ));
         rendered_lines.push(Line::from(spans));
@@ -648,34 +654,8 @@ pub(crate) fn render_new_entry_overlay(f: &mut Frame, app: &mut App, ctx: &Rende
         help_area,
     );
 
-    let active_line_text = app.active_input_line_text();
-    let active_is_dir = if app.mode == AppMode::NewFolder {
-        true
-    } else {
-        active_line_text.trim_start().starts_with('/')
-    };
-    let active_icon_name = if active_is_dir {
-        active_line_text.trim_start().trim_start_matches('/').trim()
-    } else {
-        active_line_text.trim()
-    };
-    let (active_icon_glyph, _) = App::icon_for_name(
-        active_icon_name,
-        active_is_dir,
-        app.show_icons,
-        app.nerd_font_active,
-        false,
-        app.active_theme,
-    );
-    let icon_prefix_width = if app.show_icons && !active_icon_glyph.is_empty() {
-        UnicodeWidthStr::width(format!("{} ", active_icon_glyph).as_str()) as u16
-    } else {
-        0
-    };
-
     app.clamp_input_cursor();
     let visible_cursor_line = cursor_line.saturating_sub(window_start);
-    let cursor_x = list_area.x + icon_prefix_width + cursor_col as u16;
     let cursor_y = list_area.y + visible_cursor_line as u16;
     f.set_cursor_position((
         cursor_x.min(list_area.x + list_area.width.saturating_sub(1)),
@@ -762,11 +742,7 @@ pub(crate) fn render_ssh_picker_overlay(
             };
             let style = if is_selected {
                 Style::default()
-                    .fg(crate::ui::palette::readable_fg(
-                        active_theme.bg_selected,
-                        Color::Black,
-                        active_theme.text_normal,
-                    ))
+                    .fg(active_theme.selection_fg())
                     .bg(active_theme.bg_selected)
                     .add_modifier(Modifier::BOLD)
             } else if is_mounted {
@@ -809,15 +785,9 @@ pub(crate) fn render_ssh_picker_overlay(
             ]));
         }
     }
-    let ssh_h = (lines.len() as u16 + 4)
-        .max(8)
-        .min(tab_overlay_anchor.height);
-    let ssh_area = Rect::new(
-        tab_overlay_anchor.x,
-        tab_overlay_anchor.y,
-        ssh_popup_w,
-        ssh_h,
-    );
+    let layout =
+        ui::panels::ssh_picker_layout(tab_overlay_anchor, lines.len(), app.remote.picker_selection);
+    let ssh_area = layout.area;
     f.render_widget(Clear, ssh_area);
     let ssh_block = Block::default()
         .borders(Borders::ALL)
@@ -835,7 +805,6 @@ pub(crate) fn render_ssh_picker_overlay(
                 .fg(active_theme.text_normal),
         )
         .border_style(Style::default().fg(active_theme.divider));
-    let ssh_inner = ssh_block.inner(ssh_area);
     f.render_widget(ssh_block, ssh_area);
     f.render_widget(
         Paragraph::new(Span::styled(
@@ -844,11 +813,22 @@ pub(crate) fn render_ssh_picker_overlay(
         )),
         App::tabbed_overlay_close_area(ssh_area),
     );
-    let ssh_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(2)])
-        .split(ssh_inner);
-    f.render_widget(Paragraph::new(lines), ssh_chunks[0]);
+    let total_rows = lines.len();
+    f.render_widget(
+        Paragraph::new(lines).scroll((layout.offset as u16, 0)),
+        layout.content,
+    );
+    if total_rows > layout.content.height as usize {
+        ui::scrollbar::render_scrollbar_track(
+            f,
+            layout.scrollbar(),
+            total_rows,
+            layout.content.height as usize,
+            layout.offset,
+            active_theme.accent_primary,
+            active_theme.divider,
+        );
+    }
     let ssh_footer_entries: &[(&'static str, &'static str)] = &[
         ("↑↓", "navigate"),
         ("Enter/→", "open or mount"),
@@ -863,12 +843,12 @@ pub(crate) fn render_ssh_picker_overlay(
             app.active_theme,
             app.nerd_font_active,
         )),
-        ssh_chunks[1],
+        layout.footer,
     );
     app.footer_shortcut_zones
         .extend(ui::panels::footer_shortcut_zones(
             ssh_footer_entries,
-            ssh_chunks[1],
+            layout.footer,
             app.nerd_font_active,
         ));
 }

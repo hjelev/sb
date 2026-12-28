@@ -38,16 +38,12 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
         render_new_entry_overlay(f, app, ctx);
     } else if app.mode == AppMode::Renaming {
         let area = f.area();
-        let selected_path = app.transfer.rename_target.clone();
-        let old_name = selected_path
-            .as_deref()
-            .map(crate::util::classify::display_name)
+        let target = app.transfer.rename_target.as_ref();
+        let old_name = target
+            .map(|t| crate::util::classify::display_name(&t.path))
             .unwrap_or_else(|| app.input_buffer.clone());
-        let selected_is_dir = selected_path.as_ref().map(|p| p.is_dir()).unwrap_or(false);
-        let selected_is_symlink = selected_path
-            .as_ref()
-            .map(crate::util::classify::is_symlink)
-            .unwrap_or(false);
+        let selected_is_dir = target.is_some_and(|t| t.is_dir);
+        let selected_is_symlink = target.is_some_and(|t| t.is_symlink);
         let dialog_w = (area.width * 2 / 3)
             .max(36)
             .min(area.width.saturating_sub(4).max(1));
@@ -85,13 +81,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
         app.clamp_input_cursor();
         let icon_w = UnicodeWidthStr::width(icon_prefix.as_str()) as usize;
         let avail_w = (input_area.width as usize).saturating_sub(icon_w);
-        let cursor = app.input_cursor;
-        let scroll = if avail_w > 0 && cursor >= avail_w {
-            cursor + 1 - avail_w
-        } else {
-            0
-        };
-        let visible_text: String = app.input_buffer.chars().skip(scroll).collect();
+        let (visible_text, cursor_col) = input_view(&app.input_buffer, app.input_cursor, avail_w);
         let mut spans = Vec::new();
         if !icon_prefix.is_empty() {
             spans.push(Span::styled(icon_prefix.clone(), icon_style));
@@ -102,9 +92,8 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
         ));
         f.render_widget(Paragraph::new(Line::from(spans)), input_area);
 
-        let cursor_x = input_area.x
-            + UnicodeWidthStr::width(icon_prefix.as_str()) as u16
-            + (cursor - scroll) as u16;
+        let cursor_x =
+            input_area.x + UnicodeWidthStr::width(icon_prefix.as_str()) as u16 + cursor_col;
         let cursor_y = input_area.y;
         f.set_cursor_position((
             cursor_x.min(input_area.x + input_area.width.saturating_sub(1)),
@@ -122,7 +111,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
             | AppMode::GitTagInput
     ) {
         let area = f.area();
-        let rename_area = Rect::new(area.width / 4, area.height / 2 - 1, area.width / 2, 3);
+        let rename_area = input_box_area(area);
         f.render_widget(Clear, rename_area);
         let title = match app.mode {
             AppMode::DownloadInput => " Download URL (w: URL [name], quote URL if needed) ",
@@ -141,13 +130,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
         };
         app.clamp_input_cursor();
         let avail_w = (rename_area.width as usize).saturating_sub(2);
-        let cursor = app.input_cursor;
-        let scroll = if avail_w > 0 && cursor >= avail_w {
-            cursor + 1 - avail_w
-        } else {
-            0
-        };
-        let visible_text: String = app.input_buffer.chars().skip(scroll).collect();
+        let (visible_text, cursor_col) = input_view(&app.input_buffer, app.input_cursor, avail_w);
         f.render_widget(
             Paragraph::new(visible_text).block(
                 Block::default()
@@ -158,7 +141,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
             ),
             rename_area,
         );
-        let cursor_x = rename_area.x + 1 + (cursor - scroll) as u16;
+        let cursor_x = rename_area.x + 1 + cursor_col;
         let cursor_y = rename_area.y + 1;
         f.set_cursor_position((
             cursor_x.min(rename_area.x + rename_area.width.saturating_sub(1)),
@@ -232,7 +215,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
         );
         if app.mode == AppMode::BookmarkEditing {
             let area = f.area();
-            let rename_area = Rect::new(area.width / 4, area.height / 2 - 1, area.width / 2, 3);
+            let rename_area = input_box_area(area);
             f.render_widget(Clear, rename_area);
             let title = format!(
                 " Set Bookmark {} (Enter=Save, Esc=Cancel) ",
@@ -240,13 +223,8 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
             );
             app.clamp_input_cursor();
             let avail_w = (rename_area.width as usize).saturating_sub(2);
-            let cursor = app.input_cursor;
-            let scroll = if avail_w > 0 && cursor >= avail_w {
-                cursor + 1 - avail_w
-            } else {
-                0
-            };
-            let visible_text: String = app.input_buffer.chars().skip(scroll).collect();
+            let (visible_text, cursor_col) =
+                input_view(&app.input_buffer, app.input_cursor, avail_w);
             f.render_widget(
                 Paragraph::new(visible_text).block(
                     Block::default()
@@ -257,7 +235,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                 ),
                 rename_area,
             );
-            let cursor_x = rename_area.x + 1 + (cursor - scroll) as u16;
+            let cursor_x = rename_area.x + 1 + cursor_col;
             f.set_cursor_position((
                 cursor_x.min(rename_area.x + rename_area.width.saturating_sub(1)),
                 rename_area.y + 1,
@@ -603,12 +581,14 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                 nerd_font_active: app.nerd_font_active,
                 theme: &active_theme,
             },
-            |path, path_is_symlink| {
-                App::icon_for_path(
-                    path,
+            |target| {
+                let name = target.path.file_name().and_then(|n| n.to_str());
+                App::icon_for_name(
+                    name.unwrap_or(""),
+                    target.is_dir,
                     app.show_icons,
                     app.nerd_font_active,
-                    path_is_symlink,
+                    target.is_symlink,
                     app.active_theme,
                 )
             },

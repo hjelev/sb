@@ -465,11 +465,10 @@ impl App {
                     return None;
                 }
 
-                let bm_w = (area.width * 2 / 3).max(50).min(overlay.width);
                 let mut line_count = 1usize + bookmarks_len;
                 line_count += 4; // trailing helper lines
                 let bm_h = (line_count as u16 + 4).max(17).min(overlay.height);
-                let bm_area = Rect::new(overlay.x, overlay.y, bm_w, bm_h);
+                let bm_area = Rect::new(overlay.x, overlay.y, overlay.width, bm_h);
                 let bm_inner = Self::inner_with_borders(bm_area);
                 let bm_chunks = Layout::default()
                     .direction(Direction::Vertical)
@@ -532,33 +531,18 @@ impl App {
                     return None;
                 }
 
-                let overlay = Self::tab_overlay_anchor(area);
-                let ssh_w = (area.width * 2 / 3).max(60).min(area.width);
-                let ssh_popup_w = ssh_w.min(overlay.width);
-                let lines_len = 1usize + self.remote.entries.len();
-                let ssh_h = (lines_len as u16 + 4).max(8).min(overlay.height);
-                let ssh_area = Rect::new(overlay.x, overlay.y, ssh_popup_w, ssh_h);
-                let ssh_inner = Self::inner_with_borders(ssh_area);
-                let ssh_chunks = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(1), Constraint::Length(2)])
-                    .split(ssh_inner);
-                let content = ssh_chunks[0];
-
-                if row < content.y || row >= content.y + content.height {
+                let entries = self.remote.entries.len();
+                let layout = ui::panels::ssh_picker_layout(
+                    Self::tab_overlay_anchor(area),
+                    1 + entries,
+                    self.remote.picker_selection,
+                );
+                let line_idx = layout.line_at(column, row)?;
+                if !(1..=entries).contains(&line_idx) {
                     return None;
                 }
-                if column < content.x || column >= content.x + content.width {
-                    return None;
-                }
-
-                let line_idx = row.saturating_sub(content.y) as usize;
-                if line_idx >= 1 && line_idx <= self.remote.entries.len() {
-                    self.remote.picker_selection = line_idx - 1;
-                    return Some(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-                }
-
-                None
+                self.remote.picker_selection = line_idx - 1;
+                Some(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             }
             AppMode::SortMenu => {
                 let overlay = Self::tab_overlay_anchor(area);
@@ -594,35 +578,20 @@ impl App {
                 None
             }
             AppMode::Themes => {
-                let overlay = Self::tab_overlay_anchor(area);
                 let themes = crate::ui::theme::themes();
-                // Body lines mirror render_themes_overlay: 0 blank, 1 Nerd Fonts,
-                // 2 Filename colors, 3 Disable clock, 4 blank, then one row per
-                // theme (no scroll offset).
-                let line_count = 5 + themes.len();
-                let theme_h = ((line_count as u16) + 7).max(12).min(overlay.height);
-                let theme_area = Rect::new(overlay.x, overlay.y, overlay.width, theme_h);
-                let theme_inner = Self::inner_with_borders(theme_area);
-                let theme_chunks = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(1), Constraint::Length(2)])
-                    .split(theme_inner);
-                let content = theme_chunks[0];
-
-                if row < content.y || row >= content.y + content.height {
-                    return None;
-                }
-                if column < content.x || column >= content.x + content.width {
-                    return None;
-                }
+                let layout = ui::panels::themes_layout(
+                    Self::tab_overlay_anchor(area),
+                    self.themes.toggle_focus,
+                    self.themes.selected,
+                );
 
                 // Move focus to the clicked row, then synthesize Enter so the
                 // existing key handler applies/toggles the focused item.
-                let offset = row.saturating_sub(content.y) as usize;
+                let line_idx = layout.line_at(column, row)?;
                 // Rows: blank, toggles (1..=N), blank, theme list.
                 let toggles = ui::panels::THEME_TOGGLES.len();
                 let list_start = toggles + 2;
-                match offset {
+                match line_idx {
                     o if (1..=toggles).contains(&o) => {
                         self.themes.toggle_focus = Some(o - 1);
                     }
@@ -762,6 +731,14 @@ impl App {
         }
     }
 
+    /// The rows left for the list; mirrors `render_folder_filter_box`.
+    fn below_filter_box(area: Rect, filter_box: bool) -> Rect {
+        if !filter_box || area.height <= 1 || area.width == 0 {
+            return area;
+        }
+        Rect::new(area.x, area.y + 1, area.width, area.height - 1)
+    }
+
     pub(crate) fn main_table_and_list_areas(&self, area: Rect) -> Option<(Rect, Rect)> {
         if self.mode != AppMode::Browsing {
             return None;
@@ -817,6 +794,7 @@ impl App {
             return None;
         }
 
+        let table_area = Self::below_filter_box(table_area, self.folder_filter_on_left());
         let needs_scroll = self.left.entries.len() > table_area.height as usize;
         let can_draw_scrollbar =
             self.mode_shows_main_scrollbar() && table_area.width > 2 && needs_scroll;
@@ -897,10 +875,13 @@ impl App {
             return None;
         }
 
+        // In the split views the bar is drawn on the frame, next to the free
+        // column of the list.
+        let split_view = self.is_preview_mode() || self.is_dual_panel_mode();
         Some(Rect::new(
             list_area.x + list_area.width,
             list_area.y,
-            1,
+            if split_view { 2 } else { 1 },
             list_area.height,
         ))
     }
@@ -991,9 +972,7 @@ impl App {
             .saturating_sub(grab_offset as usize)
             .min(scroll_space);
         let target_offset = (thumb_top * max_scroll + (scroll_space / 2)) / scroll_space;
-        let target_index = target_offset.min(self.left.entries.len().saturating_sub(1));
-        self.left.selected_index = target_index;
-        self.left.table_state.select(Some(target_index));
+        self.left.scroll_list_to(target_offset, visible_rows);
         if self.is_dual_panel_mode() {
             self.active_panel = DualPanelSide::Left;
         }
@@ -1013,6 +992,7 @@ impl App {
             return None;
         }
 
+        let table_area = Self::below_filter_box(table_area, self.folder_filter_on_right());
         let needs_scroll = self.right.entries.len() > table_area.height as usize;
         let can_draw_scrollbar = table_area.width > 2 && needs_scroll;
         let list_area = if can_draw_scrollbar {
@@ -1035,10 +1015,11 @@ impl App {
             return None;
         }
 
+        // Drawn on the frame, next to the free column of the list.
         Some(Rect::new(
             list_area.x + list_area.width,
             list_area.y,
-            1,
+            2,
             list_area.height,
         ))
     }
@@ -1115,9 +1096,7 @@ impl App {
             .saturating_sub(grab_offset as usize)
             .min(scroll_space);
         let target_offset = (thumb_top * max_scroll + (scroll_space / 2)) / scroll_space;
-        let target_index = target_offset.min(self.right.entries.len().saturating_sub(1));
-        self.right.selected_index = target_index;
-        self.right.table_state.select(Some(target_index));
+        self.right.scroll_list_to(target_offset, visible_rows);
         self.active_panel = DualPanelSide::Right;
     }
 

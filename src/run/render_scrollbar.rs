@@ -478,8 +478,20 @@ pub(crate) fn render_scrollbar_and_preview(
                     } else {
                         0usize
                     };
-                    let prefix_width = tree_prefix.chars().count();
-                    let available_name_width = right_effective_name_width
+                    let prefix_width = UnicodeWidthStr::width(tree_prefix);
+                    let marker = if app.no_color {
+                        format!(
+                            "{}{} ",
+                            if right_is_selected { '>' } else { ' ' },
+                            if right_is_marked { '*' } else { ' ' }
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let name_and_note_width = right_effective_name_width
+                        .saturating_sub(marker.len())
+                        .max(1);
+                    let available_name_width = name_and_note_width
                         .saturating_sub(prefix_width + icon_prefix_width)
                         .max(1);
                     let right_note_text = app
@@ -489,7 +501,7 @@ pub(crate) fn render_scrollbar_and_preview(
                         .filter(|_| !app.hide_notes)
                         .map(|s| s.as_str())
                         .unwrap_or("");
-                    let name = truncate_with_ellipsis(&entry_cache.raw_name, available_name_width);
+                    let name = truncate_display_width(&entry_cache.raw_name, available_name_width);
                     let right_row_fill = right_apply_sel(Style::default().bg(right_pill_color));
                     let mut spans = Vec::new();
                     if right_is_selected {
@@ -505,6 +517,14 @@ pub(crate) fn render_scrollbar_and_preview(
                         }
                     } else {
                         spans.push(Span::raw(" "));
+                    }
+                    if !marker.is_empty() {
+                        let style = if right_is_selected {
+                            right_row_fill
+                        } else {
+                            Style::default()
+                        };
+                        spans.push(Span::styled(marker, style));
                     }
                     if !tree_prefix.is_empty() {
                         let style = if right_is_selected {
@@ -529,12 +549,14 @@ pub(crate) fn render_scrollbar_and_preview(
                     };
                     let mut rendered_right_note = String::new();
                     if !right_note_text.is_empty() {
-                        let used = prefix_width + icon_prefix_width + name.chars().count();
+                        let used = prefix_width
+                            + icon_prefix_width
+                            + UnicodeWidthStr::width(name.as_str());
                         let sep = "  ";
                         let sep_len = sep.chars().count();
-                        if used + sep_len < right_effective_name_width {
-                            let remaining = right_effective_name_width - used - sep_len;
-                            let clipped = truncate_with_ellipsis(right_note_text, remaining);
+                        if used + sep_len < name_and_note_width {
+                            let remaining = name_and_note_width - used - sep_len;
+                            let clipped = truncate_display_width(right_note_text, remaining);
                             if !clipped.is_empty() {
                                 rendered_right_note = format!("{}{}", sep, clipped);
                             }
@@ -640,7 +662,8 @@ pub(crate) fn render_scrollbar_and_preview(
                             right_table_render_area.y + row_in_view as u16,
                             1,
                             1,
-                        );
+                        )
+                        .intersection(f.area());
                         let cap_span = if app.nerd_font_active {
                             Span::styled(
                                 "",

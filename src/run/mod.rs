@@ -9,6 +9,8 @@ use render_overlays_secondary::*;
 mod render_scrollbar;
 mod render_table;
 use render_scrollbar::*;
+#[cfg(test)]
+mod render_tests;
 mod render_types;
 mod render_util;
 mod run_loop_body;

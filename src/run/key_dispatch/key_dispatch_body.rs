@@ -223,7 +223,8 @@ pub(crate) fn handle_app_key_event_body(
                 }
                 app.clear_status();
                 let mut renamed = None;
-                if let Some(old_path) = app.transfer.rename_target.clone() {
+                if let Some(old_path) = app.transfer.rename_target.as_ref().map(|t| t.path.clone())
+                {
                     // The item may sit in an expanded subfolder: keep it there.
                     let new_path = old_path.with_file_name("").join(&app.input_buffer);
                     match crate::util::fsops::rename_noreplace(&old_path, &new_path) {

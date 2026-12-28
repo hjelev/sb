@@ -79,11 +79,7 @@ pub fn render_integrations_overlay(
         let base_style = if is_selected {
             Style::default()
                 .bg(spec.bg_selected)
-                .fg(crate::ui::palette::readable_fg(
-                    spec.bg_selected,
-                    Color::Black,
-                    spec.text_normal,
-                ))
+                .fg(spec.selection_fg())
         } else {
             Style::default().fg(spec.text_normal)
         };
@@ -96,7 +92,7 @@ pub fn render_integrations_overlay(
         let state_span = Span::styled(
             state_text.clone(),
             if row.required {
-                base_style.fg(spec.text_normal)
+                base_style
             } else if !row.available && !row.partially_supported {
                 base_style.fg(spec.error)
             } else if is_enabled && row.partially_supported {
@@ -673,11 +669,7 @@ pub fn render_bookmarks_overlay(
         let base_style = if is_selected {
             Style::default()
                 .bg(spec.bg_selected)
-                .fg(crate::ui::palette::readable_fg(
-                    spec.bg_selected,
-                    Color::Black,
-                    spec.text_normal,
-                ))
+                .fg(spec.selection_fg())
         } else {
             Style::default()
         };
@@ -802,11 +794,7 @@ pub fn render_sort_overlay(
         let style = if is_selected {
             Style::default()
                 .bg(spec.bg_selected)
-                .fg(crate::ui::palette::readable_fg(
-                    spec.bg_selected,
-                    Color::Black,
-                    spec.text_normal,
-                ))
+                .fg(spec.selection_fg())
         } else if is_current {
             Style::default().fg(spec.warning)
         } else {
@@ -940,11 +928,7 @@ pub fn render_settings_overlay(
         let style = if is_selected {
             Style::default()
                 .bg(spec.bg_selected)
-                .fg(crate::ui::palette::readable_fg(
-                    spec.bg_selected,
-                    Color::Black,
-                    spec.text_normal,
-                ))
+                .fg(spec.selection_fg())
         } else {
             Style::default().fg(value_fg)
         };
@@ -1071,11 +1055,7 @@ pub fn render_shortcuts_overlay(
         let style = if is_selected {
             Style::default()
                 .bg(spec.bg_selected)
-                .fg(crate::ui::palette::readable_fg(
-                    spec.bg_selected,
-                    Color::Black,
-                    spec.text_normal,
-                ))
+                .fg(spec.selection_fg())
         } else if is_custom {
             Style::default().fg(spec.key_label)
         } else {
@@ -1226,11 +1206,7 @@ pub fn render_plugins_overlay(
         let style = if is_selected {
             Style::default()
                 .bg(spec.bg_selected)
-                .fg(crate::ui::palette::readable_fg(
-                    spec.bg_selected,
-                    Color::Black,
-                    spec.text_normal,
-                ))
+                .fg(spec.selection_fg())
         } else if row.state == "error" {
             Style::default().fg(spec.error)
         } else if row.state == "off" {
@@ -1344,6 +1320,73 @@ pub struct ThemesOverlayState {
     pub hide_notes: bool,
 }
 
+/// Where a scrolling list panel puts its parts. Drawing and mouse clicks share
+/// it, so that a click hits the row seen under the pointer.
+pub(crate) struct ListLayout {
+    pub(crate) area: Rect,
+    pub(crate) content: Rect,
+    pub(crate) footer: Rect,
+    /// First line shown.
+    pub(crate) offset: usize,
+}
+
+impl ListLayout {
+    fn new(anchor: Rect, height: usize, lines: usize, cursor_line: usize) -> Self {
+        let height = (height as u16).min(anchor.height);
+        let area = Rect::new(anchor.x, anchor.y, anchor.width, height);
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(2)])
+            .split(Block::bordered().inner(area));
+        let visible = chunks[0].height as usize;
+        Self {
+            area,
+            content: chunks[0],
+            footer: chunks[1],
+            offset: (cursor_line + 1)
+                .saturating_sub(visible)
+                .min(lines.saturating_sub(visible)),
+        }
+    }
+
+    /// The right border next to the content.
+    pub(crate) fn scrollbar(&self) -> Rect {
+        Rect::new(
+            self.area.right().saturating_sub(1),
+            self.content.y,
+            1,
+            self.content.height,
+        )
+    }
+
+    /// The line under a click on the content.
+    pub(crate) fn line_at(&self, column: u16, row: u16) -> Option<usize> {
+        self.content
+            .contains(Position::new(column, row))
+            .then(|| self.offset + (row - self.content.y) as usize)
+    }
+}
+
+/// Lines: a blank, the toggles, a blank, the themes.
+pub(crate) fn themes_layout(
+    anchor: Rect,
+    toggle_focus: Option<usize>,
+    selected: usize,
+) -> ListLayout {
+    let list_start = THEME_TOGGLES.len() + 2;
+    let lines = list_start + themes().len();
+    let cursor_line = match toggle_focus {
+        Some(i) => 1 + i,
+        None => list_start + selected,
+    };
+    ListLayout::new(anchor, (lines + 7).max(12), lines, cursor_line)
+}
+
+/// `lines`: a blank, then the remotes (or a message if there are none).
+pub(crate) fn ssh_picker_layout(anchor: Rect, lines: usize, selected: usize) -> ListLayout {
+    ListLayout::new(anchor, (lines + 4).max(8), lines, 1 + selected)
+}
+
 pub fn render_themes_overlay(
     f: &mut Frame,
     chrome: OverlayChrome,
@@ -1393,7 +1436,7 @@ pub fn render_themes_overlay(
         let base_style = if focused {
             Style::default()
                 .bg(current.bg_selected)
-                .fg(current.selected_fg)
+                .fg(current.selection_fg())
         } else {
             Style::default().fg(current.text_normal)
         };
@@ -1424,7 +1467,7 @@ pub fn render_themes_overlay(
         let base_style = if is_selected {
             Style::default()
                 .bg(current.bg_selected)
-                .fg(current.selected_fg)
+                .fg(current.selection_fg())
         } else {
             Style::default().fg(current.text_normal)
         };
@@ -1474,45 +1517,29 @@ pub fn render_themes_overlay(
         lines.push(Line::from(row));
     }
 
-    let theme_h = (lines.len() as u16 + 7)
-        .max(12)
-        .min(tab_overlay_anchor.height);
-    let theme_area = Rect::new(tab_overlay_anchor.x, tab_overlay_anchor.y, theme_w, theme_h);
+    let layout = themes_layout(tab_overlay_anchor, toggle_focus, selected);
+    let theme_area = layout.area;
     f.render_widget(Clear, theme_area);
-    let theme_inner = render_overlay_block(f, theme_area, panel_tab, theme_id, nerd_font);
-    let theme_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(2)])
-        .split(theme_inner);
-    // Scroll so the focused row stays visible when the theme list is taller
-    // than the available height; draw a scrollbar on the right edge if it overflows.
+    render_overlay_block(f, theme_area, panel_tab, theme_id, nerd_font);
     let total_lines = lines.len();
-    let content_h = theme_chunks[0].height as usize;
-    let cursor_line = match toggle_focus {
-        Some(i) => 1 + i,
-        None => THEME_TOGGLES.len() + 2 + selected,
-    };
-    let max_offset = total_lines.saturating_sub(content_h);
-    let offset = if cursor_line >= content_h {
-        (cursor_line + 1 - content_h).min(max_offset)
-    } else {
-        0
-    };
-    let needs_scroll = total_lines > content_h && theme_chunks[0].width > 1;
+    let content_h = layout.content.height as usize;
+    let offset = layout.offset;
+    let needs_scroll = total_lines > content_h && layout.content.width > 1;
     f.render_widget(
         Paragraph::new(lines).scroll((offset as u16, 0)),
-        theme_chunks[0],
+        layout.content,
     );
     if needs_scroll {
         // Draw the scrollbar on the box's right border column (matching the
         // Integrations panel) so its track blends into the frame line.
-        let sb_area = Rect::new(
-            theme_area.x + theme_area.width.saturating_sub(1),
-            theme_chunks[0].y,
-            1,
-            theme_chunks[0].height,
+        render_scrollbar_track(
+            f,
+            layout.scrollbar(),
+            total_lines,
+            content_h,
+            offset,
+            current,
         );
-        render_scrollbar_track(f, sb_area, total_lines, content_h, offset, current);
     }
     let footer_entries: &[(&'static str, &'static str)] = &[
         ("↑↓", "select"),
@@ -1522,11 +1549,11 @@ pub fn render_themes_overlay(
     ];
     f.render_widget(
         Paragraph::new(shortcut_footer_lines(footer_entries, theme_id, nerd_font)),
-        theme_chunks[1],
+        layout.footer,
     );
     footer_zones.extend(footer_shortcut_zones(
         footer_entries,
-        theme_chunks[1],
+        layout.footer,
         nerd_font,
     ));
 }

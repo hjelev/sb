@@ -29,7 +29,19 @@ pub(crate) fn bar_span(
     }
 }
 
-pub(crate) use crate::util::format::{truncate_display_width, truncate_with_ellipsis};
+pub(crate) use crate::util::format::{input_view, truncate_display_width, truncate_with_ellipsis};
+
+/// The three-row box in the middle of the screen for a one-line input; fewer
+/// rows if the terminal has no more.
+pub(crate) fn input_box_area(screen: Rect) -> Rect {
+    Rect::new(
+        screen.width / 4,
+        (screen.height / 2).saturating_sub(1),
+        screen.width / 2,
+        3,
+    )
+    .intersection(screen)
+}
 
 /// The display-style inputs a panel title needs: the active theme plus the
 /// icon-rendering flags. Grouping them keeps `build_panel_title`'s signature

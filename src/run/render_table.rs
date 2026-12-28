@@ -272,19 +272,21 @@ pub(crate) fn render_table(f: &mut Frame, app: &mut App, ctx: &RenderCtx) -> Tab
             };
             let pill_edge_width = if pill_mode { 2usize } else { 0usize };
             let effective_name_width = name_cell_text_width.saturating_sub(pill_edge_width).max(1);
-            let prefix_width = tree_prefix.chars().count();
+            let prefix_width = UnicodeWidthStr::width(tree_prefix);
             let available_name_width = name_truncate_width
                 .saturating_sub(prefix_width + icon_prefix_width)
                 .max(1);
-            let rendered_name = truncate_with_ellipsis(&entry_cache.raw_name, available_name_width);
+            let rendered_name = truncate_display_width(&entry_cache.raw_name, available_name_width);
             let mut rendered_note = String::new();
             if !note_text.is_empty() {
-                let used = prefix_width + icon_prefix_width + rendered_name.chars().count();
+                let used = prefix_width
+                    + icon_prefix_width
+                    + UnicodeWidthStr::width(rendered_name.as_str());
                 let sep = "  ";
                 let sep_len = sep.chars().count();
                 if used + sep_len < name_truncate_width {
                     let remaining = name_truncate_width - used - sep_len;
-                    let clipped_note = truncate_with_ellipsis(note_text, remaining);
+                    let clipped_note = truncate_display_width(note_text, remaining);
                     if !clipped_note.is_empty() {
                         rendered_note = format!("{}{}", sep, clipped_note);
                     }
@@ -448,9 +450,14 @@ pub(crate) fn render_table(f: &mut Frame, app: &mut App, ctx: &RenderCtx) -> Tab
     );
 
     if app.left.entries.is_empty() {
+        let message = if app.left.folder_filter.is_some() {
+            "Nothing here matches the filter."
+        } else {
+            "No files or folders yet. Use the 'n' button to break the silence."
+        };
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "No files or folders yet. Use the 'n' button to break the silence.",
+                message,
                 Style::default()
                     .fg(active_theme.text_dim)
                     .add_modifier(Modifier::ITALIC),
@@ -473,8 +480,8 @@ pub(crate) fn render_table(f: &mut Frame, app: &mut App, ctx: &RenderCtx) -> Tab
             .map(|s| s.as_str())
             .unwrap_or("");
         let full_name = entry_cache.raw_name.as_str();
-        let prefix_width_for_check = tree_prefix.chars().count();
-        if prefix_width_for_check + full_name.chars().count() > name_truncate_width {
+        let full_width = UnicodeWidthStr::width(tree_prefix) + UnicodeWidthStr::width(full_name);
+        if full_width > name_truncate_width {
             let offset = app.left.table_state.offset();
             if selected_idx >= offset {
                 let row_in_view = selected_idx - offset;
@@ -615,7 +622,8 @@ pub(crate) fn render_table(f: &mut Frame, app: &mut App, ctx: &RenderCtx) -> Tab
                     table_render_area.y + row_in_view as u16,
                     1,
                     1,
-                );
+                )
+                .intersection(f.area());
                 let cap_span = if app.nerd_font_active {
                     Span::styled(
                         "",

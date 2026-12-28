@@ -1,0 +1,411 @@
+//! Whole frames drawn into a test screen, and clicks on what they show.
+
+use super::run_loop_body::{PaneImageStep, draw_frame};
+use super::*;
+use crate::app_model::SshHost;
+use crate::ui::dialogs::DialogTarget;
+use crate::{DualPanelSide, PathFilterMode, PathInputFilter, ViewMode};
+use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::{backend::TestBackend, buffer::Buffer};
+use std::path::Path;
+
+const SCREEN: Rect = Rect::new(0, 0, 80, 24);
+
+/// An `App` in `dir`, independent of the settings of whoever runs the tests.
+fn app_in(dir: &Path) -> App {
+    let mut app = App::with_defaults(dir.to_path_buf());
+    app.nerd_font_active = false;
+    app.show_icons = true;
+    app.no_color = false;
+    app.refresh_entries().unwrap();
+    app
+}
+
+fn dir_with(names: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for name in names {
+        std::fs::write(dir.path().join(name), "").unwrap();
+    }
+    dir
+}
+
+fn dir_with_100_files() -> tempfile::TempDir {
+    let names: Vec<String> = (0..100).map(|i| format!("f{i:03}")).collect();
+    dir_with(&names.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn show_dual_panel(app: &mut App) {
+    app.right.dir = app.left.dir.clone();
+    app.view_mode = ViewMode::DualPanel;
+    app.refresh_right_panel_entries().unwrap();
+}
+
+/// Draw one frame; the screen and the cursor on it.
+fn draw(app: &mut App, screen: Rect) -> (Buffer, (u16, u16)) {
+    let mut terminal = Terminal::new(TestBackend::new(screen.width, screen.height)).unwrap();
+    terminal
+        .draw(|f| draw_frame(f, app, "user", "host"))
+        .unwrap();
+    let cursor = terminal.get_cursor_position().unwrap();
+    (terminal.backend().buffer().clone(), (cursor.x, cursor.y))
+}
+
+fn row_text(buf: &Buffer, y: u16) -> String {
+    let mut out = String::new();
+    let mut x = 0;
+    while x < buf.area.width {
+        let symbol = buf[(x, y)].symbol();
+        out.push_str(symbol);
+        x += UnicodeWidthStr::width(symbol).max(1) as u16;
+    }
+    out
+}
+
+/// Column and row where `text` starts.
+fn find(buf: &Buffer, text: &str) -> Option<(u16, u16)> {
+    (0..buf.area.height).find_map(|y| {
+        let row = row_text(buf, y);
+        let at = row.find(text)?;
+        Some((UnicodeWidthStr::width(&row[..at]) as u16, y))
+    })
+}
+
+fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) -> Option<KeyEvent> {
+    let event = MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.handle_mouse_event(event, SCREEN)
+}
+
+fn click(app: &mut App, at: (u16, u16)) -> Option<KeyEvent> {
+    mouse(app, MouseEventKind::Down(MouseButton::Left), at.0, at.1)
+}
+
+fn ssh_hosts(n: usize) -> Vec<RemoteEntry> {
+    (0..n)
+        .map(|i| {
+            RemoteEntry::Ssh(SshHost {
+                alias: format!("box{i:02}"),
+                hostname: "example.org".into(),
+                user: None,
+                port: None,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn every_mode_draws_in_a_terminal_of_any_size() {
+    use AppMode::*;
+    let modes = [
+        Browsing,
+        PathEditing,
+        FolderFilter,
+        DbPreview,
+        CommandInput,
+        GitCommitMessage,
+        GitTagInput,
+        InternalSearch,
+        NoteEditing,
+        DownloadInput,
+        DownloadNaming,
+        Renaming,
+        PasteRenaming,
+        PasteConflict,
+        NewFile,
+        NewFolder,
+        ArchiveCreate,
+        ConfirmExtract,
+        ConfirmQuit,
+        ConfirmDownloadOverwrite,
+        ConfirmIntegrationInstall,
+        Help,
+        ConfirmDelete,
+        Organize,
+        Bookmarks,
+        BookmarkEditing,
+        ConfirmDeleteBookmark,
+        Integrations,
+        Themes,
+        SortMenu,
+        SshPicker,
+        Settings,
+        Shortcuts,
+        Plugins,
+    ];
+    let sizes = [
+        (1, 1),
+        (2, 2),
+        (80, 1),
+        (80, 2),
+        (80, 3),
+        (80, 4),
+        (10, 3),
+        (10, 6),
+        (1, 24),
+        (3, 24),
+        (40, 8),
+        (120, 40),
+    ];
+    let dir = dir_with(&["a", "b", "c", "漢字"]);
+    let mut app = app_in(dir.path());
+    show_dual_panel(&mut app);
+    app.remote.entries = ssh_hosts(3);
+    app.input_buffer = "漢字".into();
+    app.input_cursor = 2;
+    for view in [ViewMode::Normal, ViewMode::Preview, ViewMode::DualPanel] {
+        for mode in modes {
+            for (w, h) in sizes {
+                app.view_mode = view;
+                app.mode = mode;
+                app.folder_filter_visible = mode == FolderFilter;
+                draw(&mut app, Rect::new(0, 0, w, h));
+            }
+        }
+    }
+}
+
+#[test]
+fn clicking_a_scrolled_theme_list_picks_the_theme_under_the_pointer() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    let themes = ui::theme::themes();
+    app.panel_tab = 6;
+    app.mode = AppMode::Themes;
+    app.themes.selected = themes.len() - 1;
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "Nerd Fonts").is_none(), "the list is scrolled");
+
+    let wanted = themes.len() - 3;
+    let at = find(&buf, themes[wanted].name).unwrap();
+    assert!(click(&mut app, at).is_some());
+    assert_eq!(app.themes.toggle_focus, None);
+    assert_eq!(app.themes.selected, wanted);
+}
+
+#[test]
+fn dragging_the_scrollbar_reaches_both_ends_of_the_list() {
+    let dir = dir_with_100_files();
+    let mut app = app_in(dir.path());
+    let drag = |app: &mut App, column: u16, first_row: u16, last_row: u16| {
+        draw(app, SCREEN);
+        click(app, (column, first_row));
+        mouse(app, MouseEventKind::Drag(MouseButton::Left), column, 23);
+        let (bottom, _) = draw(app, SCREEN);
+        assert!(find(&bottom, "f099").is_some(), "the last file is shown");
+        assert_eq!(bottom[(column, last_row)].symbol(), "┃");
+        mouse(app, MouseEventKind::Drag(MouseButton::Left), column, 0);
+        let (top, _) = draw(app, SCREEN);
+        assert!(find(&top, "f000").is_some(), "the first file is shown");
+        assert_eq!(top[(column, first_row)].symbol(), "┃");
+        mouse(app, MouseEventKind::Up(MouseButton::Left), column, 0);
+    };
+    drag(&mut app, 79, 2, 21);
+
+    show_dual_panel(&mut app);
+    let right = app.right_table_scrollbar_area(SCREEN).unwrap();
+    app.left.entries.clear();
+    app.left.entry_render_cache.clear();
+    drag(&mut app, right.right() - 1, right.y, right.bottom() - 1);
+}
+
+#[test]
+fn clicks_below_the_filter_box_hit_the_row_under_the_pointer() {
+    let dir = dir_with(&["aa", "bb", "cc"]);
+    let mut app = app_in(dir.path());
+    show_dual_panel(&mut app);
+    app.folder_filter_visible = true;
+    for (view, side) in [
+        (ViewMode::Normal, DualPanelSide::Left),
+        (ViewMode::DualPanel, DualPanelSide::Left),
+        (ViewMode::DualPanel, DualPanelSide::Right),
+    ] {
+        app.view_mode = view;
+        app.active_panel = side;
+        let (buf, _) = draw(&mut app, SCREEN);
+        // Both panels list the same names, one row lower next to the box.
+        let on_right = side == DualPanelSide::Right;
+        let column = if on_right { 44 } else { 4 };
+        let row = (0..24)
+            .find(|&y| buf[(column, y)].symbol() == "b" || buf[(column + 1, y)].symbol() == "b")
+            .unwrap();
+        click(&mut app, (column, row));
+        assert_eq!(app.active_panel_state().selected_index, 1);
+    }
+}
+
+#[test]
+fn the_remotes_list_scrolls_to_the_selection_and_clicks_follow() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.panel_tab = 3;
+    app.mode = AppMode::SshPicker;
+    app.remote.entries = ssh_hosts(40);
+    app.remote.picker_selection = 25;
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "box25").is_some(), "the selected host is shown");
+
+    let at = find(&buf, "box20").unwrap();
+    assert!(click(&mut app, at).is_some());
+    assert_eq!(app.remote.picker_selection, 20);
+}
+
+#[test]
+fn the_pane_image_is_taken_away_while_a_dialog_is_open() {
+    let dir = dir_with(&["a.png"]);
+    let mut app = app_in(dir.path());
+    app.view_mode = ViewMode::Preview;
+    app.preview.target_path = Some(dir.path().join("a.png"));
+    app.preview.image_rgb = Some((vec![0; 12], 2, 2));
+    app.preview.image_png = Some(vec![0]);
+    draw(&mut app, SCREEN);
+    let PaneImageStep::Draw { key, .. } = app.pane_image_step(true) else {
+        panic!("the image is to be drawn");
+    };
+    app.preview.native_last_key = Some(key);
+    assert!(matches!(app.pane_image_step(true), PaneImageStep::Keep));
+
+    for mode in [AppMode::Help, AppMode::ConfirmDelete, AppMode::Renaming] {
+        app.mode = mode;
+        draw(&mut app, SCREEN);
+        assert!(matches!(app.pane_image_step(true), PaneImageStep::Erase));
+    }
+    app.preview.native_last_key = None;
+    assert!(matches!(app.pane_image_step(true), PaneImageStep::Keep));
+
+    app.mode = AppMode::Browsing;
+    draw(&mut app, SCREEN);
+    assert!(matches!(
+        app.pane_image_step(true),
+        PaneImageStep::Draw { .. }
+    ));
+}
+
+#[test]
+fn the_cursor_follows_wide_characters_in_every_input() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.begin_rename(dir.path().join("a"));
+    for mode in [
+        AppMode::PathEditing,
+        AppMode::FolderFilter,
+        AppMode::Renaming,
+        AppMode::NoteEditing,
+        AppMode::BookmarkEditing,
+        AppMode::InternalSearch,
+        AppMode::NewFile,
+    ] {
+        app.mode = mode;
+        app.folder_filter_visible = mode == AppMode::FolderFilter;
+        app.input_buffer = "漢字x".into();
+        app.input_cursor = 2;
+        let (buf, cursor) = draw(&mut app, SCREEN);
+        assert_eq!(buf[cursor].symbol(), "x", "{}", row_text(&buf, cursor.1));
+
+        // Too long for any box: the end, where the cursor is, stays visible.
+        app.input_buffer = "漢".repeat(100) + "END";
+        app.input_cursor = 103;
+        let (buf, cursor) = draw(&mut app, SCREEN);
+        let before: String = (cursor.0 - 3..cursor.0)
+            .map(|x| buf[(x, cursor.1)].symbol())
+            .collect();
+        assert_eq!(before, "END", "{}", row_text(&buf, cursor.1));
+    }
+}
+
+#[test]
+fn a_long_wide_name_is_shortened_to_its_column() {
+    let long = "漢".repeat(60);
+    let dir = dir_with(&["a", &long]);
+    let mut app = app_in(dir.path());
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "漢…").is_some());
+}
+
+#[test]
+fn a_long_search_query_shows_its_end() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.mode = AppMode::InternalSearch;
+    app.input_buffer = "a".repeat(100) + "TAIL";
+    app.input_cursor = 104;
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "aTAIL").is_some());
+}
+
+#[test]
+fn marks_are_visible_in_both_panels_without_colors() {
+    let dir = dir_with(&["aa", "bb", "cc"]);
+    let mut app = app_in(dir.path());
+    show_dual_panel(&mut app);
+    app.no_color = true;
+    app.left.marked_indices.insert(1);
+    app.right.marked_indices.insert(1);
+    app.right.selected_index = 2;
+    let (buf, _) = draw(&mut app, SCREEN);
+    let row_of = |name: &str| row_text(&buf, find(&buf, name).unwrap().1);
+    assert_eq!(row_of("bb").matches(" * ").count(), 2);
+    assert_eq!(row_of("cc").matches(">  ").count(), 1);
+    assert_eq!(row_of("aa").matches('*').count(), 0);
+}
+
+#[test]
+fn an_empty_list_says_whether_a_filter_is_the_reason() {
+    let dir = dir_with(&[]);
+    let mut app = app_in(dir.path());
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "No files or folders yet").is_some());
+
+    app.left.folder_filter = Some(PathInputFilter {
+        mode: PathFilterMode::Contains,
+        pattern: "zzz".into(),
+    });
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "No files or folders yet").is_none());
+    assert!(find(&buf, "matches the filter").is_some());
+}
+
+#[test]
+fn selected_rows_use_the_text_color_of_the_skin() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.set_active_theme(ui::theme::theme_by_name("midnight commander"));
+    app.remote.entries = ssh_hosts(2);
+    app.refresh_integration_rows_cache();
+    for (mode, tab, text) in [
+        (AppMode::SortMenu, 4, "Name (A"),
+        (AppMode::SshPicker, 3, "box00"),
+        (AppMode::Shortcuts, 8, "Filter folder"),
+    ] {
+        app.mode = mode;
+        app.panel_tab = tab;
+        let (buf, _) = draw(&mut app, SCREEN);
+        let cell = &buf[find(&buf, text).unwrap()];
+        assert_eq!((cell.fg, cell.bg), (Color::Black, Color::Cyan), "{text}");
+    }
+}
+
+/// On a slow network mount every look at the disk would freeze the screen.
+#[test]
+fn dialogs_do_not_look_at_the_disk_while_drawing() {
+    let dir = dir_with(&[]);
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let mut app = app_in(dir.path());
+    let icon = App::icon_for_name("sub", true, true, false, false, app.active_theme).0;
+
+    app.begin_rename(sub.clone());
+    app.confirm_delete.targets = vec![DialogTarget::new(sub.clone())];
+    // What is gone from the disk is still drawn as the folder it was.
+    std::fs::remove_dir(&sub).unwrap();
+    app.left.entries.clear();
+    app.left.entry_render_cache.clear();
+    for mode in [AppMode::Renaming, AppMode::ConfirmDelete] {
+        app.mode = mode;
+        let (buf, _) = draw(&mut app, SCREEN);
+        assert!(find(&buf, &icon).is_some());
+    }
+}

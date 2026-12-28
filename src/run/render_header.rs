@@ -15,6 +15,7 @@ pub(crate) fn render_header(
 
     // --- Header ---
     let header_identity = app.current_header_identity(user, hostname);
+    app.clamp_input_cursor();
     let current_display_path = if app.mode == AppMode::PathEditing {
         app.input_buffer.clone()
     } else {
@@ -338,6 +339,20 @@ pub(crate) fn render_header(
         }
     }
 
+    let sep_width = UnicodeWidthStr::width(header_sep) as u16;
+    let mut path_cursor_col = 0;
+    if app.mode == AppMode::PathEditing {
+        let (visible, column) = input_view(
+            &app.input_buffer,
+            app.input_cursor,
+            left_width.saturating_sub(sep_width) as usize,
+        );
+        path_cursor_col = column;
+        if let Some(path_span) = left_spans.get_mut(1).filter(|_| normal_view) {
+            path_span.content = visible.into();
+        }
+    }
+
     let left_rect = Rect::new(chunks[0].x, chunks[0].y, left_width, 1);
     let middle_rect_width = if show_right {
         middle_width
@@ -397,11 +412,9 @@ pub(crate) fn render_header(
         }
     }
     if app.mode == AppMode::PathEditing {
-        let sep_len = UnicodeWidthStr::width(header_sep) as u16;
-        app.clamp_input_cursor();
         let left_end_x = chunks[0].x.saturating_add(left_width.saturating_sub(1));
         let left_x = chunks[0].x;
-        let cursor_x = (left_x + sep_len + app.input_cursor as u16).min(left_end_x);
+        let cursor_x = (left_x + sep_width + path_cursor_col).min(left_end_x);
         let cursor_y = chunks[0].y;
         f.set_cursor_position((cursor_x, cursor_y));
     }
@@ -438,17 +451,22 @@ pub(crate) fn render_folder_filter_box(
         .fg(theme.accent_primary)
         .add_modifier(Modifier::BOLD);
     let text_style = Style::default().fg(theme.warning);
+    let prefix_w = UnicodeWidthStr::width(prefix) as u16;
+    let (visible, cursor_col) = input_view(
+        &app.input_buffer,
+        app.input_cursor,
+        box_area.width.saturating_sub(prefix_w) as usize,
+    );
     let line = Line::from(vec![
         Span::styled(prefix, prefix_style),
-        Span::styled(app.input_buffer.as_str(), text_style),
+        Span::styled(visible, text_style),
     ]);
     f.render_widget(
         Paragraph::new(line).style(Style::default().bg(theme.bg_panel)),
         box_area,
     );
     if focused {
-        let prefix_w = UnicodeWidthStr::width(prefix) as u16;
-        let cursor_x = box_area.x + prefix_w + app.input_cursor as u16;
+        let cursor_x = box_area.x + prefix_w + cursor_col;
         let max_x = box_area.x + box_area.width.saturating_sub(1);
         f.set_cursor_position((cursor_x.min(max_x), box_area.y));
     }

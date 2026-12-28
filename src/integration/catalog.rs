@@ -276,6 +276,26 @@ pub fn integration_catalog() -> Vec<IntegrationSpec> {
 }
 
 pub fn integration_brew_package(key: &str) -> Option<&'static str> {
+    brew_package(key, cfg!(target_os = "macos"))
+}
+
+/// Tools that need the macFUSE kernel extension on macOS.
+pub fn needs_macfuse(key: &str) -> bool {
+    matches!(key, "archivemount" | "fuse-zip" | "sshfs")
+}
+
+/// Homebrew's own FUSE tools are for Linux only; the macOS builds live in the
+/// `gromgit/fuse` tap. `rar` in turn is a cask, which only macOS has.
+fn brew_package(key: &str, macos: bool) -> Option<&'static str> {
+    if macos {
+        match key {
+            "archivemount" => return Some("gromgit/fuse/archivemount-mac"),
+            "fuse-zip" => return Some("gromgit/fuse/fuse-zip-mac"),
+            "sshfs" => return Some("gromgit/fuse/sshfs-mac"),
+            "rar" => return Some("rar"),
+            _ => {}
+        }
+    }
     match key {
         "__all_optional__" | "$EDITOR" | "less" | "pbcopy" | "image-native" => None,
         "git" => Some("git"),
@@ -286,7 +306,6 @@ pub fn integration_brew_package(key: &str) -> Option<&'static str> {
         "7z" => Some("p7zip"),
         "zip" => Some("zip"),
         "tar" => Some("gnu-tar"),
-        "rar" => Some("rar"),
         "asciinema" => Some("asciinema"),
         "age" => Some("age"),
         "jnv" => Some("jnv"),
@@ -299,26 +318,8 @@ pub fn integration_brew_package(key: &str) -> Option<&'static str> {
         "hexyl" => Some("hexyl"),
         "hexedit" => Some("hexedit"),
         "vidir" => Some("moreutils"),
-        "fuse-zip" => {
-            #[cfg(target_os = "macos")]
-            {
-                Some("fuse-zip-mac")
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                Some("fuse-zip")
-            }
-        }
-        "archivemount" => {
-            #[cfg(target_os = "macos")]
-            {
-                Some("gromgit/fuse/archivemount")
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                Some("archivemount")
-            }
-        }
+        "fuse-zip" => Some("fuse-zip"),
+        "archivemount" => Some("archivemount"),
         "sox" => Some("sox"),
         "timg" => Some("timg"),
         "viu" => Some("viu"),
@@ -337,5 +338,26 @@ pub fn integration_brew_package(key: &str) -> Option<&'static str> {
         "xsel" => Some("xsel"),
         "pdftotext" => Some("poppler"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuse_tools_come_from_the_macos_tap_on_macos_only() {
+        for key in ["sshfs", "fuse-zip", "archivemount"] {
+            assert_eq!(
+                brew_package(key, true),
+                Some(format!("gromgit/fuse/{key}-mac").as_str())
+            );
+            assert_eq!(brew_package(key, false), Some(key));
+            assert!(needs_macfuse(key));
+        }
+        assert_eq!(brew_package("rar", true), Some("rar"));
+        assert_eq!(brew_package("rar", false), None);
+        assert_eq!(brew_package("bat", true), brew_package("bat", false));
+        assert!(!needs_macfuse("bat"));
     }
 }

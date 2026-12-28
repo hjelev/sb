@@ -73,14 +73,13 @@ pub fn render_scrollbar_corners(
     let top_corner_y = area.y.saturating_sub(1);
     let bottom_corner_y = area.y + area.height;
     let corner_style = Style::default().fg(border_color);
-    f.render_widget(
-        Paragraph::new(Span::styled("╮", corner_style)),
-        Rect::new(corner_x, top_corner_y, 1, 1),
-    );
-    f.render_widget(
-        Paragraph::new(Span::styled("╯", corner_style)),
-        Rect::new(corner_x, bottom_corner_y, 1, 1),
-    );
+    // In a very short terminal the corners are off the screen, where drawing
+    // panics.
+    let screen = f.area();
+    for (corner, y) in [("╮", top_corner_y), ("╯", bottom_corner_y)] {
+        let cell = Rect::new(corner_x, y, 1, 1).intersection(screen);
+        f.render_widget(Paragraph::new(Span::styled(corner, corner_style)), cell);
+    }
 }
 
 #[cfg(test)]

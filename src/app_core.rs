@@ -31,8 +31,104 @@ impl App {
 
     pub(crate) fn new() -> io::Result<Self> {
         let current_dir = app_init::init_current_dir()?;
+        let mut app = Self::with_defaults(current_dir);
+        app.refresh_header_clock_if_needed();
+        app.refresh_entries()?;
+        app.request_notes_for_current_dir_once();
+        app.request_notes_for_right_panel_once();
+        app.request_git_info_for_current_dir_once();
+        // Restore persisted view mode from ~/.config/sb/config
+        let (mut persist, config_error) = match util::config::SbPersistConfig::try_load() {
+            Ok(persist) => (persist, None),
+            Err(e) => (util::config::SbPersistConfig::default(), Some(e)),
+        };
+        match persist.view_mode.as_str() {
+            "Preview" => app.cycle_view_mode(),
+            "DualPanel" => {
+                app.cycle_view_mode();
+                app.cycle_view_mode();
+            }
+            _ => {}
+        }
+        // Persisted Nerd Font choice overrides the NERD_FONT_ACTIVE env var.
+        // Applied before set_active_theme so the render-cache rebuild uses the
+        // correct glyph mode.
+        if let Some(nf) = persist.nerd_font {
+            app.nerd_font_active = nf;
+        }
+        // Persisted "disable clock" choice: show the disk pill instead of the clock.
+        if let Some(dc) = persist.disable_clock {
+            app.disable_clock = dc;
+        }
+        app.hide_notes = persist.hide_notes;
+        app.preview.wrap = persist.preview_wrap;
+        // Persisted filename-color mode; applied before set_active_theme so the
+        // first render-cache build uses it.
+        app.filename_color_mode = persist.filename_color_mode;
+        // Restore persisted AI commit-message settings (provider/model/key).
+        app.ai.provider = persist.ai_provider.clone();
+        app.ai.models = persist.ai_models.clone();
+        app.ai.api_keys = persist.ai_api_keys.clone();
+        // The live buffers show the active provider's model and key.
+        app.ai.model = app
+            .ai
+            .models
+            .get(&app.ai.provider)
+            .cloned()
+            .unwrap_or_default();
+        app.ai.api_key = app
+            .ai
+            .api_keys
+            .get(&app.ai.provider)
+            .cloned()
+            .unwrap_or_default();
+        app.ai.auto_commit = persist.ai_auto_commit;
+        // Restore custom keyboard shortcuts.
+        app.keymap = util::keymap::KeyMap::from_overrides(&persist.shortcuts);
+        app.set_active_theme(ui::theme::theme_by_name(&persist.current_theme));
+        for key in &persist.disabled_integrations {
+            app.integration.overrides.insert(key.clone(), false);
+        }
+        // Restore persisted folder-size calculation toggle (kicks off the scan).
+        if persist.folder_size_enabled {
+            app.set_folder_size_enabled(true);
+        }
+        // Load Lua plugins and fire their on_start hooks. Load/hook errors
+        // are recorded per-plugin and surfaced in the Plugins panel.
+        let plugins_dir = plugin::discovery::plugins_dir();
+        // With an unreadable config we don't know which plugins were already
+        // seeded (or deleted by the user), so leave the directory alone.
+        if config_error.is_none()
+            && plugin::discovery::seed_bundled_plugins(&plugins_dir, &mut persist)
+        {
+            let _ = persist.save();
+        }
+        let sources = plugin::discovery::discover(&plugins_dir);
+        if !sources.is_empty() {
+            app.plugins = plugin::runtime::PluginRuntime::init(
+                sources,
+                &persist.disabled_plugins,
+                &persist.plugin_bindings,
+            );
+            if app.plugins.wants_hook(plugin::runtime::Hook::Start) {
+                let ctx = app.plugin_ctx();
+                let effects = app.plugins.run_hook(plugin::runtime::Hook::Start, &ctx);
+                app.apply_plugin_effects(effects, false);
+            }
+        }
+        if let Some(e) = config_error {
+            app.set_status(format!(
+                "config not loaded, settings won't be saved: {e} ({})",
+                util::config::persist_config_path().display()
+            ));
+        }
+        Ok(app)
+    }
+
+    /// An `App` showing nothing yet, before the saved settings are applied.
+    pub(crate) fn with_defaults(current_dir: PathBuf) -> Self {
         let internal_search_content_limits = Self::internal_search_content_limits();
-        let mut app = Self {
+        Self {
             left: PanelState {
                 dir: current_dir,
                 entries: Vec::new(),
@@ -171,98 +267,7 @@ impl App {
                 selected_total_size_bytes: None,
                 selected_total_size_items: 0,
             },
-        };
-        app.refresh_header_clock_if_needed();
-        app.refresh_entries()?;
-        app.request_notes_for_current_dir_once();
-        app.request_notes_for_right_panel_once();
-        app.request_git_info_for_current_dir_once();
-        // Restore persisted view mode from ~/.config/sb/config
-        let (mut persist, config_error) = match util::config::SbPersistConfig::try_load() {
-            Ok(persist) => (persist, None),
-            Err(e) => (util::config::SbPersistConfig::default(), Some(e)),
-        };
-        match persist.view_mode.as_str() {
-            "Preview" => app.cycle_view_mode(),
-            "DualPanel" => {
-                app.cycle_view_mode();
-                app.cycle_view_mode();
-            }
-            _ => {}
         }
-        // Persisted Nerd Font choice overrides the NERD_FONT_ACTIVE env var.
-        // Applied before set_active_theme so the render-cache rebuild uses the
-        // correct glyph mode.
-        if let Some(nf) = persist.nerd_font {
-            app.nerd_font_active = nf;
-        }
-        // Persisted "disable clock" choice: show the disk pill instead of the clock.
-        if let Some(dc) = persist.disable_clock {
-            app.disable_clock = dc;
-        }
-        app.hide_notes = persist.hide_notes;
-        app.preview.wrap = persist.preview_wrap;
-        // Persisted filename-color mode; applied before set_active_theme so the
-        // first render-cache build uses it.
-        app.filename_color_mode = persist.filename_color_mode;
-        // Restore persisted AI commit-message settings (provider/model/key).
-        app.ai.provider = persist.ai_provider.clone();
-        app.ai.models = persist.ai_models.clone();
-        app.ai.api_keys = persist.ai_api_keys.clone();
-        // The live buffers show the active provider's model and key.
-        app.ai.model = app
-            .ai
-            .models
-            .get(&app.ai.provider)
-            .cloned()
-            .unwrap_or_default();
-        app.ai.api_key = app
-            .ai
-            .api_keys
-            .get(&app.ai.provider)
-            .cloned()
-            .unwrap_or_default();
-        app.ai.auto_commit = persist.ai_auto_commit;
-        // Restore custom keyboard shortcuts.
-        app.keymap = util::keymap::KeyMap::from_overrides(&persist.shortcuts);
-        app.set_active_theme(ui::theme::theme_by_name(&persist.current_theme));
-        for key in &persist.disabled_integrations {
-            app.integration.overrides.insert(key.clone(), false);
-        }
-        // Restore persisted folder-size calculation toggle (kicks off the scan).
-        if persist.folder_size_enabled {
-            app.set_folder_size_enabled(true);
-        }
-        // Load Lua plugins and fire their on_start hooks. Load/hook errors
-        // are recorded per-plugin and surfaced in the Plugins panel.
-        let plugins_dir = plugin::discovery::plugins_dir();
-        // With an unreadable config we don't know which plugins were already
-        // seeded (or deleted by the user), so leave the directory alone.
-        if config_error.is_none()
-            && plugin::discovery::seed_bundled_plugins(&plugins_dir, &mut persist)
-        {
-            let _ = persist.save();
-        }
-        let sources = plugin::discovery::discover(&plugins_dir);
-        if !sources.is_empty() {
-            app.plugins = plugin::runtime::PluginRuntime::init(
-                sources,
-                &persist.disabled_plugins,
-                &persist.plugin_bindings,
-            );
-            if app.plugins.wants_hook(plugin::runtime::Hook::Start) {
-                let ctx = app.plugin_ctx();
-                let effects = app.plugins.run_hook(plugin::runtime::Hook::Start, &ctx);
-                app.apply_plugin_effects(effects, false);
-            }
-        }
-        if let Some(e) = config_error {
-            app.set_status(format!(
-                "config not loaded, settings won't be saved: {e} ({})",
-                util::config::persist_config_path().display()
-            ));
-        }
-        Ok(app)
     }
 
     /// Refresh the cached header clock string. Returns `true` when the displayed
@@ -457,7 +462,7 @@ impl App {
     /// Open the rename dialog for `path`.
     pub(crate) fn begin_rename(&mut self, path: PathBuf) {
         let current_name = crate::util::classify::display_name(&path);
-        self.transfer.rename_target = Some(path);
+        self.transfer.rename_target = Some(ui::dialogs::DialogTarget::new(path));
         self.begin_input_edit(AppMode::Renaming, current_name);
     }
 
@@ -716,15 +721,6 @@ impl App {
         (line, col)
     }
 
-    pub(crate) fn active_input_line_text(&self) -> String {
-        let (line_idx, _) = self.input_cursor_line_col();
-        self.input_buffer
-            .split('\n')
-            .nth(line_idx)
-            .unwrap_or_default()
-            .to_string()
-    }
-
     pub(crate) fn create_entries_from_input(&mut self, default_is_dir: bool) {
         let target_dir = self.active_panel_dir();
         let mut specs: Vec<(String, bool)> = Vec::new();
@@ -905,11 +901,7 @@ impl App {
         self.confirm_delete.targets = self
             .delete_targets()
             .into_iter()
-            .map(|path| ui::dialogs::DeleteTarget {
-                is_dir: path.is_dir(),
-                is_symlink: crate::util::classify::is_symlink(&path),
-                path,
-            })
+            .map(ui::dialogs::DialogTarget::new)
             .collect();
         self.confirm_delete.scroll_offset = 0;
         self.confirm_delete.max_offset = 0;
@@ -1240,6 +1232,14 @@ impl PanelState {
             path_at(&self.selected_index),
             self.marked_indices.iter().filter_map(path_at).collect(),
         )
+    }
+
+    /// Scroll the list so that `offset` is its first row, moving the cursor
+    /// only as far as needed to stay among the `visible` rows.
+    pub(crate) fn scroll_list_to(&mut self, offset: usize, visible: usize) {
+        *self.table_state.offset_mut() = offset;
+        let last = offset + visible.saturating_sub(1);
+        self.move_cursor_to(self.selected_index.clamp(offset, last));
     }
 
     /// Put the cursor on row `index`, or the last one if there are fewer.

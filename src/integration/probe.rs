@@ -33,17 +33,34 @@ pub fn terminal_image_protocol() -> (TerminalImageProtocol, &'static str) {
 }
 
 fn detect_terminal_image_protocol() -> (TerminalImageProtocol, &'static str) {
-    let term = env::var("TERM").unwrap_or_default().to_ascii_lowercase();
-    let term_program = env::var("TERM_PROGRAM")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    image_protocol_from_env(|name| env::var_os(name).map(|v| v.to_string_lossy().into_owned()))
+}
 
-    if env::var_os("KITTY_WINDOW_ID").is_some()
-        || env::var_os("KONSOLE_VERSION").is_some()
-        || env::var_os("GHOSTTY_RESOURCES_DIR").is_some()
-        || term.contains("kitty")
-        || term.contains("konsole")
-        || term_program.contains("warp")
+fn image_protocol_from_env(
+    var: impl Fn(&str) -> Option<String>,
+) -> (TerminalImageProtocol, &'static str) {
+    let is_set = |name: &str| var(name).is_some();
+    let term = var("TERM").unwrap_or_default().to_ascii_lowercase();
+    let term_program = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+
+    // Multiplexers hand on the variables of the terminal they were started
+    // from but swallow kitty graphics. A terminal opened from inside tmux
+    // inherits `TMUX` in turn, but sets its own `TERM`.
+    let own_term = ["kitty", "ghostty", "konsole"]
+        .iter()
+        .any(|name| term.contains(name));
+    let in_multiplexer = term.starts_with("tmux")
+        || term.starts_with("screen")
+        || is_set("ZELLIJ")
+        || (!own_term && (is_set("TMUX") || is_set("STY")));
+
+    if !in_multiplexer
+        && (is_set("KITTY_WINDOW_ID")
+            || is_set("KONSOLE_VERSION")
+            || is_set("GHOSTTY_RESOURCES_DIR")
+            || term.contains("kitty")
+            || term.contains("konsole")
+            || term_program.contains("warp"))
     {
         return (TerminalImageProtocol::Kitty, "env-detected kitty protocol");
     }
@@ -55,7 +72,7 @@ fn detect_terminal_image_protocol() -> (TerminalImageProtocol, &'static str) {
         );
     }
 
-    if env::var_os("WT_SESSION").is_some() || term.contains("foot") {
+    if is_set("WT_SESSION") || term.contains("foot") {
         return (TerminalImageProtocol::Sixel, "env-detected sixel protocol");
     }
 
@@ -246,6 +263,40 @@ pub fn integration_support_and_detail(key: &str) -> (bool, bool, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kitty_graphics_are_not_used_inside_a_multiplexer() {
+        let detect = |vars: &[(&str, &str)]| {
+            image_protocol_from_env(|name| {
+                vars.iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| v.to_string())
+            })
+            .0
+        };
+        use TerminalImageProtocol::{Kitty, Unsupported};
+        let kitty = ("KITTY_WINDOW_ID", "1");
+        let tmux = ("TMUX", "/tmp/tmux-1000/default,1,0");
+        assert_eq!(detect(&[kitty, ("TERM", "xterm-kitty")]), Kitty);
+        assert_eq!(
+            detect(&[kitty, tmux, ("TERM", "tmux-256color")]),
+            Unsupported
+        );
+        assert_eq!(
+            detect(&[kitty, tmux, ("TERM", "xterm-256color")]),
+            Unsupported
+        );
+        assert_eq!(
+            detect(&[kitty, ("STY", "1.x"), ("TERM", "screen")]),
+            Unsupported
+        );
+        assert_eq!(
+            detect(&[kitty, ("ZELLIJ", "0"), ("TERM", "xterm-kitty")]),
+            Unsupported
+        );
+        // A kitty window opened from a shell inside tmux is not in tmux.
+        assert_eq!(detect(&[kitty, tmux, ("TERM", "xterm-kitty")]), Kitty);
+    }
 
     #[test]
     fn probe_results_are_cached_until_invalidated() {

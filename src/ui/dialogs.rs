@@ -347,19 +347,29 @@ pub struct ConfirmDeleteRenderState {
     pub clamped_offset: u16,
 }
 
-/// A pending delete target with its stat flags, captured once when the
-/// confirm-delete dialog opens so rendering never stats paths per frame.
-pub struct DeleteTarget {
+/// An item to delete or rename with its stat flags, captured once when the
+/// dialog opens so rendering never stats paths per frame.
+pub struct DialogTarget {
     pub path: PathBuf,
     pub is_dir: bool,
     pub is_symlink: bool,
+}
+
+impl DialogTarget {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            is_dir: path.is_dir(),
+            is_symlink: crate::util::classify::is_symlink(&path),
+            path,
+        }
+    }
 }
 
 /// The inputs to [`render_confirm_delete_dialog`] (everything except the frame,
 /// the target area, and the per-row icon callback).
 pub struct ConfirmDeleteView<'a> {
     pub title: &'a str,
-    pub to_delete: &'a [DeleteTarget],
+    pub to_delete: &'a [DialogTarget],
     pub scroll_offset: u16,
     pub confirm_focused: bool,
     pub show_icons: bool,
@@ -371,10 +381,10 @@ pub fn render_confirm_delete_dialog<F>(
     f: &mut Frame,
     area: Rect,
     view: &ConfirmDeleteView,
-    mut icon_for_path: F,
+    mut icon_for: F,
 ) -> ConfirmDeleteRenderState
 where
-    F: FnMut(&Path, bool) -> (String, Style),
+    F: FnMut(&DialogTarget) -> (String, Style),
 {
     let &ConfirmDeleteView {
         title,
@@ -442,7 +452,7 @@ where
         let row_name_max = list_area.width.saturating_sub(2) as usize;
         for target in to_delete.iter().skip(offset).take(visible_rows) {
             let name = crate::util::classify::display_name(target.path.as_path());
-            let (icon_glyph, icon_style) = icon_for_path(&target.path, target.is_symlink);
+            let (icon_glyph, icon_style) = icon_for(target);
             let mut spans: Vec<Span> = Vec::new();
             if show_icons && !icon_glyph.is_empty() {
                 spans.push(Span::styled(format!("{} ", icon_glyph), icon_style));

@@ -1,6 +1,6 @@
 use chrono::{DateTime, Local};
 use std::time::SystemTime;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Truncate `s` to at most `max_width` terminal columns, appending `…` when
 /// anything was cut. Width-aware (CJK/emoji count as 2 columns); use this when
@@ -30,6 +30,21 @@ pub fn truncate_display_width(s: &str, max_width: usize) -> String {
     }
     out.push('…');
     out
+}
+
+/// The part of a one-line text input to show in `width` columns so that the
+/// cursor (a character index) stays in view, and the cursor's column in it.
+pub fn input_view(text: &str, cursor: usize, width: usize) -> (String, u16) {
+    let char_width = |c: char| UnicodeWidthChar::width(c).unwrap_or(0);
+    let before = text.chars().take(cursor).collect::<Vec<char>>();
+    let mut column: usize = before.iter().map(|&c| char_width(c)).sum();
+    let mut skip = 0;
+    while column >= width && skip < before.len() {
+        column -= char_width(before[skip]);
+        skip += 1;
+    }
+    let visible = text.chars().skip(skip).collect();
+    (visible, u16::try_from(column).unwrap_or(u16::MAX))
 }
 
 /// Truncate `s` to at most `max` characters, appending `…` when anything was
@@ -104,6 +119,16 @@ pub fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_view_keeps_the_cursor_visible_in_display_columns() {
+        assert_eq!(input_view("abc", 3, 10), ("abc".into(), 3));
+        assert_eq!(input_view("漢字.txt", 2, 20), ("漢字.txt".into(), 4));
+        // Scrolled so that the cursor behind the last character still fits.
+        assert_eq!(input_view("abcdef", 6, 4), ("def".into(), 3));
+        assert_eq!(input_view("漢字漢字", 4, 5), ("漢字".into(), 4));
+        assert_eq!(input_view("abc", 3, 0), (String::new(), 0));
+    }
 
     #[test]
     fn test_progress_bar() {

@@ -152,15 +152,12 @@ impl App {
         println!("Installing integration '{}' with Homebrew", key);
 
         let mut install_steps: Vec<Vec<String>> = Vec::new();
-        #[cfg(target_os = "macos")]
-        {
-            if key == "archivemount" || key == "fuse-zip" {
-                install_steps.push(vec![
-                    "install".to_string(),
-                    "--cask".to_string(),
-                    "macfuse".to_string(),
-                ]);
-            }
+        if cfg!(target_os = "macos") && catalog::needs_macfuse(&key) {
+            install_steps.push(vec![
+                "install".to_string(),
+                "--cask".to_string(),
+                "macfuse".to_string(),
+            ]);
         }
         if key == "mmdflux" {
             install_steps.push(vec!["tap".to_string(), "kevinswiber/mmdflux".to_string()]);

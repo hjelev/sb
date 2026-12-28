@@ -21,6 +21,7 @@
 //! (`black`, `lightgray`, `brightgreen`, …), empty/`default` (terminal default),
 //! `colorN` (0–255) or `#rrggbb` hex.
 
+#[cfg(not(test))]
 use std::path::PathBuf;
 
 use ratatui::style::Color;
@@ -59,6 +60,7 @@ const BUNDLED_SKINS: &[(&str, &str)] = &[
     ),
 ];
 
+#[cfg(not(test))]
 /// Returns the skins directory: `~/.config/sb/skins`.
 fn skins_dir() -> PathBuf {
     crate::util::config::config_dir().join("skins")
@@ -258,6 +260,7 @@ pub(crate) fn parse_skin(text: &str, fallback_name: &str) -> ThemeSpec {
     spec
 }
 
+#[cfg(not(test))]
 /// Writes all bundled skins to `skins_dir()`, skipping any that already exist.
 fn seed_bundled_skins(dir: &std::path::Path) {
     if std::fs::create_dir_all(dir).is_err() {
@@ -275,6 +278,7 @@ fn seed_bundled_skins(dir: &std::path::Path) {
 ///
 /// Seeds the bundled "midnight commander" example on first run. Unreadable or
 /// unparseable files are skipped.
+#[cfg(not(test))]
 pub(crate) fn load_custom_themes() -> Vec<ThemeSpec> {
     let dir = skins_dir();
     seed_bundled_skins(&dir);
@@ -300,6 +304,15 @@ pub(crate) fn load_custom_themes() -> Vec<ThemeSpec> {
     }
     themes.sort_by_cached_key(|t| t.name.to_ascii_lowercase());
     themes
+}
+
+/// Tests see the bundled skins and leave the user's config folder alone.
+#[cfg(test)]
+pub(crate) fn load_custom_themes() -> Vec<ThemeSpec> {
+    BUNDLED_SKINS
+        .iter()
+        .map(|(name, text)| parse_skin(text, name))
+        .collect()
 }
 
 #[cfg(test)]

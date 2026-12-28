@@ -24,6 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening an archive or a SQLite database, switching between its tables and listing rclone remotes no longer freeze sb while the tool is working. The commit key waits for a slow `git status` for 3 seconds at most, then shows the diff.
 - A Lua plugin stuck in an endless loop is stopped after 5 seconds of computing. Waiting, e.g. for a command or an answer, doesn't count.
 - With folder sizes on, sorting no longer puts back the folders' own dates in place of the newest date inside them. With them off, folders no longer show sizes looked up before.
+- A very small terminal, e.g. a tmux pane of three rows, no longer crashes sb.
+- Clicking in a scrolled Themes panel no longer changes another setting than the one under the pointer. Clicks in a filtered list hit the right row, too, and in the Bookmarks and Remote Mounts panels the whole row reacts.
+- Dragging the scrollbar of a file list reaches the end of the list, and the bar follows the pointer. In the preview and dual panel views it can be grabbed where it is drawn.
+- Image previews are shown as blocks inside tmux, screen and Zellij started from kitty, instead of staying blank.
+- The Remote Mounts panel scrolls when there are more remotes than rows.
+- Image previews no longer cover dialogs in kitty, or lose a part to them in iTerm2 and WezTerm.
+- The cursor is in the right place after wide characters (CJK, emoji) in text inputs, and long search queries and paths scroll with it. Long names with such characters are shortened with `…`.
+- With `NO_COLOR` the right panel marks the cursor row and marked items like the left one.
+- A list left empty by a filter says so.
+- Selected rows in panels use the text color of the skin, e.g. black on cyan in Midnight Commander.
+- Installing sshfs, fuse-zip and archivemount from the Integrations panel uses packages that exist for macOS. On Linux, where Homebrew has no rar, it is no longer offered.
+- The rename and delete dialogs no longer freeze on slow network mounts by looking at the disk for every frame.
 
 ### Changed
 

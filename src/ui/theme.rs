@@ -95,6 +95,18 @@ pub(crate) struct ThemeSpec {
     pub(crate) dialog_unfocus_bg: Color,
 }
 
+impl ThemeSpec {
+    /// Text color on `bg_selected`: the theme's own, or one readable there if
+    /// it leaves that to the terminal.
+    pub(crate) fn selection_fg(&self) -> Color {
+        if self.selected_fg == Color::Reset {
+            super::palette::readable_fg(self.bg_selected, Color::Black, self.text_normal)
+        } else {
+            self.selected_fg
+        }
+    }
+}
+
 /// The built-in themes. These seed the runtime [`registry`]; their `id` fields
 /// are overwritten with their registry index when the registry is built.
 pub(crate) const THEMES: [ThemeSpec; 11] = [

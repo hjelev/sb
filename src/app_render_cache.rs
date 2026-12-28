@@ -173,24 +173,6 @@ impl App {
         }
     }
 
-    pub(crate) fn icon_for_path(
-        path: &Path,
-        show_icons: bool,
-        nerd_font_active: bool,
-        is_symlink: bool,
-        theme_id: ThemeId,
-    ) -> (String, Style) {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        Self::icon_for_name(
-            name,
-            path.is_dir(),
-            show_icons,
-            nerd_font_active,
-            is_symlink,
-            theme_id,
-        )
-    }
-
     /// Lightweight, extension-only archive check used for filename coloring.
     /// (Avoids reading file signatures, unlike `archive_kind`.)
     fn is_archive_name(path: &Path) -> bool {

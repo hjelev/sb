@@ -332,7 +332,7 @@ pub fn shortcut_spans(
 ) -> Vec<Span<'static>> {
     let key_bg = spec.bg_selected;
     let label_bg = darken(key_bg, 0.45);
-    let key_fg = crate::ui::palette::readable_fg(key_bg, Color::Black, spec.text_normal);
+    let key_fg = spec.selection_fg();
     let label_fg = crate::ui::palette::readable_fg(label_bg, Color::Black, spec.text_normal);
     let key_style = Style::default()
         .fg(key_fg)
