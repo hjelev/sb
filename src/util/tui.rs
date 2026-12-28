@@ -14,9 +14,96 @@ use std::time::Duration;
 
 /// Leave the TUI (enter normal terminal mode) before running an external process.
 pub fn suspend_tui() -> io::Result<()> {
+    let mouse = stop_mouse_reports();
     disable_raw_mode()?;
-    execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
+    mouse?;
+    execute!(io::stdout(), LeaveAlternateScreen)?;
     Ok(())
+}
+
+/// Turn mouse capture off and discard the reports already on their way, which
+/// the shell or the next program would take for typed text. Has to run while
+/// raw mode is still on, or the terminal echoes them.
+fn stop_mouse_reports() -> io::Result<()> {
+    execute!(io::stdout(), DisableMouseCapture)?;
+    #[cfg(unix)]
+    discard_input_in_flight()?;
+    Ok(())
+}
+
+/// Ask the terminal for its status and discard all input up to the answer.
+/// The terminal handles what it is sent in order, so nothing that was caused
+/// by an earlier mode follows the answer, however slow the connection is.
+#[cfg(unix)]
+fn discard_input_in_flight() -> io::Result<()> {
+    use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
+
+    /// Set once the terminal didn't answer, not to wait for it every time.
+    static NO_ANSWER: AtomicBool = AtomicBool::new(false);
+
+    if !io::stdout().is_terminal() {
+        return Ok(());
+    }
+    // Where crossterm reads from, too.
+    let tty;
+    let fd = if io::stdin().is_terminal() {
+        libc::STDIN_FILENO
+    } else {
+        tty = std::fs::File::open("/dev/tty")?;
+        tty.as_raw_fd()
+    };
+    if !NO_ANSWER.load(Ordering::Relaxed) {
+        execute!(io::stdout(), crossterm::style::Print("\x1b[5n"))?;
+        if discard_until(fd, b"\x1b[0n", Duration::from_millis(500)) {
+            return Ok(());
+        }
+        NO_ANSWER.store(true, Ordering::Relaxed);
+    }
+    // SAFETY: plain call on an open descriptor.
+    unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
+    Ok(())
+}
+
+/// Read from `fd` until `answer` came; false if it didn't within `timeout` or
+/// the terminal is gone.
+#[cfg(unix)]
+fn discard_until(fd: std::os::fd::RawFd, answer: &[u8], timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut seen: Vec<u8> = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        let ready = unsafe { libc::poll(&mut poll, 1, left.as_millis() as libc::c_int + 1) };
+        if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        // Without POLLIN (hung up, or a device that can't be polled) the read
+        // could block.
+        if ready <= 0 || poll.revents & libc::POLLIN == 0 {
+            return false;
+        }
+        let mut chunk = [0u8; 1024];
+        // SAFETY: reads at most the size of the buffer.
+        let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if n <= 0 {
+            return false;
+        }
+        seen.extend_from_slice(&chunk[..n as usize]);
+        if seen.windows(answer.len()).any(|w| w == answer) {
+            return true;
+        }
+        // The answer may be split between two reads.
+        seen.drain(..seen.len().saturating_sub(answer.len()));
+    }
 }
 
 /// Re-enter the TUI after an external process has finished.
@@ -153,15 +240,11 @@ fn leave_session() -> io::Result<()> {
     if !SESSION_ACTIVE.swap(false, Ordering::SeqCst) {
         return Ok(());
     }
+    let mouse = stop_mouse_reports();
     let raw = disable_raw_mode();
-    let screen = execute!(
-        io::stdout(),
-        DisableMouseCapture,
-        LeaveAlternateScreen,
-        Show
-    );
+    let screen = execute!(io::stdout(), LeaveAlternateScreen, Show);
     super::title::restore();
-    raw.and(screen)
+    raw.and(mouse).and(screen)
 }
 
 /// Install a panic hook that restores the terminal before the panic message is

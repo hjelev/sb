@@ -12,11 +12,6 @@ use std::{
     time::Instant,
 };
 
-use crossterm::{
-    execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
-};
-
 use crate::util::command::{CommandBuilder, JobOptions, run_job};
 use crate::util::fsops::rename_noreplace;
 use crate::{App, AppMode, ArchiveKind, ArchiveMount, ArchiveProgressMsg};
@@ -172,13 +167,10 @@ impl App {
             }
         };
 
-        let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
-
-        let shown = crate::util::command::pipe_to_pager(cmd);
-
-        let _ = execute!(io::stdout(), EnterAlternateScreen);
-        let _ = enable_raw_mode();
+        let shown = {
+            let _tui = crate::util::tui::suspend(crate::util::tui::ResumeMode::Plain);
+            crate::util::command::pipe_to_pager(cmd)
+        };
 
         if shown {
             self.set_status(format!("previewed archive listing: {}", archive_name));

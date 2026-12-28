@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Moving the mouse while leaving sb, or while it opens an editor or pager, no longer leaves strange characters like `35;40;12M` in the terminal.
+
 ## [0.14.3] - 2026-12-28
 
 ### Added
