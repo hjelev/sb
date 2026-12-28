@@ -9,6 +9,7 @@ use std::{
 
 use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use crate::util::fsops;
+use crate::util::trash;
 use crate::util::tui::{self, ResumeMode};
 use crate::{App, AppMode, CopyProgressMsg, DualPanelSide, util};
 
@@ -67,17 +68,23 @@ impl App {
         self.transfer.paste_total_items = sources.len();
         self.transfer.paste_ok_items = 0;
         self.transfer.paste_failed_items = 0;
+        self.transfer.paste_skipped_items = 0;
+        self.transfer.paste_conflict = None;
+        self.transfer.paste_for_all = None;
+        self.transfer.paste_written.clear();
         self.transfer.paste_first_error = None;
         self.transfer.paste_note_error = None;
         self.transfer.paste_stopped = false;
         self.transfer.paste_refreshed_at = Some(Instant::now());
         self.copy.total_rx = Some(spawn_worker(move |tx_total| {
-            let total = sources
-                .iter()
-                .filter_map(|src| App::compute_total_bytes(src).ok())
-                .fold(0u64, |acc, v| acc.saturating_add(v));
-            let _ = tx_total.send(total);
+            let size = |src: PathBuf| {
+                let bytes = App::compute_total_bytes(&src).unwrap_or(0);
+                (src, bytes)
+            };
+            let _ = tx_total.send(sources.into_iter().map(size).collect());
         }));
+        self.copy.item_sizes.clear();
+        self.copy.skipped_unsized.clear();
         self.copy.total_bytes = 0;
         self.copy.done_bytes = 0;
         self.copy.done_before_job = 0;
@@ -117,8 +124,21 @@ impl App {
     }
 
     pub(crate) fn pump_copy_total_prescan(&mut self) {
-        if let Some(total) = pump_once(&mut self.copy.total_rx) {
-            self.copy.total_bytes = total;
+        if let Some(sizes) = pump_once(&mut self.copy.total_rx) {
+            self.copy.total_bytes = sizes.values().fold(0, |acc, v| acc.saturating_add(*v));
+            self.copy.item_sizes = sizes;
+            for src in std::mem::take(&mut self.copy.skipped_unsized) {
+                self.leave_out_of_copy_total(&src);
+            }
+        }
+    }
+
+    /// `src` is not transferred after all: don't wait for it in the progress.
+    pub(crate) fn leave_out_of_copy_total(&mut self, src: &Path) {
+        if self.copy.total_rx.is_some() {
+            self.copy.skipped_unsized.push(src.to_path_buf());
+        } else if let Some(bytes) = self.copy.item_sizes.remove(src) {
+            self.copy.total_bytes = self.copy.total_bytes.saturating_sub(bytes);
         }
     }
 
@@ -370,8 +390,8 @@ impl App {
             Self::format_eta(eta_secs)
         };
         let scan_suffix = if scanning { " scanning size..." } else { "" };
-        let current_idx = (self.transfer.paste_ok_items + self.transfer.paste_failed_items + 1)
-            .min(self.transfer.paste_total_items.max(1));
+        let current_idx =
+            (self.handled_paste_items() + 1).min(self.transfer.paste_total_items.max(1));
         let scope = if self.copy.from_remote { "remote " } else { "" };
         self.set_status(format!(
             "{}copy [{}] {:>3.0}% {}/{} {}/s eta {} ({}/{}) {}{}",
@@ -389,31 +409,69 @@ impl App {
         ));
     }
 
-    pub(crate) fn start_copy_job(&mut self, src: PathBuf, dest: PathBuf, display_name: String) {
+    fn start_copy_job(&mut self, src: PathBuf, dest: PathBuf, display_name: String) {
+        let move_mode = self.transfer.paste_move_mode;
+        let cancel = Arc::clone(&self.jobs_cancel);
+        let (from, to) = (src.clone(), dest.clone());
+        self.start_transfer_job(src, dest, display_name, move |on_progress| {
+            fsops::copy_tree_cancellable(&from, &to, move_mode, &cancel, on_progress)
+                .map_err(|e| e.to_string())?;
+            if move_mode {
+                fsops::remove_entry(&from)
+                    .map_err(|e| format!("copied, but the original could not be removed: {e}"))?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Transfer `src` to `dest`, putting what is there into the trash or, if
+    /// not `to_trash`, deleting it.
+    pub(crate) fn start_replace_job(
+        &mut self,
+        src: PathBuf,
+        dest: PathBuf,
+        display_name: String,
+        to_trash: bool,
+    ) {
+        let move_mode = self.transfer.paste_move_mode;
+        let cancel = Arc::clone(&self.jobs_cancel);
+        let (from, to) = (src.clone(), dest.clone());
+        self.start_transfer_job(src, dest, display_name, move |on_progress| {
+            let discard: Option<fsops::PutAway> = if to_trash {
+                // Now rather than after a long copy.
+                trash::check_trash_for(&to).map_err(|e| e.to_string())?;
+                Some(&trash::move_to_trash)
+            } else {
+                None
+            };
+            fsops::replace(&from, &to, move_mode, discard, &cancel, on_progress)
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    /// Run `transfer`, which is given a callback for the bytes done so far, on
+    /// a worker thread.
+    fn start_transfer_job(
+        &mut self,
+        src: PathBuf,
+        dest: PathBuf,
+        display_name: String,
+        transfer: impl FnOnce(&mut dyn FnMut(u64)) -> Result<(), String> + Send + 'static,
+    ) {
         self.copy.done_before_job = self.copy.done_bytes;
         self.copy.job_total_bytes = 0;
         self.copy.item_name = display_name;
         self.copy.current_src = Some(src.clone());
-        self.copy.current_dest = Some(dest.clone());
+        self.copy.current_dest = Some(dest);
         self.copy.from_remote = self.is_path_inside_remote_mount(&src);
         self.update_copy_status();
 
-        let move_mode = self.transfer.paste_move_mode;
-        let cancel = Arc::clone(&self.jobs_cancel);
         self.copy.rx = Some(spawn_worker(move |tx| {
             // Symlinks are copied as links, so don't count what they point to.
             let total = Self::compute_total_bytes(&src).unwrap_or(0);
             let _ = tx.send(CopyProgressMsg::TotalBytes(total));
-            let result = fsops::copy_tree_cancellable(&src, &dest, move_mode, &cancel, &mut |n| {
+            let result = transfer(&mut |n| {
                 let _ = tx.send(CopyProgressMsg::CopiedBytes(n));
-            })
-            .map_err(|e| e.to_string())
-            .and_then(|()| {
-                if !move_mode {
-                    return Ok(());
-                }
-                fsops::remove_entry(&src)
-                    .map_err(|e| format!("copied, but the original could not be removed: {e}"))
             });
             let _ = tx.send(CopyProgressMsg::Finished(result));
         }));
@@ -458,10 +516,11 @@ impl App {
                 .zip(self.copy.current_dest.take());
             match result {
                 Ok(()) => {
-                    if self.transfer.paste_move_mode
-                        && let Some((src, dest)) = paths
-                    {
-                        self.item_moved(&name, &src, &dest);
+                    if let Some((src, dest)) = paths {
+                        if self.transfer.paste_move_mode {
+                            self.item_moved(&name, &src, &dest);
+                        }
+                        self.transfer.paste_written.insert(dest);
                     }
                     self.transfer.paste_ok_items += 1;
                     self.copy.done_bytes = self
@@ -487,7 +546,7 @@ impl App {
 
     /// Count a failed item, keeping the first reason for the final summary
     /// (progress and later items would overwrite a status message set here).
-    fn record_transfer_failure(&mut self, name: &str, error: impl std::fmt::Display) {
+    pub(crate) fn record_transfer_failure(&mut self, name: &str, error: impl std::fmt::Display) {
         self.transfer.paste_failed_items += 1;
         self.transfer.paste_first_error.get_or_insert_with(|| {
             let error = error.to_string();
@@ -514,6 +573,7 @@ impl App {
                 Ok(true) => {
                     self.item_moved(&name, &src, &dest);
                     self.transfer.paste_ok_items += 1;
+                    self.transfer.paste_written.insert(dest);
                     return false;
                 }
                 Ok(false) => {}
@@ -525,6 +585,12 @@ impl App {
         }
         self.start_copy_job(src, dest, name);
         true
+    }
+
+    fn handled_paste_items(&self) -> usize {
+        self.transfer.paste_ok_items
+            + self.transfer.paste_failed_items
+            + self.transfer.paste_skipped_items
     }
 
     /// Whether more items can be moved right away.
@@ -579,17 +645,11 @@ impl App {
                 .unwrap_or_else(|| self.left.dir.clone());
             let dest = target_dir.join(&name);
             // symlink_metadata: a dangling symlink occupies the name too.
-            if fs::symlink_metadata(&dest).is_ok() {
-                if self.mode != AppMode::Browsing {
-                    // Don't take over a dialog the user is typing in; see
-                    // `pump_copy_progress`.
-                    self.transfer.paste_queue.push_front(src);
+            if let Ok(existing) = fs::symlink_metadata(&dest) {
+                if self.handle_paste_conflict(src, dest, existing) {
                     return;
                 }
-                self.transfer.paste_current_src = Some(src);
-                self.begin_input_edit(AppMode::PasteRenaming, name);
-                self.set_status("target exists: edit name and press Enter");
-                return;
+                continue;
             }
 
             if self.start_transfer_item(src, dest, name) {
@@ -599,7 +659,7 @@ impl App {
                 self.show_transfer_progress();
                 self.set_status(format!(
                     "moving {}/{}",
-                    self.transfer.paste_ok_items + self.transfer.paste_failed_items,
+                    self.handled_paste_items(),
                     self.transfer.paste_total_items
                 ));
                 return; // continued by `pump_copy_progress`
@@ -616,9 +676,13 @@ impl App {
         if self.is_dual_panel_mode() {
             self.refresh_right_panel_or_report();
         }
+        let skipped = match self.transfer.paste_skipped_items {
+            0 => String::new(),
+            n => format!(", {n} skipped"),
+        };
         let note_error = self.transfer.paste_note_error.take();
         if std::mem::take(&mut self.transfer.paste_stopped)
-            && self.transfer.paste_ok_items < self.transfer.paste_total_items
+            && self.handled_paste_items() < self.transfer.paste_total_items
         {
             self.set_status(format!(
                 "transfer stopped: {} of {} items done",
@@ -630,11 +694,11 @@ impl App {
             self.set_status(format!("transfer complete, but a note stayed behind: {e}"));
         } else if self.transfer.paste_failed_items == 0 && self.transfer.paste_ok_items > 0 {
             self.set_status(format!(
-                "transfer complete: {} item",
+                "transfer complete: {} item{skipped}",
                 self.transfer.paste_ok_items
             ));
         } else if self.transfer.paste_failed_items == 0 {
-            self.set_status("nothing to transfer");
+            self.set_status(format!("nothing to transfer{skipped}"));
         } else {
             let reason = self
                 .transfer
@@ -642,7 +706,7 @@ impl App {
                 .take()
                 .unwrap_or_else(|| "unknown error".to_string());
             self.set_status(format!(
-                "transfer finished: {} ok, {} failed: {}",
+                "transfer finished: {} ok{skipped}, {} failed: {}",
                 self.transfer.paste_ok_items, self.transfer.paste_failed_items, reason
             ));
         }

@@ -485,6 +485,42 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                 ),
             confirm_area,
         );
+    } else if app.mode == AppMode::PasteConflict {
+        let area = f.area();
+        let lines = app
+            .transfer
+            .paste_conflict
+            .as_ref()
+            .map(|conflict| conflict.dialog_lines())
+            .unwrap_or_default();
+        let content_w = lines
+            .iter()
+            .map(|line| UnicodeWidthStr::width(line.as_str()) as u16)
+            .max()
+            .unwrap_or(0);
+        let dialog_w = (content_w + 4).min(area.width.saturating_sub(2).max(1));
+        let dialog_h = (lines.len() as u16 + 2).min(area.height);
+        let dialog_area = Rect::new(
+            (area.width - dialog_w) / 2,
+            (area.height - dialog_h) / 2,
+            dialog_w,
+            dialog_h,
+        );
+        f.render_widget(Clear, dialog_area);
+        f.render_widget(
+            Paragraph::new(lines.join("\n"))
+                .wrap(Wrap { trim: false })
+                .style(Style::default().fg(active_theme.overlay_section))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .padding(ratatui::widgets::Padding::horizontal(1))
+                        .title(" Name Taken ")
+                        .title_style(Style::default().fg(active_theme.text_normal)),
+                ),
+            dialog_area,
+        );
     } else if app.mode == AppMode::ConfirmExtract {
         let area = f.area();
         let to_extract = &app.archive.extract_targets;

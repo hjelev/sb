@@ -43,6 +43,15 @@ fn home_trash() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(".Trash"))
 }
 
+/// Fail as [`move_to_trash`] would if there is no trash for `path`, before
+/// anything is done that depends on it.
+pub fn check_trash_for(path: &Path) -> io::Result<()> {
+    let home = home_trash().ok_or_else(|| io::Error::other("no home folder for the trash"))?;
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    let parent = fs::canonicalize(path.parent().ok_or_else(invalid)?)?;
+    find_trash(&parent, fs::symlink_metadata(path)?.dev(), &home).map(drop)
+}
+
 fn move_to_trash_of(path: &Path, home_trash: &Path) -> io::Result<()> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
     let name = path.file_name().ok_or_else(invalid)?;

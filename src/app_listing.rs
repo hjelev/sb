@@ -523,21 +523,14 @@ impl App {
                 self.refresh_current_dir_free_space();
                 self.size.folder_size.next_scan_id();
                 self.size.folder_size.clear_rx();
-                self.size.recursive_mtime.clear_rx();
                 self.clear_current_dir_total_size_state();
-                if self.size.folder_size_enabled {
-                    self.start_folder_size_scan();
-                    self.start_current_dir_total_size_scan();
-                }
-                self.start_recursive_mtime_scan();
+                self.start_folder_size_scan();
                 self.request_notes_for_current_dir_once();
             }
             DualPanelSide::Right => {
                 if self.size.folder_size_enabled {
                     self.start_folder_size_scan();
                     self.refresh_current_dir_free_space();
-                    self.start_current_dir_total_size_scan();
-                    self.start_recursive_mtime_scan();
                 } else if self.disable_clock {
                     // Disk pill follows the active panel even without folder sizes.
                     self.refresh_current_dir_free_space();

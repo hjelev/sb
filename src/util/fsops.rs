@@ -310,6 +310,103 @@ pub fn copy_tree_cancellable(
     result
 }
 
+/// Puts an item somewhere else, such as into the trash.
+pub type PutAway<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
+
+/// Copy or move `src` to `dst`, where something else is. That gives way only
+/// once the new item is complete, so an error or `cancel` leaves it in place.
+///
+/// The old item is handed to `discard`, or deleted without that. Folders are replaced as a whole, not merged.
+pub fn replace(
+    src: &Path,
+    dst: &Path,
+    move_mode: bool,
+    discard: Option<PutAway>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    let (dir, src_dir) = (
+        dst.parent().ok_or_else(invalid)?,
+        src.parent().ok_or_else(invalid)?,
+    );
+    ensure_not_inside(src, dst)?;
+    if fs::symlink_metadata(dst).is_ok_and(|m| m.is_dir())
+        && fs::canonicalize(src_dir)?.starts_with(fs::canonicalize(dst)?)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "can't replace the folder it is in",
+        ));
+    }
+    // Next to `dst`, so that putting the new item in place is only a rename.
+    let staging = tempfile::Builder::new()
+        .prefix(".sbrs_paste_")
+        .tempdir_in(dir)?
+        // Never deleted with its contents: that may be the user's only copy.
+        .keep();
+    let result = replace_through(&staging, src, dst, move_mode, discard, cancel, on_progress);
+    let _ = fs::remove_dir(&staging);
+    result
+}
+
+fn replace_through(
+    staging: &Path,
+    src: &Path,
+    dst: &Path,
+    move_mode: bool,
+    discard: Option<PutAway>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    let (new, old) = (staging.join("new"), staging.join("old"));
+    let mut created = Vec::new();
+    let renamed = move_mode && try_move(src, &new)?;
+    let undo = |created: &[PathBuf], e: io::Error| {
+        if !renamed {
+            remove_created(created);
+        } else if rename_noreplace(&new, src).is_err() {
+            return io::Error::other(format!("{e}; the item is now {}", new.display()));
+        }
+        e
+    };
+    if !renamed && let Err(e) = copy_steps(src, &new, move_mode, cancel, &mut created, on_progress)
+    {
+        return Err(undo(&created, e));
+    }
+
+    let put_away = match discard {
+        Some(discard) => discard(dst),
+        None => rename_noreplace(dst, &old),
+    };
+    // Somebody else may have removed it meanwhile.
+    if let Err(e) = ignore_missing(put_away) {
+        return Err(undo(&created, e));
+    }
+    if let Err(e) = rename_noreplace(&new, dst) {
+        if discard.is_none() {
+            let _ = rename_noreplace(&old, dst);
+        }
+        return Err(undo(&created, e));
+    }
+    if discard.is_none()
+        && let Err(e) = ignore_missing(remove_entry_cancellable(&old, &AtomicBool::new(false)))
+    {
+        return Err(io::Error::other(format!(
+            "replaced, but the old one could not be deleted from {}: {e}",
+            old.display()
+        )));
+    }
+    if move_mode && !renamed {
+        remove_entry(src).map_err(|e| {
+            io::Error::other(format!(
+                "copied, but the original could not be removed: {e}"
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// Undo a copy: remove `created` (parents listed first), but nothing somebody
 /// else put into the new folders meanwhile.
 fn remove_created(created: &[PathBuf]) {
@@ -504,6 +601,8 @@ fn write_directly(
     result
 }
 
+/// Copy all of `input` to the empty file `output`, leaving out the holes of
+/// sparse files (disk images, for example) where `output` can have holes too.
 fn copy_contents(
     input: &mut File,
     output: &mut File,
@@ -511,17 +610,148 @@ fn copy_contents(
     cancel: &AtomicBool,
     on_chunk: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
-    loop {
+    if !keeps_holes(input, output)? {
+        copy_range(input, output, u64::MAX, buffer, cancel, on_chunk)?;
+        return check_written(output);
+    }
+    let mut pos = 0;
+    while let Some((start, end)) = next_data(input, pos)? {
+        on_chunk(start - pos);
+        input.seek(io::SeekFrom::Start(start))?;
+        output.seek(io::SeekFrom::Start(start))?;
+        let copied = copy_range(input, output, end - start, buffer, cancel, on_chunk)?;
+        pos = start + copied;
+        if pos < end {
+            break; // cut off meanwhile
+        }
+    }
+    let len = input.metadata()?.len();
+    on_chunk(len.saturating_sub(pos));
+    output.set_len(len)?;
+    check_written(output)
+}
+
+/// Copy up to `limit` bytes from and to the current positions, stopping early
+/// at the end of `input`. Returns how many were copied.
+fn copy_range(
+    input: &mut File,
+    output: &mut File,
+    limit: u64,
+    buffer: &mut [u8],
+    cancel: &AtomicBool,
+    on_chunk: &mut dyn FnMut(u64),
+) -> io::Result<u64> {
+    let mut copied = 0;
+    let mut in_kernel = true;
+    while copied < limit {
         check_cancel(cancel)?;
-        let n = match input.read(buffer) {
-            Ok(0) => return check_written(output),
+        let left = limit - copied;
+        if in_kernel {
+            match copy_in_kernel(input, output, left) {
+                Ok(n) if n > 0 => {
+                    copied += n;
+                    on_chunk(n);
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                // The end, or not possible for these files: some report that
+                // as an error, others (in /proc) as an end. Reading will tell.
+                _ => in_kernel = false,
+            }
+        }
+        let want = buffer
+            .len()
+            .min(usize::try_from(left).unwrap_or(usize::MAX));
+        let n = match input.read(&mut buffer[..want]) {
+            Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         };
         output.write_all(&buffer[..n])?;
+        copied += n as u64;
         on_chunk(n as u64);
     }
+    Ok(copied)
+}
+
+/// Have the kernel copy up to `limit` bytes. Within a filesystem such as Btrfs
+/// or XFS the copy then shares the original's disk space, and a file server may
+/// copy without sending the data back and forth.
+#[cfg(target_os = "linux")]
+fn copy_in_kernel(input: &File, output: &File, limit: u64) -> io::Result<u64> {
+    /// Small enough to show progress and to stop soon.
+    const CHUNK: u64 = 16 * 1024 * 1024;
+    // SAFETY: both descriptors are open; null offsets mean their positions.
+    let n = unsafe {
+        libc::copy_file_range(
+            input.as_raw_fd(),
+            std::ptr::null_mut(),
+            output.as_raw_fd(),
+            std::ptr::null_mut(),
+            limit.min(CHUNK) as usize,
+            0,
+        )
+    };
+    u64::try_from(n).map_err(|_| io::Error::last_os_error())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn copy_in_kernel(_input: &File, _output: &File, _limit: u64) -> io::Result<u64> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Whether `input` has holes and `output`, still empty, can have them too. It
+/// is given its full length then.
+#[cfg(target_os = "linux")]
+fn keeps_holes(input: &File, output: &File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = input.metadata()?;
+    // A cheap check first, as most files have none.
+    if meta.blocks().saturating_mul(512) >= meta.len()
+        || !seek_to(input, 0, libc::SEEK_HOLE).is_ok_and(|hole| hole < meta.len())
+        || output.set_len(meta.len()).is_err()
+    {
+        return Ok(false);
+    }
+    // Where holes are not supported, all of it counts as data.
+    let kept = seek_to(output, 0, libc::SEEK_HOLE).is_ok_and(|hole| hole == 0);
+    if !kept {
+        output.set_len(0)?;
+    }
+    // Looking for holes moved the positions.
+    for file in [input, output] {
+        seek_to(file, 0, libc::SEEK_SET)?;
+    }
+    Ok(kept)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn keeps_holes(_input: &File, _output: &File) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// Start and end of the first data at or after `pos`; `None` if only a hole or
+/// nothing is left.
+#[cfg(target_os = "linux")]
+fn next_data(input: &File, pos: u64) -> io::Result<Option<(u64, u64)>> {
+    match seek_to(input, pos, libc::SEEK_DATA) {
+        Ok(start) => Ok(Some((start, seek_to(input, start, libc::SEEK_HOLE)?))),
+        Err(e) if e.raw_os_error() == Some(libc::ENXIO) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn next_data(_input: &File, _pos: u64) -> io::Result<Option<(u64, u64)>> {
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+fn seek_to(file: &File, pos: u64, whence: libc::c_int) -> io::Result<u64> {
+    // SAFETY: the descriptor is open.
+    let found = unsafe { libc::lseek64(file.as_raw_fd(), pos as i64, whence) };
+    u64::try_from(found).map_err(|_| io::Error::last_os_error())
 }
 
 #[cfg(test)]
@@ -663,6 +893,140 @@ mod tests {
         copy_tree_cancellable(&src, &dst, false, &cancel, &mut |_| {}).unwrap_err();
         assert_eq!(fs::read_to_string(&dst).unwrap(), "mine");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn copies_keep_contents_and_holes() {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+        const MB: u64 = 1024 * 1024;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = |name: &str| tmp.path().join(name);
+        let noise: Vec<u8> = (0..5 * MB).map(|i| ((i * i) >> 7) as u8).collect();
+        // Data first, in the middle and last; none at all; a hole at the end.
+        for (name, len, at) in [
+            ("dense", 5 * MB, &[0][..]),
+            ("mixed", 45 * MB, &[0, 20 * MB, 40 * MB]),
+            ("late", 30 * MB, &[10 * MB]),
+            ("empty", 0, &[]),
+            ("hole", 30 * MB, &[]),
+        ] {
+            let file = File::create_new(path(name)).unwrap();
+            file.set_len(len).unwrap();
+            for &pos in at {
+                file.write_all_at(&noise, pos).unwrap();
+            }
+            let copied_to = path(&format!("{name}.copy"));
+            let mut counted = 0;
+            copy_tree(&path(name), &copied_to, false, &mut |n| counted = n).unwrap();
+            assert_eq!(counted, len, "{name}");
+            assert!(
+                fs::read(path(name)).unwrap() == fs::read(&copied_to).unwrap(),
+                "{name}"
+            );
+            let (from, to) = (file.metadata().unwrap(), fs::metadata(&copied_to).unwrap());
+            assert!(
+                to.blocks() * 512 <= from.blocks() * 512 + MB,
+                "{name}: {} blocks became {}",
+                from.blocks(),
+                to.blocks()
+            );
+        }
+    }
+
+    /// Such files claim to be empty, and the kernel copies nothing of them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn copies_files_of_unknown_length() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dst = tmp.path().join("version");
+        copy(Path::new("/proc/version"), &dst).unwrap();
+        assert_eq!(fs::read(dst).unwrap(), fs::read("/proc/version").unwrap());
+    }
+
+    /// Paths of the files under `dir` with their contents, sorted.
+    fn listing(dir: &Path) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        let mut dirs = vec![dir.to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for path in fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    let name = path.strip_prefix(dir).unwrap().display().to_string();
+                    found.push((name, fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn replacing_puts_the_old_item_away_and_failing_changes_nothing() {
+        let (go, stopped) = (AtomicBool::new(false), AtomicBool::new(true));
+        for move_mode in [false, true] {
+            for to_trash in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let path = |name: &str| tmp.path().join(name);
+                for (file, text) in [("in/a/new", "new"), ("out/a/old", "old")] {
+                    fs::create_dir_all(path(file).parent().unwrap()).unwrap();
+                    fs::write(path(file), text).unwrap();
+                }
+                let before = listing(tmp.path());
+                let (src, dst) = (path("in/a"), path("out/a"));
+                let run = |discard: Option<PutAway>, cancel| {
+                    replace(&src, &dst, move_mode, discard, cancel, &mut |_| {})
+                };
+
+                let no_trash = |_: &Path| Err(io::Error::other("no trash"));
+                assert_eq!(
+                    run(Some(&no_trash), &go).unwrap_err().to_string(),
+                    "no trash"
+                );
+                if !move_mode {
+                    run(None, &stopped).unwrap_err();
+                }
+                assert_eq!(listing(tmp.path()), before);
+                assert_eq!(fs::read_dir(path("out")).unwrap().count(), 1);
+
+                let trash = |old: &Path| fs::rename(old, path("trashed"));
+                run(to_trash.then_some(&trash as _), &go).unwrap();
+                let mut expected = vec![("out/a/new", "new")];
+                if !move_mode {
+                    expected.insert(0, ("in/a/new", "new"));
+                }
+                if to_trash {
+                    expected.push(("trashed/old", "old"));
+                }
+                let expected: Vec<_> = expected
+                    .iter()
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .collect();
+                assert_eq!(listing(tmp.path()), expected);
+                assert_eq!(fs::read_dir(path("out")).unwrap().count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_never_replaces_a_folder_around_it_or_in_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = tmp.path().join("a");
+        fs::create_dir_all(outer.join("a/a")).unwrap();
+        fs::write(outer.join("a/f"), "x").unwrap();
+        let before = listing(tmp.path());
+        let go = AtomicBool::new(false);
+        for (src, dst) in [
+            (outer.join("a"), outer.clone()),
+            (outer.clone(), outer.join("a")),
+        ] {
+            for move_mode in [false, true] {
+                let e = replace(&src, &dst, move_mode, None, &go, &mut |_| {}).unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+                assert_eq!(listing(tmp.path()), before);
+            }
+        }
     }
 
     #[test]

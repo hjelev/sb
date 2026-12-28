@@ -119,7 +119,7 @@ sb -e README.md
 - `-la [PATH]`: same as `-l`, but includes hidden files.
 - `-e [FILE]`: open file in `$EDITOR` (fallback: `nano`) and exit.
 - `-t [PATH]`: tree-list recursively (full depth) and exit.
-- `-lN [PATH]` / `-l N [PATH]`: tree-list to depth `N` and exit.
+- `-lN [PATH]` / `-l N [PATH]`: tree-list to depth `N` and exit. If something named `N` exists, `-l N` lists that instead; `-lN` is always a depth.
 - `--total-size`: when used with `-l`, `-a`, or `-la`, shows recursive display size for each entry and a `%` column with that entry's share of the listed total.
 
 Notes:
@@ -179,7 +179,7 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `c` or `F5`: copy to internal clipboard
 - `Ctrl+c`: copy selected full path(s) to system clipboard
 - `Ctrl+e`: edit system clipboard text in `$EDITOR`
-- `v`: paste
+- `v`: paste. If a name is taken, a dialog offers to overwrite, skip or rename, also for all conflicts at once. What is overwritten goes to the trash, except on remotes and in archives, where it is deleted.
 - `m`: move (cut+paste behavior) from internal clipboard
 - `d`: delete (with confirmation; `t` in the dialog moves to the trash instead)
 - `x`: toggle executable bit on selected file(s)

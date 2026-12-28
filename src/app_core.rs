@@ -305,7 +305,6 @@ impl App {
             || self.git.info_rx.is_some()
             || self.size.folder_size.rx.is_some()
             || self.size.current_dir_total_size.rx.is_some()
-            || self.size.recursive_mtime.rx.is_some()
             || self.left.selected_total_size.rx.is_some()
             || self.right.selected_total_size.rx.is_some()
             || self.notes.rx.is_some()

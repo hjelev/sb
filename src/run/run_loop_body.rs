@@ -36,7 +36,6 @@ pub(crate) fn run_tui_body(
         app.pump_delete_progress();
         app.pump_confirm_quit();
         app.pump_folder_size_progress();
-        app.pump_recursive_mtime_progress();
         app.pump_current_dir_total_size_progress();
         app.pump_selected_total_size_progress();
         app.pump_git_info();

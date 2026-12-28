@@ -47,6 +47,7 @@ mod app_meta;
 mod app_mouse;
 mod app_notes;
 mod app_organize;
+mod app_paste_conflict;
 mod app_plugins;
 mod app_preview;
 mod app_preview_data;
@@ -105,7 +106,11 @@ struct PanelState {
 #[derive(Default)]
 struct CopyOperation {
     rx: Option<Receiver<CopyProgressMsg>>,
-    total_rx: Option<Receiver<u64>>,
+    /// The bytes of each item to be transferred, once looked up.
+    total_rx: Option<Receiver<HashMap<PathBuf, u64>>>,
+    item_sizes: HashMap<PathBuf, u64>,
+    /// Items skipped before their size was known.
+    skipped_unsized: Vec<PathBuf>,
     total_bytes: u64,
     done_bytes: u64,
     job_total_bytes: u64,
@@ -132,6 +137,13 @@ struct TransferState {
     paste_total_items: usize,
     paste_ok_items: usize,
     paste_failed_items: usize,
+    paste_skipped_items: usize,
+    /// Asked about while in `PasteConflict` or `PasteRenaming` mode.
+    paste_conflict: Option<app_paste_conflict::PasteConflict>,
+    /// The answer to all further conflicts of this transfer.
+    paste_for_all: Option<app_paste_conflict::ConflictChoice>,
+    /// Where the items of this transfer ended up.
+    paste_written: HashSet<PathBuf>,
     /// "name: reason" of the first failed item, for the final summary.
     paste_first_error: Option<String>,
     /// Why the note of a moved item stayed behind, for the final summary.
@@ -488,7 +500,6 @@ struct SizeState {
     current_dir_free_bytes: Option<u64>,
     /// Running lookup of the two above: total and free bytes.
     free_space_rx: Option<Receiver<Option<(u64, u64)>>>,
-    recursive_mtime: AsyncJobState<RecursiveMtimeMsg>,
 }
 
 struct App {

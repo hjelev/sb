@@ -276,6 +276,7 @@ pub(crate) fn handle_app_key_event_body(
                         app.set_status("target still exists: choose another name");
                     } else {
                         app.transfer.paste_current_src = None;
+                        app.transfer.paste_conflict = None;
                         app.clear_input_edit();
                         app.mode = AppMode::Browsing;
                         if !app.start_transfer_item(src, dest, new_name) {
@@ -288,18 +289,7 @@ pub(crate) fn handle_app_key_event_body(
                 }
             }
             KeyCode::Esc => {
-                app.transfer.paste_queue.clear();
-                app.transfer.paste_current_src = None;
-                app.transfer.paste_move_mode = false;
-                app.transfer.paste_target_dir = None;
-                app.clear_input_edit();
-                app.mode = AppMode::Browsing;
-                app.set_status("paste cancelled");
-                // Items before the conflict may have been transferred already.
-                app.refresh_entries_or_report();
-                if app.is_dual_panel_mode() {
-                    app.refresh_right_panel_or_report();
-                }
+                app.leave_paste_name();
             }
             _ => {
                 handle_text_input_key(app, key);
@@ -760,6 +750,9 @@ pub(crate) fn handle_app_key_event_body(
             if app.handle_confirm_quit_key(key.code) {
                 return Ok(KeyDispatchOutcome::Quit);
             }
+        }
+        AppMode::PasteConflict => {
+            app.handle_paste_conflict_key(key.code);
         }
         AppMode::ConfirmExtract => {
             app.handle_confirm_extract_key(key);

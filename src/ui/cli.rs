@@ -389,7 +389,9 @@ pub fn parse_list_mode_args<'a>(args: &'a [String]) -> Option<ListModeArgs<'a>> 
             other
                 if other.chars().all(|c| c.is_ascii_digit())
                     && list_mode_seen
-                    && tree_depth.is_none() =>
+                    && tree_depth.is_none()
+                    // `-l 2024` may mean an item of that name; `-l2024` can't.
+                    && !std::path::Path::new(other).exists() =>
             {
                 tree_depth = other.parse::<usize>().ok();
             }
@@ -571,7 +573,7 @@ pub fn print_help() {
             .attribute(Attribute::Bold)
     );
     println!("  -l [PATH]      List folder and exit; with FILE uses pager mode");
-    println!("  -l2 / -l 2     Tree list mode limited to depth 2");
+    println!("  -l2 / -l 2     Tree list mode limited to depth 2 (-l 2 lists \"2\" if it exists)");
     println!("  -t [PATH]      Unlimited recursive tree list mode");
     println!("  -a [PATH]      List folder including hidden files and exit");
     println!("  -la [PATH]     Same as -a");

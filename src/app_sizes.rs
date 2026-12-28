@@ -1,6 +1,6 @@
 use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     process::Command,
@@ -11,7 +11,24 @@ use std::{
 
 use rayon::prelude::*;
 
-use crate::{App, CurrentDirTotalSizeMsg, FolderSizeMsg, RecursiveMtimeMsg, SelectedTotalSizeMsg};
+use crate::{App, CurrentDirTotalSizeMsg, FolderSizeMsg, SelectedTotalSizeMsg};
+
+/// What is shown of a folder besides its own metadata.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FolderInfo {
+    pub(crate) bytes: u64,
+    /// Newest modification time anywhere in it.
+    pub(crate) modified_unix: u64,
+}
+
+impl FolderInfo {
+    fn combine(self, other: Self) -> Self {
+        Self {
+            bytes: self.bytes.saturating_add(other.bytes),
+            modified_unix: self.modified_unix.max(other.modified_unix),
+        }
+    }
+}
 
 impl App {
     fn active_size_context_dir(&self) -> PathBuf {
@@ -20,119 +37,6 @@ impl App {
         } else {
             self.left.dir.clone()
         }
-    }
-
-    /// Replace each folder's date with the newest modification time found
-    /// anywhere beneath it. This walks the whole tree under every subfolder,
-    /// so it only runs while folder size calculation is on (same cost class).
-    pub(crate) fn start_recursive_mtime_scan(&mut self) {
-        if !self.size.folder_size_enabled {
-            self.size.recursive_mtime.next_scan_id();
-            self.size.recursive_mtime.abort_cancel();
-            self.size.recursive_mtime.clear_rx();
-            return;
-        }
-        let scan_id = self.size.recursive_mtime.next_scan_id();
-        let cancel = self.size.recursive_mtime.renew_cancel();
-
-        let mut unique_dirs: HashSet<PathBuf> =
-            self.left.entries.iter().map(|e| e.path()).collect();
-        if self.is_dual_panel_mode() {
-            for path in self.right.entries.iter().map(|e| e.path()) {
-                unique_dirs.insert(path);
-            }
-        }
-        let dir_paths: Vec<PathBuf> = unique_dirs.into_iter().collect();
-
-        if dir_paths.is_empty() {
-            self.size.recursive_mtime.clear_rx();
-            return;
-        }
-
-        self.size.recursive_mtime.rx = Some(spawn_worker(move |tx| {
-            // `is_dir` stats (and follows symlinks); done here, not on the UI thread.
-            let updated: Vec<(PathBuf, u64)> = dir_paths
-                .par_iter()
-                .filter(|p| p.is_dir())
-                .map(|dir| {
-                    (
-                        dir.clone(),
-                        App::compute_latest_modified_unix_recursive(dir, Some(&cancel))
-                            .unwrap_or(0),
-                    )
-                })
-                .collect();
-
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            for (dir, latest_unix) in updated {
-                let _ = tx.send(RecursiveMtimeMsg::EntryMtime(scan_id, dir, latest_unix));
-            }
-            let _ = tx.send(RecursiveMtimeMsg::Finished(scan_id));
-        }));
-    }
-
-    pub(crate) fn pump_recursive_mtime_progress(&mut self) {
-        let msgs = drain_channel(&mut self.size.recursive_mtime.rx);
-        if msgs.is_empty() {
-            return;
-        }
-        let left_index = entry_index_by_path(&self.left.entries);
-        let right_index = entry_index_by_path(&self.right.entries);
-        for msg in msgs {
-            match msg {
-                RecursiveMtimeMsg::EntryMtime(scan_id, dir_path, unix_secs) => {
-                    if !self.size.recursive_mtime.is_current(scan_id) {
-                        continue;
-                    }
-                    for (panel, index) in [
-                        (&mut self.left, &left_index),
-                        (&mut self.right, &right_index),
-                    ] {
-                        let Some(&idx) = index.get(&dir_path) else {
-                            continue;
-                        };
-                        let row = &mut panel.entry_render_cache[idx];
-                        row.modified_unix = Some(unix_secs);
-                        row.date_col = format!(
-                            "{:>width$}",
-                            crate::util::format::format_mtime(
-                                UNIX_EPOCH + std::time::Duration::from_secs(unix_secs)
-                            ),
-                            width = 16
-                        );
-                    }
-                }
-                RecursiveMtimeMsg::Finished(scan_id) => {
-                    if self.size.recursive_mtime.is_current(scan_id) {
-                        self.size.recursive_mtime.clear_rx();
-                    }
-                }
-            }
-        }
-        // Dates are colored by their rank in the list.
-        self.recompute_list_aggregates();
-    }
-
-    pub(crate) fn compute_latest_modified_unix_recursive(
-        path: &Path,
-        cancel: Option<&AtomicBool>,
-    ) -> io::Result<u64> {
-        let modified = |meta: &fs::Metadata| {
-            meta.modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs())
-        };
-        let Ok(meta) = fs::symlink_metadata(path) else {
-            return Ok(0);
-        };
-        let latest = modified(&meta);
-        if !meta.is_dir() {
-            return Ok(latest);
-        }
-        Ok(latest.max(fold_tree(path, cancel, &modified, u64::max)))
     }
 
     pub(crate) fn clear_selected_total_size_state_for(&mut self, side: crate::DualPanelSide) {
@@ -164,6 +68,21 @@ impl App {
             return;
         }
 
+        // Folders whose size is already shown needn't be walked again.
+        let known: HashMap<PathBuf, u64> = if self.size.folder_size.rx.is_none() {
+            let panel = self.panel(side);
+            panel
+                .entries
+                .iter()
+                .zip(&panel.entry_render_cache)
+                .enumerate()
+                .filter(|(idx, (_, row))| panel.marked_indices.contains(idx) && row.leads_to_dir)
+                .filter_map(|(_, (entry, row))| Some((entry.path(), row.size_bytes?)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+
         let panel = self.panel_mut(side);
         panel.selected_total_size_items = targets.len();
         panel.selected_total_size_pending = true;
@@ -174,7 +93,10 @@ impl App {
         let rx = spawn_worker(move |tx| {
             let total = targets
                 .par_iter()
-                .map(|p| App::compute_total_display_bytes(p, Some(&cancel)).unwrap_or(0))
+                .map(|p| match known.get(p) {
+                    Some(&bytes) => bytes,
+                    None => App::compute_total_display_bytes(p, Some(&cancel)).unwrap_or(0),
+                })
                 .reduce(|| 0u64, |acc, v| acc.saturating_add(v));
             if cancel.load(Ordering::Relaxed) {
                 return;
@@ -246,6 +168,9 @@ impl App {
         })
     }
 
+    /// Look up the size of each listed folder, the newest modification time
+    /// anywhere in it, which replaces the date shown, and the size of the
+    /// current folder: all of it in one go through the trees.
     pub(crate) fn start_folder_size_scan(&mut self) {
         if !self.size.folder_size_enabled {
             return;
@@ -253,41 +178,81 @@ impl App {
 
         let scan_id = self.size.folder_size.next_scan_id();
         let cancel = self.size.folder_size.renew_cancel();
+        self.clear_current_dir_total_size_state();
+        self.size.current_dir_total_size_pending = true;
+        let current_dir = self.active_size_context_dir();
 
-        let mut unique_dirs: HashSet<PathBuf> =
-            self.left.entries.iter().map(|e| e.path()).collect();
+        let mut paths: HashSet<PathBuf> = self.left.entries.iter().map(|e| e.path()).collect();
         if self.is_dual_panel_mode() {
-            for path in self.right.entries.iter().map(|e| e.path()) {
-                unique_dirs.insert(path);
-            }
-        }
-        let dir_paths: Vec<PathBuf> = unique_dirs.into_iter().collect();
-
-        if dir_paths.is_empty() {
-            self.size.folder_size.clear_rx();
-            return;
+            paths.extend(self.right.entries.iter().map(|e| e.path()));
         }
 
         self.size.folder_size.rx = Some(spawn_worker(move |tx| {
             // `is_dir` stats (and follows symlinks); done here, not on the UI thread.
-            let sized: Vec<(PathBuf, u64)> = dir_paths
-                .par_iter()
+            let found: HashMap<PathBuf, FolderInfo> = paths
+                .into_par_iter()
                 .filter(|p| p.is_dir())
                 .map(|dir| {
-                    (
-                        dir.clone(),
-                        App::compute_total_display_bytes(dir, Some(&cancel)).unwrap_or(0),
-                    )
+                    let info = App::compute_folder_info(&dir, Some(&cancel));
+                    (dir, info)
                 })
                 .collect();
+            let total = App::compute_dir_total_from(&current_dir, &found, &cancel);
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            for (dir, size) in sized {
-                let _ = tx.send(FolderSizeMsg::EntrySize(scan_id, dir, size));
+            for (dir, info) in found {
+                let _ = tx.send(FolderSizeMsg::Entry(scan_id, dir, info));
             }
-            let _ = tx.send(FolderSizeMsg::Finished(scan_id));
+            let _ = tx.send(FolderSizeMsg::Finished(scan_id, current_dir, total));
         }));
+    }
+
+    /// Size of the folder `dir`, given those of some folders in it.
+    fn compute_dir_total_from(
+        dir: &Path,
+        known: &HashMap<PathBuf, FolderInfo>,
+        cancel: &AtomicBool,
+    ) -> u64 {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        let entries: Vec<fs::DirEntry> = entries.flatten().collect();
+        entries
+            .par_iter()
+            .map(|entry| {
+                let path = entry.path();
+                match known.get(&path) {
+                    Some(info) => info.bytes,
+                    None => Self::compute_total_display_bytes(&path, Some(cancel)).unwrap_or(0),
+                }
+            })
+            .reduce(|| 0, u64::saturating_add)
+    }
+
+    /// Size and newest modification time of `path` and all in it. Links are
+    /// not followed.
+    fn compute_folder_info(path: &Path, cancel: Option<&AtomicBool>) -> FolderInfo {
+        let info_of = |meta: &fs::Metadata| FolderInfo {
+            bytes: if meta.is_dir() {
+                0
+            } else {
+                Self::display_leaf_size(meta)
+            },
+            modified_unix: meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs()),
+        };
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return FolderInfo::default();
+        };
+        let own = info_of(&meta);
+        if !meta.is_dir() {
+            return own;
+        }
+        own.combine(fold_tree(path, cancel, &info_of, FolderInfo::combine))
     }
 
     pub(crate) fn clear_current_dir_total_size_state(&mut self) {
@@ -484,15 +449,11 @@ impl App {
             self.apply_cached_folder_size_columns();
             self.set_status("folder size calculation: on");
             self.start_folder_size_scan();
-            self.start_current_dir_total_size_scan();
             self.start_selected_total_size_scan();
-            self.start_recursive_mtime_scan();
         } else {
             self.set_status("folder size calculation: off");
             self.clear_current_dir_total_size_state();
             self.clear_selected_total_size_state();
-            // Stops the scan; folders show their own dates again.
-            self.start_recursive_mtime_scan();
             self.restore_own_folder_dates();
         }
 
@@ -500,7 +461,7 @@ impl App {
         self.persist_setting(|cfg| cfg.folder_size_enabled = enabled);
     }
 
-    /// Undo the recursive-mtime scan's results: rewrite each folder's date
+    /// Undo the folder scan's dates: rewrite each folder's date
     /// column from its own metadata, as `build_entry_render_cache` does.
     fn restore_own_folder_dates(&mut self) {
         for panel in [&mut self.left, &mut self.right] {
@@ -532,60 +493,69 @@ impl App {
     }
 
     pub(crate) fn pump_folder_size_progress(&mut self) {
-        let mut any_size_changed = false;
         let msgs = drain_channel(&mut self.size.folder_size.rx);
-        // One O(n) map per batch instead of a linear scan (allocating a
-        // PathBuf per entry) for every message. Skipped on idle ticks.
-        let (left_index, right_index) = if msgs.is_empty() {
-            Default::default()
-        } else {
-            (
-                entry_index_by_path(&self.left.entries),
-                entry_index_by_path(&self.right.entries),
-            )
-        };
-        for msg in msgs {
-            match msg {
-                FolderSizeMsg::EntrySize(scan_id, dir_path, size) => {
-                    if !self.size.folder_size_enabled || !self.size.folder_size.is_current(scan_id)
-                    {
-                        continue;
-                    }
-                    let previous = self.size.folder_size_cache.insert(dir_path.clone(), size);
-                    if previous != Some(size) {
-                        any_size_changed = true;
-                    }
-                    if let Some(&idx) = left_index.get(&dir_path) {
-                        self.left.entry_render_cache[idx].size_col =
-                            format!("{:>width$}", Self::format_size(size), width = 6);
-                        self.left.entry_render_cache[idx].size_bytes = Some(size);
-                    }
-                    if let Some(&idx) = right_index.get(&dir_path) {
-                        self.right.entry_render_cache[idx].size_col =
-                            format!("{:>width$}", Self::format_size(size), width = 6);
-                        self.right.entry_render_cache[idx].size_bytes = Some(size);
-                    }
-                }
-                FolderSizeMsg::Finished(scan_id) => {
-                    if self.size.folder_size.is_current(scan_id) {
-                        self.size.folder_size.clear_rx();
-                    }
-                }
-            }
-        }
-        if any_size_changed {
-            if matches!(
-                self.left.sort_mode,
-                crate::SortMode::SizeAsc | crate::SortMode::SizeDesc
-            ) {
-                // Re-sort rebuilds the cache and refreshes aggregates itself.
-                self.apply_sort_to_current_entries();
-            } else {
-                self.recompute_list_aggregates();
-            }
-        }
         if !self.size.folder_size_enabled {
             self.size.folder_size.clear_rx();
+            return;
+        }
+        if msgs.is_empty() {
+            return;
+        }
+        let mut any_size_changed = false;
+        let mut dates = Vec::new();
+        for msg in msgs {
+            match msg {
+                FolderSizeMsg::Entry(scan_id, dir, info) => {
+                    if self.size.folder_size.is_current(scan_id) {
+                        dates.push((dir.clone(), info.modified_unix));
+                        let previous = self.size.folder_size_cache.insert(dir, info.bytes);
+                        any_size_changed |= previous != Some(info.bytes);
+                    }
+                }
+                FolderSizeMsg::Finished(scan_id, dir, total) => {
+                    if !self.size.folder_size.is_current(scan_id) {
+                        continue;
+                    }
+                    self.size.folder_size.clear_rx();
+                    // Else the other panel was entered, and has its own scan.
+                    if dir == self.active_size_context_dir() {
+                        self.clear_current_dir_total_size_state();
+                        self.size.current_dir_total_size_bytes = Some(total);
+                    }
+                }
+            }
+        }
+        if any_size_changed
+            && matches!(
+                self.left.sort_mode,
+                crate::SortMode::SizeAsc | crate::SortMode::SizeDesc
+            )
+        {
+            self.apply_sort_to_current_entries();
+        }
+        // After sorting, which makes new rows with the folders' own dates.
+        self.show_folder_dates(&dates);
+        self.apply_cached_folder_size_columns();
+    }
+
+    fn show_folder_dates(&mut self, dates: &[(PathBuf, u64)]) {
+        for panel in [&mut self.left, &mut self.right] {
+            // One O(n) map per batch instead of a linear scan for each folder.
+            let index = entry_index_by_path(&panel.entries);
+            for (dir, unix_secs) in dates {
+                let Some(&idx) = index.get(dir) else {
+                    continue;
+                };
+                let row = &mut panel.entry_render_cache[idx];
+                row.modified_unix = Some(*unix_secs);
+                row.date_col = format!(
+                    "{:>width$}",
+                    crate::util::format::format_mtime(
+                        UNIX_EPOCH + std::time::Duration::from_secs(*unix_secs)
+                    ),
+                    width = 16
+                );
+            }
         }
     }
 
@@ -669,58 +639,57 @@ impl App {
 ///
 /// Goes level by level instead of recursively: on deep trees recursion
 /// overflowed the stack, which ends sb.
-fn fold_tree(
+fn fold_tree<T: Default + Send>(
     root: &Path,
     cancel: Option<&AtomicBool>,
-    value: &(impl Fn(&fs::Metadata) -> u64 + Sync),
-    combine: fn(u64, u64) -> u64,
-) -> u64 {
+    value: &(impl Fn(&fs::Metadata) -> T + Sync),
+    combine: fn(T, T) -> T,
+) -> T {
     /// With fewer items, spreading them over threads costs more than it saves.
     const PARALLEL_MIN: usize = 32;
-    type Found = (u64, Vec<PathBuf>);
 
-    let merge = |mut a: Found, mut b: Found| -> Found {
+    let merge = |mut a: (T, Vec<PathBuf>), mut b: (T, Vec<PathBuf>)| {
         if a.1.len() < b.1.len() {
             std::mem::swap(&mut a.1, &mut b.1);
         }
         a.1.append(&mut b.1);
         (combine(a.0, b.0), a.1)
     };
-    let of_entry = |entry: &fs::DirEntry| -> Found {
+    let of_entry = |entry: &fs::DirEntry| -> (T, Vec<PathBuf>) {
         let Ok(meta) = entry.metadata() else {
-            return Found::default();
+            return Default::default();
         };
         let folder = meta.is_dir().then(|| entry.path());
         (value(&meta), folder.into_iter().collect())
     };
-    let of_folder = |dir: &PathBuf| -> Found {
+    let of_folder = |dir: &PathBuf| -> (T, Vec<PathBuf>) {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Found::default();
+            return Default::default();
         }
         let Ok(entries) = fs::read_dir(dir) else {
-            return Found::default();
+            return Default::default();
         };
         let entries: Vec<fs::DirEntry> = entries.flatten().collect();
         if entries.len() < PARALLEL_MIN {
-            entries.iter().map(of_entry).fold(Found::default(), merge)
+            entries.iter().map(of_entry).fold(Default::default(), merge)
         } else {
             entries
                 .par_iter()
                 .map(of_entry)
-                .reduce(Found::default, merge)
+                .reduce(Default::default, merge)
         }
     };
 
-    let mut total = 0;
+    let mut total = T::default();
     let mut level = vec![root.to_path_buf()];
     while !level.is_empty() {
         let found = if level.len() < PARALLEL_MIN {
-            level.iter().map(of_folder).fold(Found::default(), merge)
+            level.iter().map(of_folder).fold(Default::default(), merge)
         } else {
             level
                 .par_iter()
                 .map(of_folder)
-                .reduce(Found::default, merge)
+                .reduce(Default::default, merge)
         };
         total = combine(total, found.0);
         level = found.1;
@@ -729,7 +698,7 @@ fn fold_tree(
 }
 
 /// Map each entry's path to its index, for applying batched scan results.
-fn entry_index_by_path(entries: &[fs::DirEntry]) -> std::collections::HashMap<PathBuf, usize> {
+fn entry_index_by_path(entries: &[fs::DirEntry]) -> HashMap<PathBuf, usize> {
     entries
         .iter()
         .enumerate()
@@ -760,11 +729,33 @@ mod tests {
         let newest = UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
         let file = fs::File::open(root.join("a/b/f")).unwrap();
         file.set_modified(newest).unwrap();
-        let latest = App::compute_latest_modified_unix_recursive(&root, None);
-        assert_eq!(latest.unwrap(), 4_000_000_000);
+        let info = App::compute_folder_info(&root, None);
+        assert_eq!(info.modified_unix, 4_000_000_000);
+        assert_eq!(info.bytes, shown);
         let stop = AtomicBool::new(true);
         let stopped = App::compute_total_display_bytes(&root, Some(&stop));
         assert_eq!(stopped.unwrap(), 0);
+    }
+
+    #[test]
+    fn current_folder_total_reuses_known_sizes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for name in ["known", ".hidden"] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("f"), vec![1; 50_000]).unwrap();
+        }
+        fs::write(root.join("file"), vec![1; 50_000]).unwrap();
+        let go = AtomicBool::new(false);
+        let total = |known: &HashMap<_, _>| App::compute_dir_total_from(root, known, &go);
+        let walked = App::compute_total_display_bytes(&root.to_path_buf(), None).unwrap();
+        assert_eq!(total(&HashMap::new()), walked);
+
+        let dir = root.join("known");
+        let mut info = App::compute_folder_info(&dir, None);
+        assert_eq!(total(&HashMap::from([(dir.clone(), info)])), walked);
+        info.bytes += 1;
+        assert_eq!(total(&HashMap::from([(dir, info)])), walked + 1);
     }
 
     #[test]
@@ -783,7 +774,7 @@ mod tests {
         }
         assert_eq!(App::compute_total_bytes(&root).unwrap(), 33 * DEPTH as u64);
         App::compute_total_display_bytes(&root, None).unwrap();
-        App::compute_latest_modified_unix_recursive(&root, None).unwrap();
+        App::compute_folder_info(&root, None);
         crate::util::fsops::remove_entry(&root).unwrap();
     }
 }

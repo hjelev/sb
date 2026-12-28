@@ -218,8 +218,9 @@ pub(crate) enum ArchiveProgressMsg {
 }
 
 pub(crate) enum FolderSizeMsg {
-    EntrySize(u64, PathBuf, u64),
-    Finished(u64),
+    Entry(u64, PathBuf, crate::app_sizes::FolderInfo),
+    /// All are done; with the current folder and its size.
+    Finished(u64, PathBuf, u64),
 }
 
 pub(crate) enum SelectedTotalSizeMsg {
@@ -228,11 +229,6 @@ pub(crate) enum SelectedTotalSizeMsg {
 
 pub(crate) enum CurrentDirTotalSizeMsg {
     Finished(u64, u64),
-}
-
-pub(crate) enum RecursiveMtimeMsg {
-    EntryMtime(u64, PathBuf, u64),
-    Finished(u64),
 }
 
 pub(crate) enum NotesLoadMsg {
@@ -350,6 +346,8 @@ pub(crate) enum AppMode {
     DownloadNaming,
     Renaming,
     PasteRenaming,
+    /// The name of a pasted item is taken.
+    PasteConflict,
     NewFile,
     NewFolder,
     ArchiveCreate,

@@ -44,15 +44,8 @@ pub(crate) struct DeleteOperation {
 impl App {
     /// Move the items to the trash instead of deleting them.
     pub(crate) fn trash_selected_targets(&mut self) {
-        // Neither the server nor the archive should get a trash folder.
-        let in_mount = self.confirm_delete.targets.iter().any(|t| {
-            self.is_path_inside_remote_mount(&t.path)
-                || self
-                    .archive_mounts
-                    .iter()
-                    .any(|m| t.path.starts_with(&m.mount_path))
-        });
-        if in_mount {
+        let mut targets = self.confirm_delete.targets.iter();
+        if targets.any(|t| self.is_without_trash(&t.path)) {
             self.set_status("no trash on remotes and in archives, only deleting works");
             return;
         }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Pasting or moving an item whose name is taken now offers to overwrite it or skip it, besides renaming, also for all further conflicts. The old item goes to the trash, once the new one is complete. On remotes and in archives, which have no trash, it is deleted; the dialog says so. Folders are replaced as a whole, not merged.
+
 ### Fixed
 
 - Moving a file to a network mount no longer deletes the original when the server fails to store the end of it, e.g. because its disk is full. Such copies are now reported as failed, too.
@@ -24,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `sb -l` and the other lists print no colors when the output is not a terminal, as `ls` does.
 - `sb PATH`, `sb -l PATH` and `sb -e PATH` report a path that doesn't exist instead of opening the file manager.
+- Copying is left to the kernel on Linux: on filesystems such as Btrfs and XFS copies share the disk space of the original. Sparse files, such as disk images, stay sparse.
+- With folder sizes on, sizes and dates are read in one pass instead of three, and marking items no longer reads their folders again.
+- `sb -l 2024` lists a file or folder named `2024` if there is one, instead of a tree of that depth. `sb -l2024` always means the depth.
 - The AI settings are saved when you pause typing, not on every key.
 
 ## [0.14.2] - 2026-12-26

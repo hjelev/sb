@@ -30,6 +30,23 @@ fn piped_lists_have_no_escape_codes() {
 }
 
 #[test]
+fn a_number_is_a_depth_unless_an_item_has_that_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("2024/a/b/c")).unwrap();
+    let list = |args: &[&str]| {
+        let out = sb(tmp.path(), args);
+        assert!(out.status.success(), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let has = |name: &str| text.split_whitespace().any(|w| w == name);
+        ["2024", "a", "b", "c"].map(has)
+    };
+    assert_eq!(list(&["-l", "2024"]), [false, true, false, false]);
+    assert_eq!(list(&["-l", "2"]), [true, true, false, false]);
+    assert_eq!(list(&["-l", "2", "2024"]), [false, true, true, false]);
+    assert_eq!(list(&["-l2024"]), [true; 4]);
+}
+
+#[test]
 fn a_missing_path_is_an_error() {
     let tmp = tempfile::tempdir().unwrap();
     for args in [&["missing"][..], &["-l", "missing"], &["-e", "missing"]] {
