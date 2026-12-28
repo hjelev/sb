@@ -19,6 +19,46 @@ fn same_letter(a: char, b: char) -> bool {
     a == b || a.to_lowercase().eq(b.to_lowercase())
 }
 
+/// The most bytes of a line kept for a search hit, and how many of them come
+/// before the first match. A minified file may be a single line of megabytes.
+const EXCERPT_MAX_BYTES: usize = 500;
+const EXCERPT_LEAD_BYTES: usize = 60;
+
+/// `line`, or if it is long the part around its first match, and the matches in
+/// that text; None if nothing matches.
+fn matching_excerpt(line: &str, regex: &Regex) -> Option<(String, Vec<(usize, usize)>)> {
+    let mut matches = regex
+        .find_iter(line)
+        .map(|m| (m.start(), m.end()))
+        .peekable();
+    let first = matches.peek()?.0;
+    let (mut start, mut end) = (0, line.len());
+    if line.len() > EXCERPT_MAX_BYTES {
+        start = first.saturating_sub(EXCERPT_LEAD_BYTES);
+        end = line.len().min(start + EXCERPT_MAX_BYTES);
+        while !line.is_char_boundary(start) {
+            start -= 1;
+        }
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    let mut text = String::with_capacity(end - start + 2 * '…'.len_utf8());
+    if start > 0 {
+        text.push('…');
+    }
+    let offset = text.len();
+    text.push_str(&line[start..end]);
+    if end < line.len() {
+        text.push('…');
+    }
+    let ranges = matches
+        .take_while(|(from, _)| *from <= end)
+        .map(|(from, to)| (from - start + offset, to.min(end) - start + offset))
+        .collect();
+    Some((text, App::merge_byte_ranges(ranges)))
+}
+
 impl App {
     pub(crate) fn build_path_filter_regex(filter: &PathInputFilter) -> Result<Regex, String> {
         let pattern = match filter.mode {
@@ -184,47 +224,6 @@ impl App {
         None
     }
 
-    pub(crate) fn literal_match_ranges(text: &str, needle: &str) -> Vec<(usize, usize)> {
-        let query_chars: Vec<char> = needle.chars().collect();
-        if query_chars.is_empty() {
-            return Vec::new();
-        }
-
-        let text_chars: Vec<(usize, char)> = text.char_indices().collect();
-        if query_chars.len() > text_chars.len() {
-            return Vec::new();
-        }
-
-        let mut out: Vec<(usize, usize)> = Vec::new();
-        let mut i = 0usize;
-        while i + query_chars.len() <= text_chars.len() {
-            let mut matched = true;
-            for (j, qch) in query_chars.iter().enumerate() {
-                let tch = text_chars[i + j].1;
-                if !same_letter(tch, *qch) {
-                    matched = false;
-                    break;
-                }
-            }
-
-            if matched {
-                let start = text_chars[i].0;
-                let end_idx = i + query_chars.len();
-                let end = if end_idx < text_chars.len() {
-                    text_chars[end_idx].0
-                } else {
-                    text.len()
-                };
-                out.push((start, end));
-                i += query_chars.len();
-            } else {
-                i += 1;
-            }
-        }
-
-        out
-    }
-
     pub(crate) fn refresh_internal_search_filename_results(&mut self, query: &str) {
         if let Some(regex) = self.search.regex.as_ref() {
             let mut matched: Vec<(usize, usize, usize, String, InternalSearchResult)> = Vec::new();
@@ -386,15 +385,18 @@ impl App {
         limits: InternalSearchContentLimits,
         cancel: &AtomicBool,
     ) -> (Vec<InternalSearchResult>, Option<String>) {
-        let regex = match &pattern {
+        let (pattern, case_insensitive) = match pattern {
             InternalSearchPattern::Regex {
                 pattern,
                 case_insensitive,
-            } => RegexBuilder::new(pattern)
-                .case_insensitive(*case_insensitive)
-                .build()
-                .ok(),
-            InternalSearchPattern::Literal(_) => None,
+            } => (pattern, case_insensitive),
+            InternalSearchPattern::Literal(text) => (regex::escape(&text), true),
+        };
+        let Ok(regex) = RegexBuilder::new(&pattern)
+            .case_insensitive(case_insensitive)
+            .build()
+        else {
+            return (Vec::new(), None);
         };
 
         let mut out: Vec<InternalSearchResult> = Vec::new();
@@ -430,25 +432,15 @@ impl App {
             let text = String::from_utf8_lossy(&bytes);
 
             for (line_idx, line) in text.lines().enumerate() {
-                let ranges = match (&pattern, regex.as_ref()) {
-                    (InternalSearchPattern::Regex { .. }, Some(re)) => Self::merge_byte_ranges(
-                        re.find_iter(line).map(|m| (m.start(), m.end())).collect(),
-                    ),
-                    (InternalSearchPattern::Literal(query), _) => {
-                        Self::literal_match_ranges(line, query)
-                    }
-                    _ => Vec::new(),
-                };
-
-                if ranges.is_empty() {
+                let Some((line_text, match_ranges)) = matching_excerpt(line, &regex) else {
                     continue;
-                }
+                };
 
                 out.push(InternalSearchResult::Content {
                     rel_path: rel.clone(),
                     line_number: line_idx + 1,
-                    line_text: line.to_string(),
-                    match_ranges: ranges,
+                    line_text,
+                    match_ranges,
                 });
 
                 if out.len() >= limits.max_hits {
@@ -735,17 +727,75 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use crate::App;
+    use super::*;
+
+    /// The hits of a content search for `pattern` in a file holding `text`.
+    fn search(text: &str, pattern: InternalSearchPattern) -> Vec<(String, Vec<(usize, usize)>)> {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("f"), text).unwrap();
+        let (hits, _) = App::run_internal_search_content_query(
+            tmp.path().to_path_buf(),
+            vec!["f".into()],
+            pattern,
+            App::internal_search_content_limits(),
+            &AtomicBool::new(false),
+        );
+        hits.into_iter()
+            .filter_map(|hit| match hit {
+                InternalSearchResult::Content {
+                    line_text,
+                    match_ranges,
+                    ..
+                } => Some((line_text, match_ranges)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn literal(text: &str, query: &str) -> Vec<(String, Vec<(usize, usize)>)> {
+        search(text, InternalSearchPattern::Literal(query.into()))
+    }
 
     #[test]
     fn search_ignores_case_in_any_script() {
-        assert_eq!(
-            App::literal_match_ranges("Моето ФОТО, photo", "фото"),
-            vec![(11, 19)]
-        );
-        assert_eq!(App::literal_match_ranges("a ÉTÉ", "été"), vec![(2, 7)]);
-        assert_eq!(App::literal_match_ranges("PHOTO", "photo"), vec![(0, 5)]);
-        assert!(App::literal_match_ranges("фото", "фата").is_empty());
+        let ranges = |text: &str, query: &str| literal(text, query).remove(0).1;
+        assert_eq!(ranges("Моето ФОТО, photo", "фото"), [(11, 19)]);
+        assert_eq!(ranges("a ÉTÉ", "été"), [(2, 7)]);
+        assert_eq!(ranges("PHOTO", "photo"), [(0, 5)]);
+        assert!(literal("фото", "фата").is_empty());
         assert!(App::fuzzy_score_and_ranges("Фото/Лято.jpg", "фля").is_some());
+    }
+
+    #[test]
+    fn literal_search_takes_regex_characters_literally() {
+        assert_eq!(
+            literal("axb\na.b(", "a.b("),
+            [("a.b(".into(), vec![(0, 4)])]
+        );
+        assert!(literal("x", "(").is_empty());
+    }
+
+    #[test]
+    fn hits_in_long_lines_keep_only_the_text_around_the_match() {
+        // Two-byte letters: cuts must not land inside one.
+        let filler = "я".repeat(100_000);
+        let long = format!("{filler}x needle {filler} needle {filler}");
+        let at_end = format!("{filler}needle");
+        let every_time = "needle".repeat(100_000);
+        for text in [&long, &at_end, &every_time] {
+            let (excerpt, ranges) = literal(text, "NEEDLE").remove(0);
+            assert!(excerpt.len() <= EXCERPT_MAX_BYTES + 6, "{}", excerpt.len());
+            assert!(excerpt[ranges[0].0..ranges[0].1].starts_with("needle"));
+            assert!(ranges.iter().all(|r| excerpt.get(r.0..r.1).is_some()));
+        }
+        // A match longer than the excerpt is cut with it.
+        let all = InternalSearchPattern::Regex {
+            pattern: ".+".into(),
+            case_insensitive: false,
+        };
+        let (excerpt, ranges) = search(&long, all).remove(0);
+        assert_eq!(ranges, [(0, excerpt.len() - '…'.len_utf8())]);
+        // Short lines are kept whole.
+        assert_eq!(literal("a needle b", "needle")[0].0, "a needle b");
     }
 }

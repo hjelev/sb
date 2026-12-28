@@ -37,12 +37,23 @@ pub(crate) fn rt_to_ct_color(color: ratatui::style::Color) -> CtColor {
     }
 }
 
+/// End quietly, as `ls` does, when the reader of our output closes it (`sb -l |
+/// head`). Rust ignores `SIGPIPE` by default, and `println!` then panics. Only
+/// for modes that print and exit: in the TUI it would skip the cleanup.
+fn end_on_closed_pipe() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 pub fn list_current_directory(
     include_hidden: bool,
     include_total_size: bool,
     tree_depth: Option<usize>,
     path: Option<&str>,
 ) -> io::Result<()> {
+    end_on_closed_pipe();
     let current_dir = if let Some(p) = path {
         PathBuf::from(p)
     } else {
@@ -480,6 +491,7 @@ pub fn parse_direct_file_mode_args(args: &[String]) -> Option<(DirectFileMode, &
 }
 
 pub fn print_version() {
+    end_on_closed_pipe();
     let name = "Shell Buddy (sb)";
     let version = env!("CARGO_PKG_VERSION");
     println!(
@@ -490,6 +502,7 @@ pub fn print_version() {
 }
 
 pub fn print_help() {
+    end_on_closed_pipe();
     let logo = [
         " ┌─┐┬ ┬┌─┐┬  ┬    ┌┐ ┬ ┬┌┬┐┌┬┐┬ ┬",
         " └─┐├─┤├┤ │  │    ├┴┐│ │ ││ ││└┬┘",

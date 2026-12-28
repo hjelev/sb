@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moving a file to a network mount no longer deletes the original when the server fails to store the end of it, e.g. because its disk is full. Such copies are now reported as failed, too.
 - Extracting or previewing a zip file with `[`, `*` or `?` in its name no longer opens another one that matches it as a pattern (`a1.zip` for `a[1].zip`).
 - Saving a note no longer overwrites the target of a link planted in the folder under the name of sb's temp file, and keeps the permissions of the `.sb` file.
+- `sb -l | head` no longer ends with a panic message when the reader closes the pipe; `--help` and `--version` neither.
+- Content search no longer keeps whole lines of minified files in memory: of a long line only the text around the match is stored and shown. Searching for plain text is also several times faster.
 
 ## [0.14.2] - 2026-12-26
 
