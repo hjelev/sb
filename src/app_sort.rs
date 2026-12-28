@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
+use crate::app_sizes::FolderInfo;
 use crate::{App, AppMode, EntryRenderConfig, SortMode};
 
 impl App {
@@ -43,7 +44,7 @@ impl App {
     pub(crate) fn sort_entries_by_mode(
         entries: &mut Vec<fs::DirEntry>,
         mode: SortMode,
-        folder_size_cache: Option<&HashMap<PathBuf, u64>>,
+        folder_size_cache: Option<&HashMap<PathBuf, FolderInfo>>,
     ) {
         if entries.len() < 2 {
             return;
@@ -68,8 +69,8 @@ impl App {
 
                 if is_dirs[idx] {
                     folder_size_cache
-                        .and_then(|cache| cache.get(&paths[idx]).copied())
-                        .unwrap_or(0)
+                        .and_then(|cache| cache.get(&paths[idx]))
+                        .map_or(0, |info| info.bytes)
                 } else {
                     default_size
                 }

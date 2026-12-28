@@ -30,7 +30,7 @@ struct ListingRequest {
     dir: PathBuf,
     show_hidden: bool,
     sort_mode: SortMode,
-    folder_sizes: Option<HashMap<PathBuf, u64>>,
+    folder_sizes: Option<HashMap<PathBuf, crate::app_sizes::FolderInfo>>,
     expansion_levels: HashMap<PathBuf, usize>,
     filter: Option<PathInputFilter>,
     config: EntryRenderConfig,

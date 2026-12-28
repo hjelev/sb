@@ -383,7 +383,7 @@ return M
 Running commands:
 
 - `;` then `:<name>` runs a plugin's `entry()` by name.
-- Open the **Plugins** panel with `P` to run (`Enter`), enable/disable (`Space`), bind a key (`b`), or unbind (`Backspace`) each plugin. Load errors show inline — a broken plugin never crashes sb, and one that keeps computing for 5 seconds is stopped (except inside coroutines).
+- Open the **Plugins** panel with `P` to run (`Enter`), enable/disable (`Space`), bind a key (`b`), or unbind (`Backspace`) each plugin. Load errors show inline — a broken plugin never crashes sb, and one that keeps computing for 5 seconds is stopped.
 - Bindings persist as `plugin_key_<name> = <combo>` in `~/.config/sb/config`; disabled plugins as `disabled_plugins = a,b`. Built-in shortcuts always take precedence.
 - `Ctrl+g` is hardwired to always run a plugin literally named `git-commit` (see [`examples/plugins/git-commit.lua`](examples/plugins/git-commit.lua)) — independent of the `plugin_key_*` binding system above. If no such plugin is installed/enabled, it just shows a status-line error. The rebindable `G` key runs sb's own built-in git commit+push workflow instead, unaffected by whether the plugin exists.
 

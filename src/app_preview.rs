@@ -454,7 +454,10 @@ impl App {
             pane_rows,
             // The folder-size scan doesn't follow symlinks; the preview does.
             known_dir_bytes: if self.size.folder_size_enabled && !path.is_symlink() {
-                self.size.folder_size_cache.get(&path).copied()
+                self.size
+                    .folder_size_cache
+                    .get(&path)
+                    .map(|info| info.bytes)
             } else {
                 None
             },

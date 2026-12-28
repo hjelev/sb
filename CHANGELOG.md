@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a note can't be saved, its dialog stays open instead of dropping the text.
 - Opening an archive or a SQLite database, switching between its tables and listing rclone remotes no longer freeze sb while the tool is working. The commit key waits for a slow `git status` for 3 seconds at most, then shows the diff.
 - A Lua plugin stuck in an endless loop is stopped after 5 seconds of computing. Waiting, e.g. for a command or an answer, doesn't count.
+- With folder sizes on, sorting no longer puts back the folders' own dates in place of the newest date inside them. With them off, folders no longer show sizes looked up before.
 
 ### Changed
 

@@ -1,5 +1,6 @@
 use std::{collections::HashMap, fs, io, path::PathBuf};
 
+use crate::app_sizes::FolderInfo;
 use crate::{App, SortMode};
 
 pub(crate) struct TreeRow {
@@ -14,7 +15,7 @@ struct TreeWalkConfig<'a> {
     include_hidden: bool,
     max_depth: Option<usize>,
     sort_mode: SortMode,
-    folder_size_cache: Option<&'a HashMap<PathBuf, u64>>,
+    folder_size_cache: Option<&'a HashMap<PathBuf, FolderInfo>>,
 }
 
 /// Recursion-invariant settings for [`walk_tree_rows_with_expansions`].
@@ -22,7 +23,7 @@ struct TreeWalkConfig<'a> {
 struct TreeExpandConfig<'a> {
     include_hidden: bool,
     sort_mode: SortMode,
-    folder_size_cache: Option<&'a HashMap<PathBuf, u64>>,
+    folder_size_cache: Option<&'a HashMap<PathBuf, FolderInfo>>,
     expansion_levels: &'a HashMap<PathBuf, usize>,
 }
 
@@ -31,7 +32,7 @@ pub(crate) fn collect_tree_rows(
     include_hidden: bool,
     max_depth: Option<usize>,
     sort_mode: SortMode,
-    folder_size_cache: Option<&HashMap<PathBuf, u64>>,
+    folder_size_cache: Option<&HashMap<PathBuf, FolderInfo>>,
 ) -> io::Result<Vec<TreeRow>> {
     let mut rows = Vec::new();
     let mut ancestor_last = Vec::new();
@@ -54,7 +55,7 @@ pub(crate) fn collect_tree_rows_with_expansions(
     root: &PathBuf,
     include_hidden: bool,
     sort_mode: SortMode,
-    folder_size_cache: Option<&HashMap<PathBuf, u64>>,
+    folder_size_cache: Option<&HashMap<PathBuf, FolderInfo>>,
     expansion_levels: &HashMap<PathBuf, usize>,
 ) -> io::Result<Vec<TreeRow>> {
     let mut rows = Vec::new();

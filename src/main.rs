@@ -491,7 +491,7 @@ struct ArchiveOperation {
 #[derive(Default)]
 struct SizeState {
     folder_size_enabled: bool,
-    folder_size_cache: HashMap<PathBuf, u64>,
+    folder_size_cache: HashMap<PathBuf, app_sizes::FolderInfo>,
     folder_size: AsyncJobState<FolderSizeMsg>,
     current_dir_total_size: AsyncJobState<CurrentDirTotalSizeMsg>,
     current_dir_total_size_pending: bool,

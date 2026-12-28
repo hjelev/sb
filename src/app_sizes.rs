@@ -419,15 +419,27 @@ impl App {
         self.recompute_list_aggregates();
     }
 
+    /// Show the known sizes and newest dates of the listed folders.
     pub(crate) fn apply_cached_folder_size_columns(&mut self) {
-        let sizes = &self.size.folder_size_cache;
+        if !self.size.folder_size_enabled {
+            self.recompute_list_aggregates();
+            return;
+        }
+        let known = &self.size.folder_size_cache;
         for panel in [&mut self.left, &mut self.right] {
             for (entry, row) in panel.entries.iter().zip(&mut panel.entry_render_cache) {
                 if row.leads_to_dir
-                    && let Some(size) = sizes.get(&entry.path()).copied()
+                    && let Some(info) = known.get(&entry.path())
                 {
-                    row.size_col = format!("{:>width$}", Self::format_size(size), width = 6);
-                    row.size_bytes = Some(size);
+                    row.size_col = format!("{:>width$}", Self::format_size(info.bytes), width = 6);
+                    row.size_bytes = Some(info.bytes);
+                    row.modified_unix = Some(info.modified_unix);
+                    let newest = UNIX_EPOCH + std::time::Duration::from_secs(info.modified_unix);
+                    row.date_col = format!(
+                        "{:>width$}",
+                        crate::util::format::format_mtime(newest),
+                        width = 16
+                    );
                 }
             }
         }
@@ -502,14 +514,12 @@ impl App {
             return;
         }
         let mut any_size_changed = false;
-        let mut dates = Vec::new();
         for msg in msgs {
             match msg {
                 FolderSizeMsg::Entry(scan_id, dir, info) => {
                     if self.size.folder_size.is_current(scan_id) {
-                        dates.push((dir.clone(), info.modified_unix));
-                        let previous = self.size.folder_size_cache.insert(dir, info.bytes);
-                        any_size_changed |= previous != Some(info.bytes);
+                        let previous = self.size.folder_size_cache.insert(dir, info);
+                        any_size_changed |= previous.map(|p| p.bytes) != Some(info.bytes);
                     }
                 }
                 FolderSizeMsg::Finished(scan_id, dir, total) => {
@@ -533,30 +543,7 @@ impl App {
         {
             self.apply_sort_to_current_entries();
         }
-        // After sorting, which makes new rows with the folders' own dates.
-        self.show_folder_dates(&dates);
         self.apply_cached_folder_size_columns();
-    }
-
-    fn show_folder_dates(&mut self, dates: &[(PathBuf, u64)]) {
-        for panel in [&mut self.left, &mut self.right] {
-            // One O(n) map per batch instead of a linear scan for each folder.
-            let index = entry_index_by_path(&panel.entries);
-            for (dir, unix_secs) in dates {
-                let Some(&idx) = index.get(dir) else {
-                    continue;
-                };
-                let row = &mut panel.entry_render_cache[idx];
-                row.modified_unix = Some(*unix_secs);
-                row.date_col = format!(
-                    "{:>width$}",
-                    crate::util::format::format_mtime(
-                        UNIX_EPOCH + std::time::Duration::from_secs(*unix_secs)
-                    ),
-                    width = 16
-                );
-            }
-        }
     }
 
     pub(crate) fn compute_total_display_bytes(
@@ -697,15 +684,6 @@ fn fold_tree<T: Default + Send>(
     total
 }
 
-/// Map each entry's path to its index, for applying batched scan results.
-fn entry_index_by_path(entries: &[fs::DirEntry]) -> HashMap<PathBuf, usize> {
-    entries
-        .iter()
-        .enumerate()
-        .map(|(idx, e)| (e.path(), idx))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -760,7 +738,8 @@ mod tests {
 
     #[test]
     fn deep_trees_do_not_overflow_the_stack() {
-        const DEPTH: usize = 800;
+        // macOS allows paths of 1024 bytes only.
+        const DEPTH: usize = if cfg!(target_os = "macos") { 400 } else { 800 };
         let tmp = tempfile::tempdir().unwrap();
         let mut dir = tmp.path().join("root");
         let root = dir.clone();
