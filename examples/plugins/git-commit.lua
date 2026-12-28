@@ -20,6 +20,8 @@
 
 local M = {}
 
+M.description = "Commits and pushes, with an optional AI message and tag"
+
 local AI_PROVIDERS = {
     groq = {
         endpoint = "https://api.groq.com/openai/v1/chat/completions",

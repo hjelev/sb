@@ -690,7 +690,8 @@ impl App {
                 if scroll_up {
                     cursor_up(&mut self.plugins_panel.selected);
                 } else {
-                    cursor_down(&mut self.plugins_panel.selected, self.plugins.plugins.len());
+                    let rows = self.plugin_command_ids().len();
+                    cursor_down(&mut self.plugins_panel.selected, rows);
                 }
             }
             AppMode::SortMenu => {

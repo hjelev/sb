@@ -450,7 +450,7 @@ fn editor_argv() -> Vec<String> {
 /// Minimal POSIX-ish word splitting: whitespace separates words, single
 /// quotes are literal, double quotes allow `\"`/`\\` escapes, and a bare
 /// backslash escapes the next char. Returns `None` on an unterminated quote.
-fn split_shell_words(s: &str) -> Option<Vec<String>> {
+pub fn split_shell_words(s: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut cur = String::new();
     let mut in_word = false;

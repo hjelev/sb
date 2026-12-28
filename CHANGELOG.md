@@ -7,8 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Plugins: `sb.quote(text)` quotes text for the shell, and `sb.spawn` also takes a list (`{ "du", "-sh", path }`) that runs without a shell.
+- Plugins: `<name>/main.lua` can `require` the files next to it.
+- Plugins: `r` in the Plugins panel reloads all plugins, without restarting sb.
+- Plugins can have several commands (`M.commands`), each with its own key, and take arguments: `:<plugin>/<command> <args>`.
+- Plugins can have settings (`plugin_opt_<plugin>/<key> = <value>` in the config, read with `sb.setting`) and a description for the Plugins panel.
+- Plugins: previewers can be registered for file names like `Makefile` or `*.config.js`.
+- Plugins: `ctx` also has the selected entry's `type`, the `marked` files, the other panel's directory and the arguments; `sb.stat` tells a file's type, size and date.
+- Plugins: `sb.spawn` with an `id` stops the plugin's older job of that id.
+- A description of the plugin API for the Lua language server, in `~/.config/sb/plugin-types/`.
+
+### Changed
+
+- The bundled plugins in `~/.config/sb/plugins/` are updated along with sb, unless you edited them.
+- Plugins: `sb.spawn` runs commands in the active panel's directory, like `sb.run`, instead of the one sb was started in.
+- Plugins: `on_select` is called once the cursor rests on an entry for a moment, not for each one passed.
+- Plugins: a previewer for `"*"` also gets files without an extension.
+
 ### Fixed
 
+- Security: the bundled `duh` plugin ran shell commands contained in the name of the selected file, e.g. `$(command)`. Installed copies are updated automatically; if you edited yours, take over the `sb.spawn` line from `examples/plugins/duh.lua`.
+- Plugins no longer overwrite each other's global variables and functions.
+- Plugins: `sb` is available while a script loads and in `setup()`, and can be kept in a local variable.
+- Plugins: an error disappears from the Plugins panel once the failed function works again, a disabled plugin is shown as off even if it had failed, and errors in hooks are shown in the status line.
 - Moving the mouse while leaving sb, or while it opens an editor or pager, no longer leaves strange characters like `35;40;12M` in the terminal.
 
 ## [0.14.3] - 2026-12-28

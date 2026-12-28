@@ -15,17 +15,42 @@ use mlua::{Lua, Table, Value};
 use super::PreviewerReg;
 use super::limit::{CPU_LIMIT, limited};
 
-/// Pick the previewer for `path`: first registration listing the exact
-/// (lowercased) extension wins; `"*"` catch-alls are only consulted when no
-/// exact match exists.
+/// Pick the previewer for `path`: a registration of its name wins over one of
+/// its (lowercased) extension, `"*"` catch-alls come last.
 pub(crate) fn match_previewer<'a>(
     regs: &'a [PreviewerReg],
     path: &Path,
 ) -> Option<&'a PreviewerReg> {
-    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    let lower = |s: &std::ffi::OsStr| s.to_string_lossy().to_lowercase();
+    let name = lower(path.file_name()?);
+    let ext = path.extension().map(lower);
+    let has_ext = |r: &PreviewerReg, ext: &str| r.exts.iter().any(|e| e == ext);
     regs.iter()
-        .find(|r| r.exts.iter().any(|e| e == &ext))
-        .or_else(|| regs.iter().find(|r| r.exts.iter().any(|e| e == "*")))
+        .find(|r| r.names.iter().any(|pattern| name_matches(pattern, &name)))
+        .or_else(|| {
+            let ext = ext?;
+            regs.iter().find(|r| has_ext(r, &ext))
+        })
+        .or_else(|| regs.iter().find(|r| has_ext(r, "*")))
+}
+
+/// Whether `name` is `pattern`, in which `*` stands for any text.
+fn name_matches(pattern: &str, name: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(mut name) = name.strip_prefix(start) else {
+        return false;
+    };
+    let (middle, end) = rest.rsplit_once('*').unwrap_or(("", rest));
+    // The first match of each part leaves the most for the others.
+    for part in middle.split('*') {
+        match name.find(part) {
+            Some(at) => name = &name[at + part.len()..],
+            None => return false,
+        }
+    }
+    name.ends_with(end)
 }
 
 /// Run `peek()` in a fresh Lua. Returns the preview lines and optional
@@ -41,18 +66,24 @@ pub(crate) fn run_peek(
     let run = || -> mlua::Result<(Vec<String>, Option<String>)> {
         let code = std::fs::read_to_string(&reg.script)
             .map_err(|e| mlua::Error::runtime(e.to_string()))?;
-        let module: Table = lua
-            .load(&code)
-            .set_name(format!("@{}", reg.plugin))
-            .eval()?;
-        let peek: mlua::Function = module.get("peek")?;
         let plugin_dir = reg
             .script
             .parent()
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
-        let sb = super::api::build_sb_preview_table(&lua, &reg.plugin, plugin_dir)?;
+        let sb = super::api::build_sb_preview_table(
+            &lua,
+            &reg.plugin,
+            plugin_dir,
+            reg.settings.clone(),
+        )?;
         lua.globals().set("sb", sb)?;
+        super::api::add_plugin_modules(&lua, &reg.script)?;
+        let module: Table = lua
+            .load(&code)
+            .set_name(format!("@{}", reg.plugin))
+            .eval()?;
+        let peek: mlua::Function = module.get("peek")?;
         let ctx = lua.create_table()?;
         ctx.set("path", path.to_string_lossy().into_owned())?;
         ctx.set(
@@ -102,6 +133,8 @@ mod tests {
             plugin: plugin.to_string(),
             script,
             exts: exts.iter().map(|s| s.to_string()).collect(),
+            names: Vec::new(),
+            settings: Default::default(),
         }
     }
 
@@ -115,7 +148,39 @@ mod tests {
         assert_eq!(hit.plugin, "txt");
         let hit = match_previewer(&regs, Path::new("/a/file.bin")).unwrap();
         assert_eq!(hit.plugin, "any");
-        assert!(match_previewer(&regs, Path::new("/a/noext")).is_none());
+        let hit = match_previewer(&regs, Path::new("/a/noext")).unwrap();
+        assert_eq!(hit.plugin, "any");
+        assert!(match_previewer(&regs[1..], Path::new("/a/noext")).is_none());
+    }
+
+    #[test]
+    fn names_beat_extensions() {
+        let mut named = reg("named", &[], PathBuf::new());
+        named.names = vec!["makefile".to_string(), "*.config.js".to_string()];
+        let regs = vec![reg("js", &["js"], PathBuf::new()), named];
+        let hit = |path: &str| match_previewer(&regs, Path::new(path)).map(|r| r.plugin.as_str());
+        assert_eq!(hit("/a/Makefile"), Some("named"));
+        assert_eq!(hit("/a/vite.config.js"), Some("named"));
+        assert_eq!(hit("/a/vite.js"), Some("js"));
+        assert_eq!(hit("/a/Makefile.in"), None);
+    }
+
+    #[test]
+    fn name_patterns() {
+        for (pattern, name, expected) in [
+            ("a", "a", true),
+            ("a", "ab", false),
+            ("*", "", true),
+            ("a*", "abc", true),
+            ("*c", "abc", true),
+            ("a*c", "abc", true),
+            ("ab*ba", "aba", false),
+            ("a*b*c", "axbxbc", true),
+            ("a*b*c", "axc", false),
+            ("a**c", "ac", true),
+        ] {
+            assert_eq!(name_matches(pattern, name), expected, "{pattern} {name}");
+        }
     }
 
     #[test]

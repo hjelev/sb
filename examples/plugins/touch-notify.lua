@@ -7,6 +7,8 @@
 
 local M = {}
 
+M.description = "Creates a file named after the current time"
+
 function M.entry(ctx)
     local name = os.date("touched-%H%M%S.txt")
     local f = io.open(ctx.cwd .. "/" .. name, "w")

@@ -115,8 +115,16 @@ pub(crate) fn handle_app_key_event_body(
                 // Input starting with ':' runs a plugin's entry() instead of
                 // a shell command (e.g. `:touch-notify`).
                 if let Some(name) = command.trim().strip_prefix(':') {
-                    let name = name.trim().to_string();
-                    return run_plugin_entry(terminal, app, &name);
+                    let Some(mut args) = crate::util::command::split_shell_words(name) else {
+                        app.set_status("missing closing quote");
+                        return Ok(KeyDispatchOutcome::Ok);
+                    };
+                    if args.is_empty() {
+                        app.set_status("which plugin? type its name after the ':'");
+                        return Ok(KeyDispatchOutcome::Ok);
+                    }
+                    let id = args.remove(0);
+                    return run_plugin_entry(terminal, app, &id, args);
                 }
                 app.run_shell_command_and_wait_key(&command)?;
                 terminal.clear()?;
@@ -639,27 +647,30 @@ pub(crate) fn handle_app_key_event_body(
                         cursor_up(&mut app.plugins_panel.selected);
                     }
                     KeyCode::Down => {
-                        cursor_down(&mut app.plugins_panel.selected, app.plugins.plugins.len());
+                        let rows = app.plugin_command_ids().len();
+                        cursor_down(&mut app.plugins_panel.selected, rows);
                     }
                     KeyCode::Home => {
                         app.plugins_panel.selected = 0;
                     }
                     KeyCode::End => {
-                        app.plugins_panel.selected = app.plugins.plugins.len().saturating_sub(1);
+                        app.plugins_panel.selected =
+                            app.plugin_command_ids().len().saturating_sub(1);
                     }
                     KeyCode::Enter => {
-                        if let Some(name) = app.selected_plugin_name() {
+                        if let Some(name) = app.selected_plugin_command() {
                             app.mode = AppMode::Browsing;
-                            return run_plugin_entry(terminal, app, &name);
+                            return run_plugin_entry(terminal, app, &name, Vec::new());
                         }
                     }
                     KeyCode::Char(' ') => {
                         app.toggle_selected_plugin();
                     }
                     KeyCode::Char('b') => {
-                        if app.selected_plugin_name().is_some() {
-                            app.plugins_panel.key_capture = true;
-                        }
+                        app.start_plugin_key_capture();
+                    }
+                    KeyCode::Char('r') => {
+                        app.reload_plugins();
                     }
                     KeyCode::Backspace | KeyCode::Delete => {
                         app.reset_selected_plugin_key();

@@ -171,9 +171,13 @@ pub struct SbPersistConfig {
     /// Bundled plugins already copied into the plugins dir once. Tracked so a
     /// plugin the user deletes is not re-seeded on the next start.
     pub seeded_plugins: Vec<String>,
-    /// Key bindings for plugin commands (plugin name → combo string, stored
-    /// as `plugin_key_<name> = <combo>`). Combo syntax matches shortcuts.
+    /// Key bindings for plugin commands (`<plugin>` or `<plugin>/<command>` →
+    /// combo string, stored as `plugin_key_<id> = <combo>`). Combo syntax
+    /// matches shortcuts.
     pub plugin_bindings: std::collections::HashMap<String, String>,
+    /// Settings for plugins (`<plugin>/<setting>` → value, stored as
+    /// `plugin_opt_<plugin>/<setting> = <value>`), read with `sb.setting`.
+    pub plugin_settings: std::collections::HashMap<String, String>,
     /// Unknown settings (future-proofing: preserve any unrecognized key-value pairs).
     unknown: std::collections::HashMap<String, String>,
 }
@@ -199,6 +203,7 @@ impl Default for SbPersistConfig {
             disabled_plugins: Vec::new(),
             seeded_plugins: Vec::new(),
             plugin_bindings: std::collections::HashMap::new(),
+            plugin_settings: std::collections::HashMap::new(),
             unknown: std::collections::HashMap::new(),
         }
     }
@@ -330,6 +335,10 @@ impl SbPersistConfig {
                                 .insert(name.to_string(), val.to_string());
                         }
                     }
+                    k if k.starts_with("plugin_opt_") => {
+                        let id = &k["plugin_opt_".len()..];
+                        cfg.plugin_settings.insert(id.to_string(), val.to_string());
+                    }
                     k if k.starts_with("bookmark_") => {
                         if let Ok(n) = k["bookmark_".len()..].parse::<u8>()
                             && n <= 9
@@ -443,6 +452,11 @@ impl SbPersistConfig {
             if !combo.is_empty() {
                 lines.push(format!("plugin_key_{} = {}", name, combo));
             }
+        }
+        let mut sorted_settings: Vec<(&String, &String)> = self.plugin_settings.iter().collect();
+        sorted_settings.sort();
+        for (id, value) in sorted_settings {
+            lines.push(format!("plugin_opt_{} = {}", id, value));
         }
         let mut sorted_bookmarks: Vec<(&u8, &String)> = self.bookmarks.iter().collect();
         sorted_bookmarks.sort_by_key(|(n, _)| *n);
@@ -566,7 +580,8 @@ mod tests {
             shortcuts: map(&[("rename", "u"), ("sort_menu", "ctrl+t")]),
             disabled_plugins: vec!["cdlog".to_string(), "linecount".to_string()],
             seeded_plugins: vec!["duh".to_string()],
-            plugin_bindings: map(&[("touch-notify", "ctrl+t")]),
+            plugin_bindings: map(&[("touch-notify", "ctrl+t"), ("git/push", "ctrl+p")]),
+            plugin_settings: map(&[("cdlog/file", "a = b"), ("x/empty", "")]),
             unknown: map(&[("from_the_future", "1")]),
         };
         // Compares all fields, also ones added later.

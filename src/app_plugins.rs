@@ -3,12 +3,69 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::plugin::PluginMsg;
-use crate::plugin::runtime::Hook;
+use std::time::{Duration, Instant};
+
+use crate::plugin::runtime::{Hook, Setup};
+use crate::plugin::{PluginMsg, discovery};
+use crate::util::config::SbPersistConfig;
 use crate::util::keymap::{KeyCombo, KeyMap};
 use crate::{App, AppMode};
 
+/// `on_select` fires once the cursor has rested this long, not for every row
+/// passed while scrolling.
+const SELECT_DEBOUNCE: Duration = Duration::from_millis(150);
+
 impl App {
+    /// Load all plugins from the plugins directory, replacing those loaded
+    /// before, and fire their `on_start` hooks.
+    pub(crate) fn load_plugins(&mut self, cfg: &SbPersistConfig) {
+        let sources = discovery::discover(&discovery::plugins_dir());
+        self.plugins.load_all(sources, Setup::from_config(cfg));
+        if self.plugins.wants_hook(Hook::Start) {
+            let ctx = self.plugin_ctx();
+            let effects = self.plugins.run_hook(Hook::Start, &ctx);
+            self.apply_plugin_effects(effects, false);
+        }
+    }
+
+    /// Pick up new, changed and deleted plugins and edited settings.
+    pub(crate) fn reload_plugins(&mut self) {
+        let cfg = match SbPersistConfig::try_load() {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                self.set_status(format!(
+                    "plugins not reloaded, can't read the config: {}",
+                    e
+                ));
+                return;
+            }
+        };
+        let selected = self.selected_plugin_command();
+        self.load_plugins(&cfg);
+        self.plugins_panel.selected = selected
+            .and_then(|id| self.plugin_command_ids().iter().position(|i| *i == id))
+            .unwrap_or(0);
+        self.forget_previews();
+        let plugins = &self.plugins.plugins;
+        let failed: Vec<&str> = plugins
+            .iter()
+            .filter(|p| p.last_error.is_some())
+            .map(|p| p.source.name.as_str())
+            .collect();
+        let mut msg = format!("{} plugin(s) reloaded", plugins.len());
+        if !failed.is_empty() {
+            msg.push_str(&format!(", with errors: {}", failed.join(", ")));
+        }
+        self.set_status(msg);
+    }
+
+    /// Have previews made anew: the previewers changed.
+    fn forget_previews(&mut self) {
+        self.preview.cache.clear();
+        self.remember_preview_scroll();
+        self.preview.target_path = None;
+    }
+
     /// Fire `on_cd`/`on_select` hooks by diffing the active panel's dir and
     /// selection against the last observed values. Called once per event-loop
     /// iteration; there is no single choke point for directory changes, so a
@@ -30,6 +87,9 @@ impl App {
         let Some(prev_dir) = prev_dir else {
             return; // baseline tick
         };
+        if prev_selected != selected {
+            self.plugins.select_due = selected.map(|_| Instant::now() + SELECT_DEBOUNCE);
+        }
 
         self.plugins.hooks_running = true;
         if wants_cd && prev_dir != dir {
@@ -38,7 +98,13 @@ impl App {
             let effects = self.plugins.run_hook(Hook::Cd, &ctx);
             self.apply_plugin_effects(effects, false);
         }
-        if wants_select && prev_selected != selected && selected.is_some() {
+        if wants_select
+            && self
+                .plugins
+                .select_due
+                .take_if(|due| Instant::now() >= *due)
+                .is_some()
+        {
             let ctx = self.plugin_ctx();
             let effects = self.plugins.run_hook(Hook::Select, &ctx);
             self.apply_plugin_effects(effects, false);
@@ -87,28 +153,69 @@ impl App {
         self.mode = AppMode::Plugins;
     }
 
-    /// Name of the plugin on the selected Plugins-panel row.
-    pub(crate) fn selected_plugin_name(&self) -> Option<String> {
-        self.plugins
-            .plugins
-            .get(self.plugins_panel.selected)
-            .map(|p| p.source.name.clone())
+    /// The commands on the Plugins panel's rows: each plugin (its `entry()`,
+    /// if any), followed by its `commands`.
+    pub(crate) fn plugin_command_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        for p in &self.plugins.plugins {
+            let name = &p.source.name;
+            ids.push(name.clone());
+            ids.extend(p.commands.iter().map(|c| format!("{}/{}", name, c.name)));
+        }
+        ids
+    }
+
+    /// Id of the command on the selected Plugins-panel row.
+    pub(crate) fn selected_plugin_command(&self) -> Option<String> {
+        let mut ids = self.plugin_command_ids();
+        let row = self.plugins_panel.selected;
+        (row < ids.len()).then(|| ids.swap_remove(row))
+    }
+
+    /// Wait for the key to bind to the selected row's command, if it has one.
+    pub(crate) fn start_plugin_key_capture(&mut self) {
+        let Some(id) = self.selected_plugin_command() else {
+            return;
+        };
+        let has_no_entry = |p: &crate::plugin::LoadedPlugin| {
+            p.source.name == id && p.module.is_some() && !p.has_entry
+        };
+        if self.plugins.plugins.iter().any(has_no_entry) {
+            self.set_status(format!("{} has no command of its own to bind", id));
+        } else {
+            self.plugins_panel.key_capture = true;
+        }
     }
 
     /// Toggle the selected plugin on/off. Enabling (re)loads its script;
     /// disabling drops its bindings/previewers/hooks. Persisted immediately.
     pub(crate) fn toggle_selected_plugin(&mut self) {
-        let idx = self.plugins_panel.selected;
-        let Some(p) = self.plugins.plugins.get_mut(idx) else {
+        let Some(id) = self.selected_plugin_command() else {
             return;
         };
+        let plugin = id.split('/').next().unwrap_or(&id);
+        let plugins = &mut self.plugins.plugins;
+        let Some(idx) = plugins.iter().position(|p| p.source.name == plugin) else {
+            return;
+        };
+        let p = &mut plugins[idx];
         p.enabled = !p.enabled;
         let (name, enabled) = (p.source.name.clone(), p.enabled);
         if enabled {
             self.plugins.load_plugin(idx);
+        } else {
+            self.plugins.unload_plugin(idx);
         }
         self.plugins.rebuild_indexes();
-        let result = crate::util::config::SbPersistConfig::update(|cfg| {
+        self.plugins.reset_baseline();
+        self.forget_previews();
+        // The rows of its commands came or went.
+        self.plugins_panel.selected = self
+            .plugin_command_ids()
+            .iter()
+            .position(|i| *i == name)
+            .unwrap_or(0);
+        let result = SbPersistConfig::update(|cfg| {
             cfg.disabled_plugins.retain(|n| n != &name);
             if !enabled {
                 cfg.disabled_plugins.push(name.clone());
@@ -134,7 +241,7 @@ impl App {
             return;
         }
         let combo = KeyCombo::from_event(key);
-        let Some(name) = self.selected_plugin_name() else {
+        let Some(name) = self.selected_plugin_command() else {
             self.plugins_panel.key_capture = false;
             return;
         };
@@ -153,17 +260,13 @@ impl App {
             ));
             return;
         }
-        if let Some(other) = self
-            .plugins
-            .plugins
-            .iter()
-            .find(|p| p.source.name != name && p.bound_key == Some(combo))
-        {
-            self.set_status(format!(
+        if let Some(other) = self.plugins.key_conflict(combo, &name) {
+            let msg = format!(
                 "{} is already used by plugin \"{}\" — press another key (Esc cancels)",
                 combo.label(),
-                other.source.name
-            ));
+                other
+            );
+            self.set_status(msg);
             return;
         }
         self.plugins_panel.key_capture = false;
@@ -173,82 +276,65 @@ impl App {
 
     /// Remove the selected plugin's key binding.
     pub(crate) fn reset_selected_plugin_key(&mut self) {
-        let Some(name) = self.selected_plugin_name() else {
+        let Some(name) = self.selected_plugin_command() else {
             return;
         };
-        if self
-            .plugins
-            .plugins
-            .get(self.plugins_panel.selected)
-            .and_then(|p| p.bound_key)
-            .is_none()
-        {
+        if !self.plugins.setup.bindings.contains_key(&name) {
             return;
         }
         self.set_plugin_binding(&name, None);
         self.set_status(format!("{} key binding removed", name));
     }
 
-    /// Build the display rows for the Plugins panel.
+    /// Build the display rows for the Plugins panel, in the order of
+    /// [`Self::plugin_command_ids`].
     pub(crate) fn plugin_panel_rows(&self) -> Vec<crate::ui::panels::PluginRow> {
-        self.plugins
-            .plugins
-            .iter()
-            .map(|p| {
-                let (state, detail) = if let Some(err) = &p.last_error {
-                    ("error", err.clone())
-                } else if !p.enabled {
-                    ("off", "disabled (Space to enable)".to_string())
-                } else {
-                    let mut caps = Vec::new();
-                    if p.has_entry {
-                        caps.push("command".to_string());
-                    }
-                    if !p.preview_exts.is_empty() {
-                        caps.push(format!("previewer ({})", p.preview_exts.join(",")));
-                    }
-                    let mut hooks = Vec::new();
-                    for (on, name) in [
-                        (p.hooks.start, "start"),
-                        (p.hooks.cd, "cd"),
-                        (p.hooks.select, "select"),
-                        (p.hooks.quit, "quit"),
-                    ] {
-                        if on {
-                            hooks.push(name);
-                        }
-                    }
-                    if !hooks.is_empty() {
-                        caps.push(format!("hooks ({})", hooks.join(",")));
-                    }
-                    if caps.is_empty() {
-                        caps.push("no capabilities".to_string());
-                    }
-                    ("active", caps.join(", "))
+        let key = |id: &str| self.plugins.setup.bindings.get(id).map(|c| c.label());
+        let mut rows = Vec::new();
+        for p in &self.plugins.plugins {
+            let (state, detail) = if !p.enabled {
+                ("off", "disabled (Space to enable)".to_string())
+            } else if let Some(err) = &p.last_error {
+                ("error", err.clone())
+            } else {
+                let caps = plugin_capabilities(p);
+                let detail = match p.description.as_str() {
+                    "" => caps,
+                    text => format!("{} ({})", text, caps),
                 };
-                crate::ui::panels::PluginRow {
-                    name: p.source.name.clone(),
-                    key: p.bound_key.map(|c| c.label()),
-                    state,
-                    detail,
-                }
-            })
-            .collect()
+                ("active", detail)
+            };
+            rows.push(crate::ui::panels::PluginRow {
+                name: p.source.name.clone(),
+                key: key(&p.source.name),
+                state,
+                detail,
+            });
+            for command in &p.commands {
+                rows.push(crate::ui::panels::PluginRow {
+                    name: format!("  /{}", command.name),
+                    key: key(&format!("{}/{}", p.source.name, command.name)),
+                    state: "",
+                    detail: match command.desc.as_str() {
+                        "" => format!("command :{}/{}", p.source.name, command.name),
+                        desc => desc.to_string(),
+                    },
+                });
+            }
+        }
+        rows
     }
 
     /// Apply and persist a plugin key binding (removal stored as absence).
     fn set_plugin_binding(&mut self, name: &str, combo: Option<KeyCombo>) {
-        if let Some(p) = self
-            .plugins
-            .plugins
-            .iter_mut()
-            .find(|p| p.source.name == name)
-        {
-            p.bound_key = combo;
-        }
+        let bindings = &mut self.plugins.setup.bindings;
+        match combo {
+            Some(combo) => bindings.insert(name.to_string(), combo),
+            None => bindings.remove(name),
+        };
         self.plugins.rebuild_indexes();
         let name = name.to_string();
-        let result = crate::util::config::SbPersistConfig::update(|cfg| match combo {
+        let result = SbPersistConfig::update(|cfg| match combo {
             Some(c) => {
                 cfg.plugin_bindings
                     .insert(name.clone(), c.to_config_string());
@@ -261,4 +347,40 @@ impl App {
             self.set_status(format!("failed to save plugin bindings: {}", e));
         }
     }
+}
+
+/// What a plugin offers, for the Plugins panel.
+fn plugin_capabilities(p: &crate::plugin::LoadedPlugin) -> String {
+    let mut caps = Vec::new();
+    if p.has_entry {
+        caps.push("command".to_string());
+    }
+    if !p.commands.is_empty() {
+        caps.push(format!("{} named command(s)", p.commands.len()));
+    }
+    if !p.preview_exts.is_empty() || !p.preview_names.is_empty() {
+        let files: Vec<&str> = p
+            .preview_names
+            .iter()
+            .chain(&p.preview_exts)
+            .map(String::as_str)
+            .collect();
+        caps.push(format!("previewer ({})", files.join(",")));
+    }
+    let hooks: Vec<&str> = [
+        (p.hooks.start, "start"),
+        (p.hooks.cd, "cd"),
+        (p.hooks.select, "select"),
+        (p.hooks.quit, "quit"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    if !hooks.is_empty() {
+        caps.push(format!("hooks ({})", hooks.join(",")));
+    }
+    if caps.is_empty() {
+        caps.push("no capabilities".to_string());
+    }
+    caps.join(", ")
 }

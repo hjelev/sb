@@ -226,7 +226,7 @@ impl App {
 
     /// Record the current preview's scroll offset under its path (dropping
     /// the entry at the top, the default).
-    fn remember_preview_scroll(&mut self) {
+    pub(crate) fn remember_preview_scroll(&mut self) {
         // Positions are only worth keeping for content the user scrolled;
         // the map is bounded so a long session can't grow it without limit.
         const MAX_REMEMBERED: usize = 1024;

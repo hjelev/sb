@@ -30,7 +30,7 @@ pub(crate) fn handle_browsing_key(
         KeyCode::F(4) => return dispatch_action(terminal, app, Action::Edit),
         KeyCode::Delete => return dispatch_action(terminal, app, Action::Delete),
         KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            return run_plugin_entry(terminal, app, "git-commit");
+            return run_plugin_entry(terminal, app, "git-commit", Vec::new());
         }
         KeyCode::Tab => {
             if app.is_dual_panel_mode() {
@@ -152,24 +152,26 @@ pub(crate) fn handle_browsing_key(
             // structural keys above always win by construction.
             let combo = crate::util::keymap::KeyCombo::from_event(key);
             if let Some(name) = app.plugins.resolve_key(combo).map(str::to_string) {
-                return run_plugin_entry(terminal, app, &name);
+                return run_plugin_entry(terminal, app, &name, Vec::new());
             }
         }
     }
     Ok(KeyDispatchOutcome::Ok)
 }
 
-/// Run a plugin's `entry()` and apply its effects. TUI-suspending effects
+/// Run a plugin's `entry()`, or the command `<plugin>/<command>`, and apply its effects. TUI-suspending effects
 /// (`sb.run`/`sb.edit`/`sb.view`) execute here, where the terminal handle is
 /// in scope. Errors surface in the status line, never as failures.
 pub(crate) fn run_plugin_entry(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
     name: &str,
+    args: Vec<String>,
 ) -> io::Result<KeyDispatchOutcome> {
     use crate::plugin::PluginEffect;
 
-    let ctx = app.plugin_ctx();
+    let mut ctx = app.plugin_ctx();
+    ctx.args = args;
     let result = app.plugins.run_entry(name, &ctx);
     if app.plugins.take_terminal_dirty() {
         terminal.clear()?;

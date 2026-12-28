@@ -1133,7 +1133,7 @@ pub struct PluginRow {
     pub name: String,
     /// Label of the bound key, if any.
     pub key: Option<String>,
-    /// `active` / `off` / `error`.
+    /// `active` / `off` / `error`; empty for one of a plugin's commands.
     pub state: &'static str,
     /// Capabilities summary, or the load/run error for `error` rows.
     pub detail: String,
@@ -1192,7 +1192,11 @@ pub fn render_plugins_overlay(
             row.key.clone().unwrap_or_else(|| "-".to_string())
         };
         let name_padded = format!("{:<width$}", row.name, width = name_w);
-        let base_text = format!(" {}   {:<26} [{}]", name_padded, key_text, row.state);
+        let state = match row.state {
+            "" => String::new(),
+            state => format!("[{}]", state),
+        };
+        let base_text = format!(" {}   {:<26} {}", name_padded, key_text, state);
         let row_text = if is_selected && pl_row_inner_w > UnicodeWidthStr::width(base_text.as_str())
         {
             format!(
@@ -1285,6 +1289,7 @@ pub fn render_plugins_overlay(
         ("Space", "on/off"),
         ("b", "bind key"),
         ("Bksp", "unbind"),
+        ("r", "reload"),
         ("←→", "integrations"),
         ("Esc", "close"),
     ];

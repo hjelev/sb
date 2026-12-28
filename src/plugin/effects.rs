@@ -17,20 +17,28 @@ impl App {
         let cwd = self.active_panel_dir();
         let selected = self.active_selected_entry_path();
         let panel = self.active_panel_state();
-        let mut files: Vec<PathBuf> = panel.marked_entries().map(|e| e.path()).collect();
-        if files.is_empty()
-            && let Some(sel) = &selected
-        {
-            files.push(sel.clone());
-        }
+        // As listed, without asking a possibly slow file system again.
+        let selected_type = panel
+            .entries
+            .get(panel.selected_index)
+            .and_then(|e| e.file_type().ok())
+            .map(super::api::type_name);
+        let other_cwd = self.is_dual_panel_mode().then(|| match self.active_side() {
+            DualPanelSide::Left => self.right.dir.clone(),
+            DualPanelSide::Right => self.left.dir.clone(),
+        });
         PluginCtx {
             cwd,
             selected,
-            files,
+            selected_type,
+            marked: panel.marked_entries().map(|e| e.path()).collect(),
+            files: panel.marked_or_cursor_paths(),
             panel: match self.active_side() {
                 DualPanelSide::Left => "left",
                 DualPanelSide::Right => "right",
             },
+            other_cwd,
+            args: Vec::new(),
             prev_dir: None,
         }
     }

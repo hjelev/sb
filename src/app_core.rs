@@ -93,8 +93,9 @@ impl App {
         if persist.folder_size_enabled {
             app.set_folder_size_enabled(true);
         }
-        // Load Lua plugins and fire their on_start hooks. Load/hook errors
-        // are recorded per-plugin and surfaced in the Plugins panel.
+        // Load Lua plugins and fire their on_start hooks. Errors are
+        // recorded per plugin and shown in the Plugins panel, those of hooks
+        // also in the status line.
         let plugins_dir = plugin::discovery::plugins_dir();
         // With an unreadable config we don't know which plugins were already
         // seeded (or deleted by the user), so leave the directory alone.
@@ -103,19 +104,11 @@ impl App {
         {
             let _ = persist.save();
         }
-        let sources = plugin::discovery::discover(&plugins_dir);
-        if !sources.is_empty() {
-            app.plugins = plugin::runtime::PluginRuntime::init(
-                sources,
-                &persist.disabled_plugins,
-                &persist.plugin_bindings,
-            );
-            if app.plugins.wants_hook(plugin::runtime::Hook::Start) {
-                let ctx = app.plugin_ctx();
-                let effects = app.plugins.run_hook(plugin::runtime::Hook::Start, &ctx);
-                app.apply_plugin_effects(effects, false);
-            }
+        plugin::discovery::update_bundled_plugins(&plugins_dir);
+        if config_error.is_none() {
+            plugin::discovery::write_type_stubs(&crate::util::config::config_dir());
         }
+        app.load_plugins(&persist);
         if let Some(e) = config_error {
             app.set_status(format!(
                 "config not loaded, settings won't be saved: {e} ({})",

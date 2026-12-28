@@ -6,6 +6,8 @@
 
 local M = {}
 
+M.description = "Logs the directories you visit"
+
 local function log(line)
     local f = io.open(sb.data_dir() .. "/log", "a")
     if f then

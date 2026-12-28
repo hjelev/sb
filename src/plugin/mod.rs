@@ -4,14 +4,21 @@
 //! flat `<name>.lua` (the directory form shadows the flat form). Each script
 //! must return a module table; the fields sbrs inspects are:
 //!
+//! - `description` — a line for the Plugins panel.
 //! - `entry(ctx)` — a key-bindable command (bound via `plugin_key_<name>`
-//!   config lines or run with `;` + `:<name>`).
-//! - `peek(ctx)` + `preview = { exts = {...} }` — a custom previewer for the
-//!   listed extensions (`"*"` matches any file, tried after exact matches).
+//!   config lines or run with `;` + `:<name> <args>`).
+//! - `commands` — more of them by name, each a function or
+//!   `{ desc = "...", run = function }`; their id is `<name>/<command>`.
+//! - `peek(ctx)` + `preview = { exts = {...}, names = {...} }` — a custom
+//!   previewer for the listed extensions and file names (`"*"` as extension
+//!   matches any file, tried after exact matches).
 //! - `setup()` — optional one-time init at load (main thread only; not
 //!   re-run in preview workers).
 //! - `on_start(ctx)` / `on_cd(ctx)` / `on_select(ctx)` / `on_quit(ctx)` —
 //!   event hooks.
+//!
+//! Each plugin has its own Lua state, so globals and `require`d modules of one
+//! can't get in the way of another.
 //!
 //! Calls into Lua never borrow `App`: each call receives a read-only context
 //! snapshot plus an `sb` API table whose functions queue [`PluginEffect`]s,
@@ -27,9 +34,8 @@ pub(crate) mod preview;
 pub(crate) mod prompt;
 pub(crate) mod runtime;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-
-use crate::util::keymap::KeyCombo;
 
 /// A plugin script discovered on disk, before loading.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,16 +61,50 @@ pub(crate) struct LoadedPlugin {
     pub source: PluginSource,
     /// Mirrors the persisted `disabled_plugins` list (default: enabled).
     pub enabled: bool,
+    /// The script's `description`, or empty.
+    pub description: String,
     pub has_entry: bool,
+    /// From `M.commands`, sorted by name.
+    pub commands: Vec<PluginCommand>,
     /// Lowercased extensions from `M.preview.exts`; `"*"` = catch-all.
     pub preview_exts: Vec<String>,
+    /// Lowercased file name patterns from `M.preview.names`.
+    pub preview_names: Vec<String>,
     pub hooks: PluginHooks,
-    /// Registry handle to the module table returned by `main.lua`.
+    /// The plugin's own Lua state and module table.
     /// `None` when disabled or the load failed (see `last_error`).
-    pub module_key: Option<mlua::RegistryKey>,
+    pub module: Option<std::rc::Rc<runtime::PluginLua>>,
     pub last_error: Option<String>,
-    /// Key bound to `entry()`, from `plugin_key_<name>` config lines.
-    pub bound_key: Option<KeyCombo>,
+    /// The function `last_error` comes from; its next success clears it.
+    pub error_from: String,
+}
+
+/// One of a plugin's `commands`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PluginCommand {
+    pub name: String,
+    pub desc: String,
+}
+
+impl LoadedPlugin {
+    /// Note how a call of the plugin's function `from` went. Returns whether
+    /// it failed in a way that isn't shown yet.
+    pub fn record<T>(&mut self, from: &str, result: &Result<T, String>) -> bool {
+        match result {
+            Ok(_) => {
+                if self.error_from == from {
+                    self.last_error = None;
+                }
+                false
+            }
+            Err(msg) => {
+                let is_new = self.last_error.as_ref() != Some(msg);
+                self.last_error = Some(msg.clone());
+                self.error_from = from.to_string();
+                is_new
+            }
+        }
+    }
 }
 
 /// Side-effects a plugin call may request via the `sb` API; drained and
@@ -115,6 +155,10 @@ pub(crate) struct PreviewerReg {
     pub plugin: String,
     pub script: PathBuf,
     pub exts: Vec<String>,
+    /// Lowercased file name patterns; `*` matches any text.
+    pub names: Vec<String>,
+    /// The plugin's settings (see [`runtime::Setup::settings`]).
+    pub settings: HashMap<String, String>,
 }
 
 /// Read-only snapshot of app state passed into `entry()` and hooks.
@@ -122,10 +166,18 @@ pub(crate) struct PreviewerReg {
 pub(crate) struct PluginCtx {
     pub cwd: PathBuf,
     pub selected: Option<PathBuf>,
+    /// `"file"`, `"dir"`, `"link"` or `"other"`.
+    pub selected_type: Option<&'static str>,
+    /// Marked entry paths only.
+    pub marked: Vec<PathBuf>,
     /// Marked entry paths, or the selected path when nothing is marked.
     pub files: Vec<PathBuf>,
     /// `"left"` or `"right"`.
     pub panel: &'static str,
+    /// Directory of the inactive panel in dual-panel mode.
+    pub other_cwd: Option<PathBuf>,
+    /// What was typed after the command's name.
+    pub args: Vec<String>,
     /// Previous directory (for `on_cd`).
     pub prev_dir: Option<PathBuf>,
 }

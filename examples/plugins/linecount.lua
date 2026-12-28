@@ -7,6 +7,8 @@
 
 local M = {}
 
+M.description = "Previews .txt and .log files with line numbers"
+
 M.preview = { exts = { "txt", "log" } }
 
 function M.peek(ctx)
