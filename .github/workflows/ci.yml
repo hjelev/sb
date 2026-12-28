@@ -32,7 +32,9 @@ jobs:
 
   # Releases are built for macOS too.
   macos:
-    runs-on: macos-latest
+    # Not macos-latest: GitHub often has no arm64 runner free and gives up after
+    # 15 minutes, which fails the run.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v6
         with:
