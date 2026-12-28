@@ -514,7 +514,7 @@ fn copy_contents(
     loop {
         check_cancel(cancel)?;
         let n = match input.read(buffer) {
-            Ok(0) => return Ok(()),
+            Ok(0) => return check_written(output),
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
@@ -522,6 +522,25 @@ fn copy_contents(
         output.write_all(&buffer[..n])?;
         on_chunk(n as u64);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes [`check_written`] fail as on a server whose disk is full.
+    static LATE_WRITE_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fail if data written to `file` could not be stored. Network mounts (sshfs,
+/// NFS) may only report that when the file is closed, which dropping a [`File`]
+/// ignores. Closing a duplicate reports it too, and unlike `fsync` doesn't make
+/// local disks slow.
+pub fn check_written(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if LATE_WRITE_ERROR.get() {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    let fd = file.try_clone()?.into_raw_fd();
+    check_rc(unsafe { libc::close(fd) }).map(|_| ())
 }
 
 #[cfg(unix)]
@@ -742,6 +761,27 @@ mod tests {
                 .kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn late_write_errors_fail_the_copy_and_leave_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::write(&src, "text").unwrap();
+        for mut can_rename in [true, false] {
+            let mut copy = || {
+                let go = AtomicBool::new(false);
+                copy_file(&src, &dst, &mut [0; 3], &mut can_rename, &go, &mut |_| {})
+            };
+            LATE_WRITE_ERROR.set(true);
+            let result = copy();
+            LATE_WRITE_ERROR.set(false);
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            // Neither the target nor a temp file.
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+            copy().unwrap();
+            fs::remove_file(&dst).unwrap();
+        }
     }
 
     #[test]

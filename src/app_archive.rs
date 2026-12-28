@@ -1,6 +1,8 @@
 use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use std::{
+    ffi::{OsStr, OsString},
     fs, io,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -18,6 +20,23 @@ use crossterm::{
 use crate::util::command::{CommandBuilder, JobOptions, run_captured, run_job};
 use crate::util::fsops::rename_noreplace;
 use crate::{App, AppMode, ArchiveKind, ArchiveMount, ArchiveProgressMsg};
+
+/// `archive` as an argument for `unzip`, which takes a file name as a wildcard
+/// pattern: `a[1].zip` would open `a1.zip`. It takes the folder literally.
+pub(crate) fn unzip_archive_arg(archive: &Path) -> OsString {
+    let name = archive.file_name().unwrap_or_default().as_bytes();
+    let mut pattern = Vec::with_capacity(name.len());
+    for &byte in name {
+        match byte {
+            b'[' | b'*' | b'?' => pattern.extend([b'[', byte, b']']),
+            b'\\' => pattern.extend(br"[\\]"),
+            _ => pattern.push(byte),
+        }
+    }
+    archive
+        .with_file_name(OsStr::from_bytes(&pattern))
+        .into_os_string()
+}
 
 impl App {
     pub(crate) fn create_archive_mount_path(&self) -> io::Result<PathBuf> {
@@ -88,7 +107,7 @@ impl App {
                 if self.integration_enabled("zip") && Self::integration_probe("unzip").0 =>
             {
                 let mut c = Command::new("unzip");
-                c.arg("-l").arg(archive_path);
+                c.arg("-l").arg(unzip_archive_arg(archive_path));
                 c
             }
             Some(ArchiveKind::Tar) if self.integration_active("tar") => {
@@ -325,7 +344,10 @@ impl App {
         let mut cmd = match Self::archive_kind(archive) {
             Some(ArchiveKind::Zip) => {
                 let mut c = Command::new("unzip");
-                c.arg("-q").arg(archive).arg("-d").arg(out_dir);
+                c.arg("-q")
+                    .arg(unzip_archive_arg(archive))
+                    .arg("-d")
+                    .arg(out_dir);
                 c
             }
             Some(ArchiveKind::Tar) => {
@@ -704,6 +726,45 @@ mod tests {
         // A tool that is already done when asked to stop has succeeded.
         if extract("a.tar", true).is_err() {
             assert_eq!(entries(), before);
+        }
+    }
+
+    #[test]
+    fn unzip_opens_the_archive_of_exactly_that_name() {
+        let has = |tool: &str| {
+            let out = Command::new(tool).arg("-v").output();
+            out.is_ok_and(|o| o.status.success())
+        };
+        if !has("zip") || !has("unzip") {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        // Brackets in the folder's name must not be escaped.
+        let dir = tmp.path().join("d[1]");
+        fs::create_dir(&dir).unwrap();
+        let archives = [
+            "a[1].zip",
+            "a1.zip",
+            "b*.zip",
+            "bb.zip",
+            "c?.zip",
+            "cc.zip",
+            r"d\e.zip",
+            r"f\[1].zip",
+        ];
+        for name in archives {
+            // Each holds its own name. zip gets a plain one: it has rules too.
+            fs::write(dir.join("f"), name).unwrap();
+            let mut zip = Command::new("zip");
+            zip.args(["-q", "tmp.zip", "f"]).current_dir(&dir);
+            assert!(zip.status().unwrap().success());
+            fs::rename(dir.join("tmp.zip"), dir.join(name)).unwrap();
+        }
+        for name in archives {
+            let out = tempfile::tempdir().unwrap();
+            let go = AtomicBool::new(false);
+            App::extract_archive(&dir.join(name), &out.path().to_path_buf(), &go).unwrap();
+            assert_eq!(fs::read_to_string(out.path().join("f")).unwrap(), name);
         }
     }
 

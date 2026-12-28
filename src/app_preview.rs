@@ -1075,7 +1075,9 @@ impl App {
         if let Some(kind) = App::archive_kind(&path) {
             let listed = match kind {
                 crate::ArchiveKind::Zip if use_zip_list => App::capture_preview_tool(
-                    Command::new("unzip").arg("-l").arg(&path),
+                    Command::new("unzip")
+                        .arg("-l")
+                        .arg(crate::app_archive::unzip_archive_arg(&path)),
                     220,
                     cancel,
                 ),

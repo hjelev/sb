@@ -1,10 +1,12 @@
 use std::{
     collections::{HashMap, HashSet},
-    env, fs, io,
+    env, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
 use crate::util::background::{drain_channel, spawn_worker};
+use crate::util::fsops::check_written;
 use crate::util::tui::{self, ResumeMode};
 use crate::{App, AppMode, NotesLoadMsg};
 
@@ -189,11 +191,7 @@ impl App {
         Ok(names)
     }
 
-    pub(crate) fn write_notes_map(
-        dir: &Path,
-        notes: &HashMap<String, String>,
-        scan_id: u64,
-    ) -> io::Result<()> {
+    pub(crate) fn write_notes_map(dir: &Path, notes: &HashMap<String, String>) -> io::Result<()> {
         let notes_path = Self::notes_file_path(dir);
         if notes.is_empty() {
             return match fs::remove_file(&notes_path) {
@@ -215,9 +213,25 @@ impl App {
         }
         let mut payload = lines.join("\n");
         payload.push('\n');
-        let tmp_path = dir.join(format!(".sb.tmp.{}", scan_id));
-        fs::write(&tmp_path, &payload)?;
-        fs::rename(&tmp_path, &notes_path)?;
+        // A new file of a random name: a link planted in the folder under a name
+        // known beforehand would have its target overwritten.
+        let mut tmp = tempfile::Builder::new();
+        tmp.prefix(".sb.tmp.");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Less the umask, as for any new file.
+            tmp.permissions(fs::Permissions::from_mode(0o666));
+        }
+        let mut tmp = tmp.tempfile_in(dir)?;
+        if let Ok(old) = fs::symlink_metadata(&notes_path)
+            && old.is_file()
+        {
+            let _ = fs::set_permissions(tmp.path(), old.permissions());
+        }
+        tmp.write_all(payload.as_bytes())?;
+        check_written(tmp.as_file())?;
+        tmp.persist(&notes_path).map_err(|e| e.error)?;
         Ok(())
     }
 
@@ -229,7 +243,6 @@ impl App {
         dir: &Path,
         targets: &[String],
         note: &str,
-        scan_id: u64,
     ) -> io::Result<HashMap<String, String>> {
         let mut notes = Self::load_notes_map_for_dir(dir)?;
         let existing = Self::entry_names_in_dir(dir)?;
@@ -237,7 +250,7 @@ impl App {
             notes.insert(target.clone(), note.to_string());
         }
         notes.retain(|name, n| existing.contains(name) && !n.trim().is_empty());
-        Self::write_notes_map(dir, &notes, scan_id)?;
+        Self::write_notes_map(dir, &notes)?;
         Ok(notes)
     }
 
@@ -257,11 +270,11 @@ impl App {
         };
         let mut notes = Self::load_notes_map_for_dir(new_dir)?;
         notes.insert(new_name, note);
-        Self::write_notes_map(new_dir, &notes, 0)?;
+        Self::write_notes_map(new_dir, &notes)?;
         // Read again: both may be the same folder, even under different paths.
         let mut notes = Self::load_notes_map_for_dir(old_dir)?;
         notes.remove(&old_name);
-        Self::write_notes_map(old_dir, &notes, 0)?;
+        Self::write_notes_map(old_dir, &notes)?;
         Ok(true)
     }
 
@@ -297,7 +310,7 @@ impl App {
         }
         // Where notes arrive first: a failure then can't lose any.
         for dir in gaining.iter().chain(losing.difference(&gaining)) {
-            Self::write_notes_map(dir, &dirs[dir], 0)?;
+            Self::write_notes_map(dir, &dirs[dir])?;
         }
         Ok(!gaining.is_empty())
     }
@@ -394,12 +407,7 @@ impl App {
 
         // Also discards any load still in flight: it may predate this save.
         self.notes.scan_id = self.notes.scan_id.wrapping_add(1);
-        let save_result = Self::update_notes_in_dir(
-            &edit_dir,
-            &self.notes.edit_targets,
-            &note,
-            self.notes.scan_id,
-        );
+        let save_result = Self::update_notes_in_dir(&edit_dir, &self.notes.edit_targets, &note);
 
         match save_result {
             Ok(saved) => {
@@ -475,7 +483,7 @@ mod tests {
     use super::*;
 
     fn set(dir: &Path, name: &str, note: &str) -> io::Result<HashMap<String, String>> {
-        App::update_notes_in_dir(dir, &[name.to_string()], note, 1)
+        App::update_notes_in_dir(dir, &[name.to_string()], note)
     }
 
     #[test]
@@ -494,6 +502,32 @@ mod tests {
         set(tmp.path(), "a", " ").unwrap();
         set(tmp.path(), "b", "").unwrap();
         assert!(!tmp.path().join(".sb").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_notes_ignores_planted_links_and_keeps_the_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, outside) = (tmp.path().join("cloned"), tmp.path().join("outside"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(&outside, "important").unwrap();
+        fs::write(dir.join("a"), "").unwrap();
+        // The names used up to 0.14.2.
+        for n in 0..3 {
+            symlink(&outside, dir.join(format!(".sb.tmp.{n}"))).unwrap();
+        }
+        set(&dir, "a", "one").unwrap();
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "important");
+        let saved = || fs::symlink_metadata(dir.join(".sb")).unwrap();
+        assert!(saved().is_file());
+
+        fs::set_permissions(dir.join(".sb"), fs::Permissions::from_mode(0o640)).unwrap();
+        set(&dir, "a", "two").unwrap();
+        assert_eq!(saved().permissions().mode() & 0o777, 0o640);
+        assert_eq!(App::load_notes_map_for_dir(&dir).unwrap()["a"], "two");
+        // a, .sb and the three links: no temp file stays behind.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
     }
 
     #[test]

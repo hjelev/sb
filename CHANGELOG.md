@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Moving a file to a network mount no longer deletes the original when the server fails to store the end of it, e.g. because its disk is full. Such copies are now reported as failed, too.
+- Extracting or previewing a zip file with `[`, `*` or `?` in its name no longer opens another one that matches it as a pattern (`a1.zip` for `a[1].zip`).
+- Saving a note no longer overwrites the target of a link planted in the folder under the name of sb's temp file, and keeps the permissions of the `.sb` file.
+
 ## [0.14.2] - 2026-12-26
 
 ### Added
