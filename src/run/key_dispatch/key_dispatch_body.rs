@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_plugin_dialog::DialogKey;
 use crate::ui::theme;
 use crate::util::list::{cursor_down, cursor_up};
 use crate::util::tui::{self, ResumeMode};
@@ -763,6 +764,20 @@ pub(crate) fn handle_app_key_event_body(
                 return Ok(KeyDispatchOutcome::Quit);
             }
         }
+        AppMode::PluginDialog => match app.plugin_dialog_key(key) {
+            DialogKey::Answer {
+                token,
+                plugin,
+                answer,
+            } => {
+                let result = app.plugins.answer(token, answer);
+                finish_plugin_step(terminal, app, &plugin, result, false)?;
+            }
+            DialogKey::Text => {
+                handle_text_input_key(app, key);
+            }
+            DialogKey::Ignored => {}
+        },
         AppMode::PasteConflict => {
             app.handle_paste_conflict_key(key.code);
         }

@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use mlua::{Lua, LuaSerdeExt, Table, Value};
+use mlua::{FromLuaMulti, Lua, LuaSerdeExt, MultiValue, Table, Thread, Value};
 
-use super::{PluginCtx, PluginEffect};
+use super::{Dialog, PluginCtx, PluginEffect, Wait};
 
 /// What `sb.spawn` runs: a string goes to `sh -c`, a list is run as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,18 +22,21 @@ pub(crate) enum SpawnCmd {
 }
 
 impl SpawnCmd {
-    fn from_lua(value: Value) -> mlua::Result<Self> {
+    /// `function` is for error messages.
+    fn from_lua(function: &str, value: Value) -> mlua::Result<Self> {
         match value {
             Value::String(s) => Ok(Self::Shell(s.to_str()?.to_string())),
             Value::Table(t) => {
                 let argv = t.sequence_values().collect::<mlua::Result<Vec<String>>>()?;
                 if argv.is_empty() {
-                    return Err(mlua::Error::runtime("sb.spawn: the command list is empty"));
+                    return Err(mlua::Error::runtime(format!(
+                        "sb.{function}: the command list is empty"
+                    )));
                 }
                 Ok(Self::Argv(argv))
             }
             other => Err(mlua::Error::runtime(format!(
-                "sb.spawn: expected a string or a list, got {}",
+                "sb.{function}: expected a string or a list, got {}",
                 other.type_name()
             ))),
         }
@@ -72,7 +75,8 @@ pub(crate) enum CallKind {
     Loading,
     /// A hook or an `sb.spawn` callback: no prompts.
     Background,
-    /// `entry()`, where a real terminal handle is in scope: everything.
+    /// `entry()` and other commands, which run as a coroutine and where a real
+    /// terminal handle is in scope: everything.
     Entry,
 }
 
@@ -83,6 +87,10 @@ pub(crate) struct ApiState {
     pub kind: Cell<CallKind>,
     pub effects: RefCell<Vec<PluginEffect>>,
     pub spawns: RefCell<Vec<SpawnReq>>,
+    /// The coroutine of the command now running.
+    pub thread: RefCell<Option<mlua::Thread>>,
+    /// What the command waits for, if it paused.
+    pub asked: RefCell<Option<Wait>>,
     /// Set when a prompt suspended the TUI: the screen needs a clear.
     pub terminal_dirty: Cell<bool>,
 }
@@ -209,6 +217,63 @@ fn setting(lua: &Lua, value: Option<&String>, default: Value) -> mlua::Result<Va
     })
 }
 
+/// The functions that pause a command. `ask` notes what for.
+const PAUSING: &str = r#"
+local ask = ...
+local running, may_pause, yield = coroutine.running, coroutine.isyieldable, coroutine.yield
+local function pausing(name)
+    return function(...)
+        ask(name, (running()), may_pause(), ...)
+        return yield()
+    end
+end
+local pick = pausing("pick")
+return {
+    confirm = pausing("confirm"),
+    input = pausing("input"),
+    exec = pausing("exec"),
+    pick = function(title, items)
+        local index = pick(title, items)
+        if index then return items[index], index end
+    end,
+}
+"#;
+
+/// Check the arguments of a function in [`PAUSING`].
+fn parse_wait(lua: &Lua, name: &str, args: MultiValue) -> mlua::Result<Wait> {
+    Ok(match name {
+        "exec" => Wait::Exec(SpawnCmd::from_lua(
+            "exec",
+            Value::from_lua_multi(args, lua)?,
+        )?),
+        "confirm" => Wait::Dialog(Dialog::Confirm {
+            prompt: String::from_lua_multi(args, lua)?,
+        }),
+        "input" => {
+            let (prompt, prefill) = <(String, Option<String>)>::from_lua_multi(args, lua)?;
+            Wait::Dialog(Dialog::Input {
+                prompt,
+                prefill: prefill.unwrap_or_default(),
+            })
+        }
+        _ => {
+            let (title, list) = <(String, Table)>::from_lua_multi(args, lua)?;
+            let label = |item: Value| match &item {
+                Value::Table(t) => t.get::<String>("label"),
+                _ => <String as mlua::FromLua>::from_lua(item, lua),
+            };
+            let items = list
+                .sequence_values::<Value>()
+                .map(|item| label(item?))
+                .collect::<mlua::Result<Vec<String>>>()?;
+            if items.is_empty() {
+                return Err(mlua::Error::runtime("sb.pick: the list is empty"));
+            }
+            Wait::Dialog(Dialog::Pick { title, items })
+        }
+    })
+}
+
 /// Build the full `sb` table for the main-thread Lua of one plugin.
 pub(crate) fn build_sb_table(
     lua: &Lua,
@@ -269,7 +334,7 @@ pub(crate) fn build_sb_table(
         lua.create_function(
             move |_, (cmd, callback, opts): (Value, Option<mlua::Function>, Option<Table>)| {
                 st.require_loaded("spawn")?;
-                let cmd = SpawnCmd::from_lua(cmd)?;
+                let cmd = SpawnCmd::from_lua("spawn", cmd)?;
                 let id = match opts {
                     Some(opts) => opts.get("id")?,
                     None => None,
@@ -280,29 +345,27 @@ pub(crate) fn build_sb_table(
         )?,
     )?;
 
+    // Rust functions can't pause a coroutine, so a bit of Lua does.
     let st = Rc::clone(state);
-    t.set(
-        "confirm",
-        lua.create_function(move |_, prompt: String| -> mlua::Result<bool> {
-            st.require_entry("confirm")?;
-            let r = super::prompt::confirm(&prompt).map_err(mlua::Error::runtime)?;
-            st.terminal_dirty.set(true);
-            Ok(r)
-        })?,
+    let ask = lua.create_function(
+        move |lua, (name, thread, may_pause, args): (String, Thread, bool, MultiValue)| {
+            st.require_entry(&name)?;
+            if !may_pause || st.thread.borrow().as_ref() != Some(&thread) {
+                return Err(mlua::Error::runtime(format!(
+                    "sb.{name} can't be used here: not in a coroutine of your own, \
+                     nor in a function called by table.sort or string.gsub"
+                )));
+            }
+            let wait = parse_wait(lua, &name, args)?;
+            *st.asked.borrow_mut() = Some(wait);
+            Ok(())
+        },
     )?;
-    let st = Rc::clone(state);
-    t.set(
-        "input",
-        lua.create_function(
-            move |_, (prompt, prefill): (String, Option<String>)| -> mlua::Result<Option<String>> {
-                st.require_entry("input")?;
-                let r = super::prompt::input(&prompt, prefill.as_deref())
-                    .map_err(mlua::Error::runtime)?;
-                st.terminal_dirty.set(true);
-                Ok(r)
-            },
-        )?,
-    )?;
+    let functions: Table = lua.load(PAUSING).set_name("=sb").call(ask)?;
+    for pair in functions.pairs::<String, mlua::Function>() {
+        let (name, function) = pair?;
+        t.set(name, function)?;
+    }
     let st = Rc::clone(state);
     t.set(
         "confirm_shell",
@@ -344,6 +407,8 @@ pub(crate) fn build_sb_preview_table(
         "spawn",
         "confirm",
         "input",
+        "pick",
+        "exec",
         "confirm_shell",
     ] {
         t.set(

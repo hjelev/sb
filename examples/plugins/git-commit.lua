@@ -2,8 +2,9 @@
 -- (dirty-check -> diff/status + confirm -> AI-assisted commit message ->
 -- commit+push with rebase-retry -> optional tag+push) as an external
 -- plugin, using sb.confirm_shell/sb.confirm/sb.input for the interactive
--- steps and a single sb.run for the actual git work so it plays out in one
--- continuous live terminal view. sb.confirm_shell renders the diff via
+-- steps, sb.exec for what runs in the background while sb stays usable, and a
+-- single sb.run for the actual git work so it plays out in one continuous
+-- live terminal view. sb.confirm_shell renders the diff via
 -- delta when it's on PATH, falling back to plain colored diff otherwise.
 --
 -- AI commit messages reuse whatever provider/model/API key/auto-commit
@@ -35,20 +36,14 @@ local AI_PROVIDERS = {
     },
 }
 
-local function shq(s)
-    return "'" .. s:gsub("'", "'\\''") .. "'"
+-- Runs git in `dir` in the background. Returns its output and exit code.
+local function git(dir, ...)
+    local r = sb.exec({ "git", "-C", dir, ... })
+    return r.stdout, r.status
 end
 
-local function shell(cmd)
-    local h = io.popen(cmd .. " 2>&1")
-    if not h then return "", 1 end
-    local out = h:read("*a") or ""
-    local ok = h:close()
-    return out, ok and 0 or 1
-end
-
-local function git(dir, args)
-    return shell("git -C " .. shq(dir) .. " " .. args)
+local function installed(tool)
+    return sb.exec("command -v " .. tool).status == 0
 end
 
 -- Mirrors sb's own config lookup (src/util/config.rs): $XDG_CONFIG_HOME/sb
@@ -61,18 +56,18 @@ local function config_path()
     return base .. "/sb/config"
 end
 
--- Reads the same ai_provider/ai_model/ai_api_key_<provider>/ai_auto_commit
+-- Reads the same ai_provider/ai_model_<provider>/ai_api_key_<provider>/ai_auto_commit
 -- lines the built-in workflow persists from the Settings panel.
 local function read_ai_config()
-    local cfg = { provider = "groq", model = "", api_keys = {}, auto_commit = false }
+    local cfg = { provider = "groq", models = {}, api_keys = {}, auto_commit = false }
     local f = io.open(config_path(), "r")
     if not f then return cfg end
     for line in f:lines() do
         local k, v = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
         if k == "ai_provider" and v and v ~= "" then
             cfg.provider = v
-        elseif k == "ai_model" then
-            cfg.model = v or ""
+        elseif k and k:match("^ai_model_") then
+            cfg.models[k:sub(#"ai_model_" + 1)] = v
         elseif k == "ai_auto_commit" then
             cfg.auto_commit = (v == "true")
         elseif k and k:match("^ai_api_key_") then
@@ -106,7 +101,7 @@ end
 -- chat-completions endpoint, same prompt/shape as the built-in workflow.
 -- Returns the message, or nil + a reason to show the user.
 local function ai_generate_commit_message(dir, cfg)
-    if os.execute("command -v curl >/dev/null 2>&1") ~= true then
+    if not installed("curl") then
         return nil, "curl not found"
     end
     local provider = AI_PROVIDERS[cfg.provider] or AI_PROVIDERS.groq
@@ -117,10 +112,13 @@ local function ai_generate_commit_message(dir, cfg)
     if not api_key or api_key == "" then
         return nil, "no API key (set in Settings or export " .. provider.env_var .. ")"
     end
-    local model = (cfg.model ~= "" and cfg.model) or provider.default_model
+    local model = cfg.models[cfg.provider]
+    if not model or model == "" then
+        model = provider.default_model
+    end
 
-    local diff = git(dir, "diff HEAD")
-    local untracked = (git(dir, "ls-files --others --exclude-standard"):gsub("%s+$", ""))
+    local diff = git(dir, "diff", "HEAD")
+    local untracked = (git(dir, "ls-files", "--others", "--exclude-standard"):gsub("%s+$", ""))
     if untracked ~= "" then
         diff = diff .. "\n\n# Untracked files:\n"
         for name in untracked:gmatch("[^\n]+") do
@@ -158,14 +156,21 @@ local function ai_generate_commit_message(dir, cfg)
     local cf = io.open(curlcfg, "w")
     cf:write('header = "Content-Type: application/json"\n')
     cf:write('header = "Authorization: Bearer ' .. api_key:gsub('"', '\\"') .. '"\n')
-    cf:write('data-binary = "@' .. bodyfile .. '"\n')
+    cf:write('data-binary = "@/dev/fd/3"\n')
     cf:close()
 
-    local out = shell(string.format("curl -s -X POST -K %s %s", shq(curlcfg), shq(provider.endpoint)))
-    os.remove(bodyfile)
-    os.remove(curlcfg)
+    -- The files are deleted as soon as they are open, so that the key doesn't
+    -- stay on disk should sb quit meanwhile.
+    local cfg_q, body_q = sb.quote(curlcfg), sb.quote(bodyfile)
+    local r = sb.exec(string.format(
+        "{ rm -f %s %s; exec curl -s -m 60 -X POST -K - %s; } < %s 3< %s",
+        cfg_q, body_q, sb.quote(provider.endpoint), cfg_q, body_q
+    ))
+    if r.status ~= 0 then
+        return nil, "request failed (curl exit code " .. r.status .. ")"
+    end
 
-    local ok, resp = pcall(sb.json_decode, out)
+    local ok, resp = pcall(sb.json_decode, r.stdout)
     if not ok or type(resp) ~= "table" then
         return nil, "AI response parse failed"
     end
@@ -188,7 +193,7 @@ end
 function M.entry(ctx)
     local dir = ctx.cwd
 
-    local status_out, code = git(dir, "status --porcelain")
+    local status_out, code = git(dir, "status", "--porcelain")
     if code ~= 0 then
         sb.notify("git-commit: not a git repository")
         return
@@ -198,13 +203,13 @@ function M.entry(ctx)
         return
     end
 
-    local delta_ok = os.execute("command -v delta >/dev/null 2>&1")
+    local delta_ok = installed("delta")
     local diff_flags = delta_ok
         and "-c core.pager=delta -c delta.side-by-side=true -c delta.features=side-by-side"
         or "-c color.ui=always"
     local show_cmd = string.format(
         "git -C %s %s diff && git -C %s status",
-        shq(dir), diff_flags, shq(dir)
+        sb.quote(dir), diff_flags, sb.quote(dir)
     )
     if not sb.confirm_shell(show_cmd, "Commit these changes?") then
         sb.notify("git-commit: cancelled")
@@ -216,13 +221,14 @@ function M.entry(ctx)
     local ai_msg
     if want_ai then
         local ai_err
+        sb.notify("git-commit: writing a message…")
         ai_msg, ai_err = ai_generate_commit_message(dir, ai_cfg)
         if not ai_msg then
             sb.notify("git-commit: AI unavailable (" .. ai_err .. ") — enter manually")
         end
     end
 
-    local raw = sb.input("commit message (add --amend to amend+force-push)", ai_msg or "")
+    local raw = sb.input("Commit message, --amend to amend+force-push", ai_msg or "")
     if not raw or raw == "" then
         sb.notify("git-commit: cancelled (empty message)")
         return
@@ -241,8 +247,8 @@ function M.entry(ctx)
     local want_tag = sb.confirm("Create and push a tag after a successful push?")
     local tag
     if want_tag then
-        local prefill = git(dir, "describe --tags --abbrev=0"):match("^%S+") or "v0.1.0"
-        tag = sb.input("tag name", prefill)
+        local prefill = git(dir, "describe", "--tags", "--abbrev=0"):match("^%S+") or "v0.1.0"
+        tag = sb.input("Tag name", prefill)
         want_tag = tag ~= nil and tag ~= ""
     end
 
@@ -251,12 +257,13 @@ function M.entry(ctx)
             and "-c push.useForceIfIncludes=true push --force-with-lease origin HEAD"
         or "push origin HEAD"
     local retry = amend and "" or " || (git pull --rebase && git push origin HEAD)"
+    -- sb.run uses the panel's directory, which may be another one by now.
     local cmd = string.format(
-        "set -e; git add --all && git commit -m %s%s && (git %s%s)",
-        shq(message), amend and " --amend" or "", push, retry
+        "cd %s && git add --all && git commit -m %s%s && (git %s%s)",
+        sb.quote(dir), sb.quote(message), amend and " --amend" or "", push, retry
     )
     if want_tag then
-        cmd = cmd .. string.format(" && git tag %s && git push origin %s", shq(tag), shq(tag))
+        cmd = cmd .. string.format(" && git tag %s && git push origin %s", sb.quote(tag), sb.quote(tag))
     end
 
     sb.run(cmd)

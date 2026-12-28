@@ -193,6 +193,7 @@ impl App {
             plugins: plugin::runtime::PluginRuntime::empty(),
             shortcuts_panel: ShortcutsPanelState::default(),
             plugins_panel: PluginsPanelState::default(),
+            plugin_dialog: None,
             jobs_cancel: Default::default(),
             ai: AiState {
                 provider: "groq".to_string(),

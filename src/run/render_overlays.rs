@@ -463,6 +463,8 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                 ),
             confirm_area,
         );
+    } else if app.mode == AppMode::PluginDialog {
+        crate::app_plugin_dialog::render_plugin_dialog(f, app);
     } else if app.mode == AppMode::PasteConflict {
         let area = f.area();
         let lines = app

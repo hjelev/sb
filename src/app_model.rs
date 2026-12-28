@@ -369,6 +369,8 @@ pub(crate) enum AppMode {
     Settings,
     Shortcuts,
     Plugins,
+    /// A plugin asks something; see `App::plugin_dialog`.
+    PluginDialog,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

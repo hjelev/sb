@@ -159,26 +159,57 @@ pub(crate) fn handle_browsing_key(
     Ok(KeyDispatchOutcome::Ok)
 }
 
-/// Run a plugin's `entry()`, or the command `<plugin>/<command>`, and apply its effects. TUI-suspending effects
-/// (`sb.run`/`sb.edit`/`sb.view`) execute here, where the terminal handle is
-/// in scope. Errors surface in the status line, never as failures.
+/// Run a plugin's `entry()`, or the command `<plugin>/<command>`, until it
+/// ends or has to wait.
 pub(crate) fn run_plugin_entry(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
     name: &str,
     args: Vec<String>,
 ) -> io::Result<KeyDispatchOutcome> {
-    use crate::plugin::PluginEffect;
-
     let mut ctx = app.plugin_ctx();
     ctx.args = args;
     let result = app.plugins.run_entry(name, &ctx);
+    let plugin = name.split('/').next().unwrap_or(name);
+    finish_plugin_step(terminal, app, plugin, result, false)?;
+    Ok(KeyDispatchOutcome::Ok)
+}
+
+/// Handle finished jobs of plugins: run their callbacks, or go on with the
+/// commands that waited for them. Those have to wait on while the user is in a
+/// dialog or a menu.
+pub(crate) fn pump_plugins(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) {
+    app.check_plugin_dialog();
+    while let Some(finished) = app.plugins.next_finished(app.mode == AppMode::Browsing) {
+        app.needs_redraw = true;
+        let (plugin, unexpected) = (finished.plugin(), finished.unexpected);
+        let result = app.plugins.finish_job(finished);
+        if let Err(e) = finish_plugin_step(terminal, app, &plugin, result, unexpected) {
+            app.set_status(format!("plugin {}: {}", plugin, e));
+        }
+    }
+}
+
+/// Apply what a plugin wants done, then start what it waits for, if anything.
+/// TUI-suspending effects (`sb.run`/`sb.edit`/`sb.view`) execute here, where
+/// the terminal handle is in scope. Errors of the plugin surface in the status
+/// line, never as failures. `unexpected`: see `open_plugin_dialog`.
+pub(crate) fn finish_plugin_step(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    app: &mut App,
+    name: &str,
+    result: Result<crate::plugin::Step, String>,
+    unexpected: bool,
+) -> io::Result<()> {
+    use crate::plugin::{PluginEffect, Wait};
+
     if app.plugins.take_terminal_dirty() {
         terminal.clear()?;
     }
     match result {
-        Ok(effects) => {
-            for effect in app.apply_plugin_effects(effects, true) {
+        Ok(step) => {
+            for effect in app.apply_plugin_effects(step.effects, step.is_command) {
+                app.pause_pane_video_for_input();
                 match effect {
                     PluginEffect::RunShellWait(cmd) => {
                         app.run_shell_command_and_wait_key(&cmd)?;
@@ -214,10 +245,17 @@ pub(crate) fn run_plugin_entry(
                     _ => {}
                 }
             }
+            match step.wait {
+                Some((token, Wait::Exec(cmd))) => app.plugins.start_exec(token, cmd),
+                Some((token, Wait::Dialog(dialog))) => {
+                    app.open_plugin_dialog(token, name.to_string(), dialog, unexpected);
+                }
+                None => {}
+            }
         }
         Err(msg) => app.set_status(format!("plugin {}: {}", name, msg)),
     }
-    Ok(KeyDispatchOutcome::Ok)
+    Ok(())
 }
 
 /// Execute a rebindable Browsing-mode command. Bodies are the former

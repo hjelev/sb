@@ -48,6 +48,7 @@ mod app_mouse;
 mod app_notes;
 mod app_organize;
 mod app_paste_conflict;
+mod app_plugin_dialog;
 mod app_plugins;
 mod app_preview;
 mod app_preview_data;
@@ -573,6 +574,8 @@ struct App {
     /// Plugins panel: selected plugin row and whether it is capturing a key to
     /// bind the selected plugin's `entry()`.
     plugins_panel: PluginsPanelState,
+    /// A plugin's question to the user.
+    plugin_dialog: Option<app_plugin_dialog::PluginDialog>,
     /// Watched by the running file jobs; see `app_jobs`.
     jobs_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// AI commit-message settings and runtime: provider/model/key edit buffers,

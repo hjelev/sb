@@ -22,6 +22,7 @@ mod internal_search;
 mod key_dispatch_body;
 mod ssh_picker;
 
+pub(crate) use browsing::pump_plugins;
 use browsing::*;
 use internal_search::*;
 use ssh_picker::*;

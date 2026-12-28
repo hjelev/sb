@@ -1,31 +1,35 @@
 //! The plugin runtime: owns the main-thread Lua states, loads plugin module
 //! tables, and runs `entry()`/hooks/spawn-callbacks with contained errors.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
-use mlua::{Lua, Table};
+use mlua::{IntoLua, Lua, Table, ThreadStatus, Value};
 
 use crate::util::command::{CaptureLimits, output_with_limits};
 use crate::util::config::SbPersistConfig;
 use crate::util::keymap::KeyCombo;
 
-use super::api::{self, ApiState, CallKind, SpawnReq};
+use super::api::{self, ApiState, CallKind, SpawnCmd};
 use super::limit::{CPU_LIMIT, limited};
 use super::{
-    LoadedPlugin, PluginCommand, PluginCtx, PluginEffect, PluginHooks, PluginMsg, PluginSource,
-    PreviewerReg,
+    Answer, LoadedPlugin, PluginCommand, PluginCtx, PluginEffect, PluginHooks, PluginMsg,
+    PluginSource, PreviewerReg, Step,
 };
 
 /// Upper bound for one `sb.spawn` job. A hung command would otherwise hold
 /// its worker thread (and the plugin's pending callback) forever.
-const SPAWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Prefix of the functions in the `commands` table for `call_module_fn`.
+/// The user doesn't sit and wait for longer jobs.
+const LONG_JOB: Duration = Duration::from_secs(1);
+
+/// Prefix of the names of functions in the `commands` table.
 const COMMANDS: &str = "commands.";
 
 /// Which event hook to fire (see [`PluginRuntime::run_hook`]).
@@ -92,8 +96,9 @@ fn split_id(id: &str) -> (&str, Option<&str>) {
 /// An `sb.spawn` job in flight.
 struct Job {
     plugin: String,
-    /// See [`SpawnReq::id`].
+    /// See [`api::SpawnReq::id`].
     id: Option<String>,
+    started: Instant,
     cancel: Arc<AtomicBool>,
     callback: Option<PendingCallback>,
 }
@@ -107,6 +112,31 @@ struct PendingCallback {
     cwd: PathBuf,
 }
 
+/// A command that waits (see [`super::Wait`]).
+struct Paused {
+    owner: Rc<PluginLua>,
+    plugin: String,
+    /// As in [`LoadedPlugin::error_from`].
+    function: String,
+    thread: mlua::Thread,
+    /// Where the command was started; its jobs run there.
+    cwd: PathBuf,
+}
+
+/// A finished job.
+pub(crate) struct Finished {
+    msg: PluginMsg,
+    /// It took a while, so the user is busy with something else by now.
+    pub unexpected: bool,
+}
+
+impl Finished {
+    pub fn plugin(&self) -> String {
+        let PluginMsg::SpawnDone { plugin, .. } = &self.msg;
+        plugin.clone()
+    }
+}
+
 pub(crate) struct PluginRuntime {
     pub plugins: Vec<LoadedPlugin>,
     pub setup: Setup,
@@ -116,7 +146,7 @@ pub(crate) struct PluginRuntime {
     pub last_dir: Option<PathBuf>,
     pub last_selected: Option<PathBuf>,
     /// When to fire `on_select` for the last cursor move.
-    pub select_due: Option<std::time::Instant>,
+    pub select_due: Option<Instant>,
     /// Re-entrancy guard: set while hook effects are being applied so a hook's
     /// own `sb.cd` cannot recurse within the same tick.
     pub hooks_running: bool,
@@ -124,11 +154,15 @@ pub(crate) struct PluginRuntime {
     pub spawn_rx: Receiver<PluginMsg>,
     /// In-flight `sb.spawn` jobs by token.
     jobs: HashMap<u64, Job>,
+    /// Finished ones not handled yet.
+    finished: VecDeque<Finished>,
+    /// Commands that wait, by token. A job they wait for has the same one.
+    paused: HashMap<u64, Paused>,
     next_token: u64,
     /// Cached previewer registrations (rebuilt on load/enable changes).
     previewer_cache: Vec<PreviewerReg>,
-    /// Set when `sb.confirm`/`sb.input` suspended and resumed the terminal
-    /// during the last `entry()` call; the caller must `terminal.clear()`.
+    /// Set when `sb.confirm_shell` suspended and resumed the terminal
+    /// during the last call; the caller must `terminal.clear()`.
     terminal_dirty: bool,
 }
 
@@ -148,14 +182,16 @@ impl PluginRuntime {
             spawn_tx,
             spawn_rx,
             jobs: HashMap::new(),
+            finished: VecDeque::new(),
+            paused: HashMap::new(),
             next_token: 1,
             previewer_cache: Vec::new(),
             terminal_dirty: false,
         }
     }
 
-    /// Take (and clear) whether `sb.confirm`/`sb.input` touched the terminal
-    /// during the last `entry()` call.
+    /// Take (and clear) whether `sb.confirm_shell` touched the terminal
+    /// during the last call.
     pub(crate) fn take_terminal_dirty(&mut self) -> bool {
         std::mem::take(&mut self.terminal_dirty)
     }
@@ -170,8 +206,10 @@ impl PluginRuntime {
 
     /// (Re)load everything: every enabled plugin with its `setup()`, key
     /// bindings and settings. Load errors are recorded per plugin, never
-    /// fatal. Jobs in flight go on, and call back into the old code.
+    /// fatal. Jobs in flight go on, and call back into the old code, but
+    /// waiting commands are given up.
     pub fn load_all(&mut self, sources: Vec<PluginSource>, setup: Setup) {
+        self.cancel_commands(|_| true);
         self.setup = setup;
         self.plugins.clear();
         for source in sources {
@@ -207,8 +245,19 @@ impl PluginRuntime {
         self.select_due = None;
     }
 
+    /// Give up waiting commands, and what they wait for.
+    fn cancel_commands(&mut self, which: impl Fn(&Paused) -> bool) {
+        for (token, _) in self.paused.extract_if(|_, p| which(p)) {
+            if let Some(job) = self.jobs.get(&token) {
+                job.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Drop everything loaded from a plugin's script.
     pub fn unload_plugin(&mut self, idx: usize) {
+        let name = self.plugins[idx].source.name.clone();
+        self.cancel_commands(|p| p.plugin == name);
         let p = &mut self.plugins[idx];
         p.module = None;
         p.last_error = None;
@@ -275,15 +324,15 @@ impl PluginRuntime {
             p.description = text.split_whitespace().collect::<Vec<_>>().join(" ");
         }
         if let Ok(commands) = module.get::<Table>("commands") {
-            for pair in commands.pairs::<String, mlua::Value>() {
+            for pair in commands.pairs::<String, Value>() {
                 let (name, value) = pair?;
                 // Must be fit for a config line and for `:<plugin>/<command>`.
                 if name.is_empty() || name.contains(|c: char| c.is_whitespace() || c == '=') {
                     return Err(mlua::Error::runtime(format!("bad command name '{name}'")));
                 }
                 let desc = match &value {
-                    mlua::Value::Function(_) => String::new(),
-                    mlua::Value::Table(t) if t.get::<mlua::Function>("run").is_ok() => {
+                    Value::Function(_) => String::new(),
+                    Value::Table(t) if t.get::<mlua::Function>("run").is_ok() => {
                         t.get::<Option<String>>("desc")?.unwrap_or_default()
                     }
                     _ => {
@@ -387,9 +436,9 @@ impl PluginRuntime {
         !self.jobs.is_empty()
     }
 
-    /// Run the command `id` (see [`split_id`]). Returns the queued effects, or
-    /// the error message (also recorded on the plugin).
-    pub fn run_entry(&mut self, id: &str, ctx: &PluginCtx) -> Result<Vec<PluginEffect>, String> {
+    /// Run the command `id` (see [`split_id`]) until it ends or has to wait.
+    /// An error message is also recorded on the plugin.
+    pub fn run_entry(&mut self, id: &str, ctx: &PluginCtx) -> Result<Step, String> {
         let (name, command) = split_id(id);
         let idx = self
             .plugins
@@ -426,9 +475,111 @@ impl PluginRuntime {
             Some(command) => format!("{COMMANDS}{command}"),
             None => "entry".to_string(),
         };
-        let result = self.call_module_fn(idx, &function, ctx, CallKind::Entry);
-        self.plugins[idx].record(&function, &result);
+        // E.g. committing twice at the same time can't be right.
+        if self
+            .paused
+            .values()
+            .any(|p| p.plugin == name && p.function == function)
+        {
+            return Err("still running".to_string());
+        }
+        let Some(owner) = self.plugins[idx].module.clone() else {
+            return Err(format!("plugin '{}' is not loaded", name));
+        };
+        let find = || {
+            let func: mlua::Function = match command {
+                None => owner.module.get("entry")?,
+                Some(command) => match owner.module.get::<Table>("commands")?.get(command)? {
+                    Value::Table(t) => t.get("run")?,
+                    other => mlua::FromLua::from_lua(other, &owner.lua)?,
+                },
+            };
+            owner.lua.create_thread(func)
+        };
+        // Within limits: the table may have a metatable.
+        let thread = limited(&owner.lua, CPU_LIMIT, None, find).map_err(|e| e.to_string())?;
+        let command = Paused {
+            owner,
+            plugin: name.to_string(),
+            function,
+            thread,
+            cwd: ctx.cwd.clone(),
+        };
+        self.advance(command, |lua| Ok(Value::Table(api::ctx_table(lua, ctx)?)))
+    }
+
+    /// Run a command until it ends or has to wait. It gets `input` as its
+    /// argument, or as the result of the function that made it wait.
+    fn advance(
+        &mut self,
+        command: Paused,
+        input: impl FnOnce(&Lua) -> mlua::Result<Value>,
+    ) -> Result<Step, String> {
+        let owner = Rc::clone(&command.owner);
+        let api = &owner.api;
+        api.asked.take();
+        api.thread.replace(Some(command.thread.clone()));
+        let kind = CallKind::Entry;
+        let result = self.call_lua(&owner, &command.plugin, &command.cwd, kind, || {
+            command.thread.resume::<()>(input(&owner.lua)?)
+        });
+        api.thread.take();
+        let waits = command.thread.status() == ThreadStatus::Resumable;
+        let result = match (result, api.asked.take()) {
+            (Ok(effects), Some(wait)) if waits => {
+                let token = self.new_token();
+                self.paused.insert(token, command);
+                return Ok(Step {
+                    effects,
+                    wait: Some((token, wait)),
+                    is_command: true,
+                });
+            }
+            (Ok(_), _) if waits => Err("coroutine.yield() outside of a coroutine".to_string()),
+            (Ok(effects), _) => Ok(Step {
+                effects,
+                wait: None,
+                is_command: true,
+            }),
+            (Err(e), _) => Err(e),
+        };
+        self.record(&command.plugin, &command.function, &result);
         result
+    }
+
+    fn record<T>(&mut self, plugin: &str, from: &str, result: &Result<T, String>) {
+        if let Some(p) = self.plugins.iter_mut().find(|p| p.source.name == plugin) {
+            p.record(from, result);
+        }
+    }
+
+    pub fn is_paused(&self, token: u64) -> bool {
+        self.paused.contains_key(&token)
+    }
+
+    /// Go on with the paused command `token` after its dialog.
+    pub fn answer(&mut self, token: u64, answer: Answer) -> Result<Step, String> {
+        let Some(command) = self.paused.remove(&token) else {
+            return Ok(Step::default());
+        };
+        self.advance(command, |lua| match answer {
+            Answer::Confirm(yes) => yes.into_lua(lua),
+            Answer::Input(text) => text.into_lua(lua),
+            Answer::Pick(index) => index.map(|i| i + 1).into_lua(lua),
+        })
+    }
+
+    /// Start the job the paused command `token` waits for.
+    pub fn start_exec(&mut self, token: u64, cmd: SpawnCmd) {
+        if let Some(command) = self.paused.get(&token) {
+            let (plugin, cwd) = (command.plugin.clone(), command.cwd.clone());
+            self.start_job(token, &plugin, &cwd, cmd, None, None);
+        }
+    }
+
+    fn new_token(&mut self) -> u64 {
+        self.next_token += 1;
+        self.next_token
     }
 
     /// Fire a hook on every plugin that registered it; effects from all plugins
@@ -457,7 +608,7 @@ impl PluginRuntime {
             if !wants {
                 continue;
             }
-            let result = self.call_module_fn(idx, fn_name, ctx, CallKind::Background);
+            let result = self.call_module_fn(idx, fn_name, ctx);
             let p = &mut self.plugins[idx];
             let is_new = p.record(fn_name, &result);
             match result {
@@ -472,28 +623,20 @@ impl PluginRuntime {
         all
     }
 
-    /// Invoke `module.<fn_name>(ctx)`, or a command ([`COMMANDS`]); starts the queued spawn requests
-    /// afterwards.
+    /// Invoke `module.<fn_name>(ctx)`.
     fn call_module_fn(
         &mut self,
         idx: usize,
         fn_name: &str,
         ctx: &PluginCtx,
-        kind: CallKind,
     ) -> Result<Vec<PluginEffect>, String> {
         let p = &self.plugins[idx];
         let name = p.source.name.clone();
         let Some(owner) = p.module.clone() else {
             return Err(format!("plugin '{}' is not loaded", name));
         };
-        self.call_lua(&owner, &name, &ctx.cwd, kind, || {
-            let func: mlua::Function = match fn_name.strip_prefix(COMMANDS) {
-                None => owner.module.get(fn_name)?,
-                Some(command) => match owner.module.get::<Table>("commands")?.get(command)? {
-                    mlua::Value::Table(t) => t.get("run")?,
-                    other => mlua::FromLua::from_lua(other, &owner.lua)?,
-                },
-            };
+        self.call_lua(&owner, &name, &ctx.cwd, CallKind::Background, || {
+            let func: mlua::Function = owner.module.get(fn_name)?;
             func.call::<()>(api::ctx_table(&owner.lua, ctx)?)
         })
     }
@@ -511,21 +654,33 @@ impl PluginRuntime {
         owner.api.kind.set(kind);
         let result = limited(&owner.lua, CPU_LIMIT, None, call).map_err(|e| e.to_string());
         for req in owner.api.spawns.take() {
-            self.start_spawn(owner, plugin_name, cwd, req);
+            let token = self.new_token();
+            let callback = req.callback.map(|callback| PendingCallback {
+                owner: Rc::clone(owner),
+                callback,
+                cwd: cwd.to_path_buf(),
+            });
+            self.start_job(token, plugin_name, cwd, req.cmd, req.id, callback);
         }
         self.terminal_dirty |= owner.api.terminal_dirty.take();
         let effects = owner.api.effects.take();
         result.map(|()| effects)
     }
 
-    /// Start one `sb.spawn` job on a worker thread; the result comes back
-    /// through the shared channel drained by `poll_spawn`.
-    fn start_spawn(&mut self, owner: &Rc<PluginLua>, plugin_name: &str, cwd: &Path, req: SpawnReq) {
-        let token = self.next_token;
-        self.next_token += 1;
-        if req.id.is_some() {
+    /// Start a job on a worker thread; the result comes back through the
+    /// shared channel drained by `next_finished`.
+    fn start_job(
+        &mut self,
+        token: u64,
+        plugin_name: &str,
+        cwd: &Path,
+        cmd: SpawnCmd,
+        id: Option<String>,
+        callback: Option<PendingCallback>,
+    ) {
+        if id.is_some() {
             for job in self.jobs.values_mut() {
-                if job.id == req.id && job.plugin == plugin_name {
+                if job.id == id && job.plugin == plugin_name {
                     job.cancel.store(true, Ordering::Relaxed);
                     // Its result may already be on the way.
                     job.callback = None;
@@ -533,23 +688,19 @@ impl PluginRuntime {
             }
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        let callback = req.callback.map(|callback| PendingCallback {
-            owner: Rc::clone(owner),
-            callback,
-            cwd: cwd.to_path_buf(),
-        });
         self.jobs.insert(
             token,
             Job {
                 plugin: plugin_name.to_string(),
-                id: req.id,
+                id,
+                started: Instant::now(),
                 cancel: Arc::clone(&cancel),
                 callback,
             },
         );
         let tx = self.spawn_tx.clone();
         let plugin = plugin_name.to_string();
-        let mut command = req.cmd.to_command();
+        let mut command = cmd.to_command();
         command.current_dir(cwd);
         std::thread::spawn(move || {
             let limits = CaptureLimits {
@@ -578,41 +729,59 @@ impl PluginRuntime {
         });
     }
 
-    /// Non-blocking poll of finished `sb.spawn` jobs. Pass each on to
-    /// [`Self::run_spawn_callback`].
-    pub fn poll_spawn(&mut self) -> Option<PluginMsg> {
-        self.spawn_rx.try_recv().ok()
+    /// The next finished job, for [`Self::finish_job`]. Those that commands
+    /// wait for are held back unless `may_resume`: the command could open a
+    /// dialog or take over the terminal.
+    pub fn next_finished(&mut self, may_resume: bool) -> Option<Finished> {
+        while let Ok(msg) = self.spawn_rx.try_recv() {
+            let PluginMsg::SpawnDone { token, .. } = &msg;
+            let job = self.jobs.get(token);
+            let unexpected = job.is_some_and(|job| job.started.elapsed() >= LONG_JOB);
+            self.finished.push_back(Finished { msg, unexpected });
+        }
+        let at = self.finished.iter_mut().position(|f| {
+            let PluginMsg::SpawnDone { token, .. } = &f.msg;
+            let ready = may_resume || !self.paused.contains_key(token);
+            f.unexpected |= !ready;
+            ready
+        })?;
+        self.finished.remove(at)
     }
 
-    /// Invoke the stored Lua callback for a finished spawn (if any) with a
-    /// `{ status, stdout, stderr }` table; returns its queued effects.
-    pub fn run_spawn_callback(
-        &mut self,
-        token: u64,
-        plugin: &str,
-        status: i32,
-        stdout: &str,
-        stderr: &str,
-    ) -> Result<Vec<PluginEffect>, String> {
-        let Some(pending) = self.jobs.remove(&token).and_then(|job| job.callback) else {
-            return Ok(Vec::new());
+    /// Hand a job's `{ status, stdout, stderr }` to the command that waits for
+    /// it, or else to its callback, if any.
+    pub fn finish_job(&mut self, finished: Finished) -> Result<Step, String> {
+        let PluginMsg::SpawnDone {
+            token,
+            plugin,
+            status,
+            stdout,
+            stderr,
+        } = finished.msg;
+        let job = self.jobs.remove(&token);
+        let result_table = |lua: &Lua| {
+            let t = lua.create_table()?;
+            t.set("status", status)?;
+            t.set("stdout", stdout)?;
+            t.set("stderr", stderr)?;
+            Ok(Value::Table(t))
         };
-        let PendingCallback {
-            owner,
-            callback,
-            cwd,
-        } = pending;
-        let result = self.call_lua(&owner, plugin, &cwd, CallKind::Background, || {
-            let res = owner.lua.create_table()?;
-            res.set("status", status)?;
-            res.set("stdout", stdout)?;
-            res.set("stderr", stderr)?;
-            callback.call::<()>(res)
-        });
-        if let Some(p) = self.plugins.iter_mut().find(|p| p.source.name == plugin) {
-            p.record("sb.spawn callback", &result);
+        if let Some(command) = self.paused.remove(&token) {
+            return self.advance(command, result_table);
         }
-        result
+        let Some(pending) = job.and_then(|job| job.callback) else {
+            return Ok(Step::default());
+        };
+        let owner = pending.owner;
+        let kind = CallKind::Background;
+        let result = self.call_lua(&owner, &plugin, &pending.cwd, kind, || {
+            pending.callback.call::<()>(result_table(&owner.lua)?)
+        });
+        self.record(&plugin, "sb.spawn callback", &result);
+        Ok(Step {
+            effects: result?,
+            ..Step::default()
+        })
     }
 }
 
@@ -629,6 +798,7 @@ fn plugin_dir_of(source: &PluginSource) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::{Dialog, Wait};
 
     fn write_plugin(dir: &std::path::Path, name: &str, body: &str) -> PluginSource {
         let script = dir.join(format!("{}.lua", name));
@@ -673,7 +843,7 @@ mod tests {
             "#,
         );
         let mut rt = PluginRuntime::init(vec![src], Setup::default());
-        let effects = rt.run_entry("demo", &ctx()).unwrap();
+        let effects = run(&mut rt, "demo", &ctx()).unwrap();
         assert_eq!(
             effects,
             vec![
@@ -693,7 +863,7 @@ mod tests {
             "local M = {}\nfunction M.entry(ctx) error('kaboom') end\nreturn M",
         );
         let mut rt = PluginRuntime::init(vec![src], Setup::default());
-        let err = rt.run_entry("boom", &ctx()).unwrap_err();
+        let err = run(&mut rt, "boom", &ctx()).unwrap_err();
         assert!(err.contains("kaboom"), "got: {err}");
         assert!(
             rt.plugins[0]
@@ -815,27 +985,10 @@ mod tests {
             "#,
         );
         let mut rt = PluginRuntime::init(vec![src], Setup::default());
-        let effects = rt.run_entry("bg", &ctx()).unwrap();
+        let effects = run(&mut rt, "bg", &ctx()).unwrap();
         assert!(effects.is_empty());
         assert!(rt.has_pending_spawns());
-        // Wait for the worker to report back.
-        let msg = loop {
-            if let Some(m) = rt.poll_spawn() {
-                break m;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        let PluginMsg::SpawnDone {
-            token,
-            plugin,
-            status,
-            stdout,
-            stderr,
-        } = msg;
-        assert_eq!(status, 0);
-        let effects = rt
-            .run_spawn_callback(token, &plugin, status, &stdout, &stderr)
-            .unwrap();
+        let effects = finish_spawn(&mut rt);
         assert_eq!(
             effects,
             vec![PluginEffect::Status("got: hello\n".to_string())]
@@ -896,7 +1049,7 @@ mod tests {
             "#,
         );
         let mut rt = PluginRuntime::init(vec![src], Setup::default());
-        let effects = rt.run_entry("json", &ctx()).unwrap();
+        let effects = run(&mut rt, "json", &ctx()).unwrap();
         assert_eq!(effects, vec![PluginEffect::Status("two:4".to_string())]);
         assert!(rt.wants_hook(Hook::Start));
         let effects = rt.run_hook(Hook::Start, &ctx());
@@ -906,19 +1059,27 @@ mod tests {
         );
     }
 
+    /// Run a command that doesn't wait.
+    fn run(rt: &mut PluginRuntime, id: &str, ctx: &PluginCtx) -> Result<Vec<PluginEffect>, String> {
+        let step = rt.run_entry(id, ctx)?;
+        assert!(step.wait.is_none());
+        Ok(step.effects)
+    }
+
+    fn finished(rt: &mut PluginRuntime) -> Finished {
+        let start = Instant::now();
+        loop {
+            if let Some(finished) = rt.next_finished(true) {
+                return finished;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn finish_spawn(rt: &mut PluginRuntime) -> Vec<PluginEffect> {
-        let PluginMsg::SpawnDone {
-            token,
-            plugin,
-            status,
-            stdout,
-            stderr,
-        } = rt
-            .spawn_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap();
-        rt.run_spawn_callback(token, &plugin, status, &stdout, &stderr)
-            .unwrap()
+        let finished = finished(rt);
+        rt.finish_job(finished).unwrap().effects
     }
 
     fn status(msg: &str) -> Vec<PluginEffect> {
@@ -937,8 +1098,8 @@ mod tests {
         let a = write_plugin(tmp.path(), "a", &body("a"));
         let b = write_plugin(tmp.path(), "b", &body("b"));
         let mut rt = PluginRuntime::init(vec![a, b], Setup::default());
-        assert_eq!(rt.run_entry("a", &ctx()).unwrap(), status("a"));
-        assert_eq!(rt.run_entry("b", &ctx()).unwrap(), status("b"));
+        assert_eq!(run(&mut rt, "a", &ctx()).unwrap(), status("a"));
+        assert_eq!(run(&mut rt, "b", &ctx()).unwrap(), status("b"));
     }
 
     #[test]
@@ -964,7 +1125,7 @@ mod tests {
         assert_eq!(rt.plugins[0].last_error, None);
         let dir = tmp.path().to_string_lossy();
         for _ in 0..2 {
-            assert_eq!(rt.run_entry("keeps", &ctx()).unwrap(), status(&dir));
+            assert_eq!(run(&mut rt, "keeps", &ctx()).unwrap(), status(&dir));
         }
         let effects = rt.run_hook(Hook::Cd, &ctx());
         let [PluginEffect::Status(err)] = &effects[..] else {
@@ -995,8 +1156,8 @@ mod tests {
             });
         }
         let mut rt = PluginRuntime::init(sources, Setup::default());
-        assert_eq!(rt.run_entry("one", &ctx()).unwrap(), status("one"));
-        assert_eq!(rt.run_entry("two", &ctx()).unwrap(), status("two"));
+        assert_eq!(run(&mut rt, "one", &ctx()).unwrap(), status("one"));
+        assert_eq!(run(&mut rt, "two", &ctx()).unwrap(), status("two"));
         let reg = &rt.previewer_regs()[0];
         let peeked =
             super::super::preview::run_peek(reg, Path::new("/x.txt"), 10, &Default::default());
@@ -1016,7 +1177,7 @@ mod tests {
         let mut ctx = ctx();
         ctx.cwd = cwd.clone();
         let mut rt = PluginRuntime::init(vec![src], Setup::default());
-        rt.run_entry("pwd", &ctx).unwrap();
+        run(&mut rt, "pwd", &ctx).unwrap();
         assert!(finish_spawn(&mut rt).is_empty());
         let line = format!("{}\n", cwd.display());
         assert_eq!(finish_spawn(&mut rt), status(&line.repeat(2)));
@@ -1041,7 +1202,7 @@ mod tests {
         ctx.cwd = tmp.path().to_path_buf();
         ctx.selected = Some(tmp.path().join(name));
         let mut rt = PluginRuntime::init(vec![src], Setup::default());
-        rt.run_entry("echo", &ctx).unwrap();
+        run(&mut rt, "echo", &ctx).unwrap();
         assert_eq!(finish_spawn(&mut rt), status(name));
         rt.run_hook(Hook::Cd, &ctx);
         assert_eq!(finish_spawn(&mut rt), status(name));
@@ -1067,7 +1228,7 @@ mod tests {
             "{effects:?}"
         );
         assert!(rt.run_hook(Hook::Cd, &ctx()).is_empty());
-        rt.run_entry("flaky", &ctx()).unwrap();
+        run(&mut rt, "flaky", &ctx()).unwrap();
         // Another function working says nothing about the hook.
         assert!(rt.plugins[0].last_error.is_some());
         rt.run_hook(Hook::Cd, &ctx());
@@ -1108,13 +1269,13 @@ mod tests {
         let mut ctx = ctx();
         ctx.args = vec!["a b".to_string(), "c".to_string()];
         assert_eq!(
-            rt.run_entry("git/push", &ctx).unwrap(),
+            run(&mut rt, "git/push", &ctx).unwrap(),
             status("push a b|c")
         );
-        assert!(rt.run_entry("git/pull", &ctx).is_err());
+        assert!(run(&mut rt, "git/pull", &ctx).is_err());
         assert_eq!(rt.plugins[0].error_from, "commands.pull");
         for id in ["git", "git/nope"] {
-            let err = rt.run_entry(id, &ctx).unwrap_err();
+            let err = run(&mut rt, id, &ctx).unwrap_err();
             assert!(err.contains("pull, push"), "{err}");
         }
     }
@@ -1145,10 +1306,10 @@ mod tests {
         let mut rt = PluginRuntime::init(vec![src], Setup::default());
         let mut ctx = ctx();
         ctx.selected_type = Some("file");
-        assert_eq!(rt.run_entry("c", &ctx).unwrap(), status("100file-"));
+        assert_eq!(run(&mut rt, "c", &ctx).unwrap(), status("100file-"));
         ctx.marked = ctx.files.clone();
         ctx.other_cwd = Some(PathBuf::from("/o"));
-        assert_eq!(rt.run_entry("c", &ctx).unwrap(), status("110file/o"));
+        assert_eq!(run(&mut rt, "c", &ctx).unwrap(), status("110file/o"));
     }
 
     #[test]
@@ -1170,7 +1331,7 @@ mod tests {
         let mut ctx = ctx();
         ctx.cwd = tmp.path().to_path_buf();
         for id in ["j/slow", "j/other", "j/fast"] {
-            rt.run_entry(id, &ctx).unwrap();
+            run(&mut rt, id, &ctx).unwrap();
         }
         // All three report within the 10 s that finish_spawn waits.
         let mut effects: Vec<_> = (0..3).flat_map(|_| finish_spawn(&mut rt)).collect();
@@ -1185,7 +1346,7 @@ mod tests {
         let body = "return { entry = function() sb.notify(sb.setting('who', 'none')) end }";
         let src = write_plugin(tmp.path(), "a", body);
         let mut rt = PluginRuntime::init(vec![src.clone()], Setup::default());
-        assert_eq!(rt.run_entry("a", &ctx()).unwrap(), status("none"));
+        assert_eq!(run(&mut rt, "a", &ctx()).unwrap(), status("none"));
 
         let b = write_plugin(tmp.path(), "b", body);
         let setup = || Setup {
@@ -1193,10 +1354,199 @@ mod tests {
             ..Setup::default()
         };
         rt.load_all(vec![src, b.clone()], setup());
-        assert_eq!(rt.run_entry("a", &ctx()).unwrap(), status("me"));
-        assert_eq!(rt.run_entry("b", &ctx()).unwrap(), status("none"));
+        assert_eq!(run(&mut rt, "a", &ctx()).unwrap(), status("me"));
+        assert_eq!(run(&mut rt, "b", &ctx()).unwrap(), status("none"));
 
         rt.load_all(vec![b], setup());
-        assert!(rt.run_entry("a", &ctx()).is_err());
+        assert!(run(&mut rt, "a", &ctx()).is_err());
+    }
+
+    /// A runtime with one plugin `p` whose entry() has this body.
+    fn with_entry(dir: &Path, body: &str) -> (PluginRuntime, PluginCtx) {
+        let code = format!("return {{ entry = function(ctx) {body} end }}");
+        let src = write_plugin(dir, "p", &code);
+        let mut ctx = ctx();
+        ctx.cwd = dir.canonicalize().unwrap();
+        (PluginRuntime::init(vec![src], Setup::default()), ctx)
+    }
+
+    #[test]
+    fn dialogs_pause_a_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, ctx) = with_entry(
+            tmp.path(),
+            r#"
+            sb.notify("start")
+            local yes = sb.confirm("Sure?")
+            local text = sb.input("Name", "x")
+            local none = sb.input("Name")
+            local item, index = sb.pick("Which", { "a", { label = "B", value = 7 }, 3 })
+            local nothing = sb.pick("Which", { "a" })
+            sb.notify(table.concat({ tostring(yes), text, tostring(none), item.value, index,
+                tostring(nothing) }, " "))
+            "#,
+        );
+        let step = rt.run_entry("p", &ctx).unwrap();
+        assert_eq!(step.effects, status("start"));
+        assert!(step.is_command);
+        let mut wait = step.wait;
+        let mut effects = Vec::new();
+        let pick = |title: &str, items: &[&str]| Dialog::Pick {
+            title: title.to_string(),
+            items: items.iter().map(|i| i.to_string()).collect(),
+        };
+        let input = |prefill: &str| Dialog::Input {
+            prompt: "Name".to_string(),
+            prefill: prefill.to_string(),
+        };
+        let sure = Dialog::Confirm {
+            prompt: "Sure?".to_string(),
+        };
+        for (dialog, answer) in [
+            (sure, Answer::Confirm(true)),
+            (input("x"), Answer::Input(Some("y".to_string()))),
+            (input(""), Answer::Input(None)),
+            (pick("Which", &["a", "B", "3"]), Answer::Pick(Some(1))),
+            (pick("Which", &["a"]), Answer::Pick(None)),
+        ] {
+            let (token, asked) = wait.take().unwrap();
+            assert_eq!(asked, Wait::Dialog(dialog));
+            assert!(rt.is_paused(token));
+            let err = rt.run_entry("p", &ctx).unwrap_err();
+            assert_eq!(err, "still running");
+            let step = rt.answer(token, answer).unwrap();
+            assert!(!rt.is_paused(token));
+            (wait, effects) = (step.wait, step.effects);
+        }
+        assert_eq!(wait, None);
+        assert_eq!(effects, status("true y nil 7 2 nil"));
+        assert!(rt.run_entry("p", &ctx).is_ok());
+    }
+
+    /// Runs entry(), whose waits are all for jobs, to its end.
+    fn run_jobs(rt: &mut PluginRuntime, ctx: &PluginCtx) -> Result<Vec<PluginEffect>, String> {
+        let mut step = rt.run_entry("p", ctx)?;
+        while let Some((token, wait)) = step.wait {
+            let Wait::Exec(cmd) = wait else {
+                panic!("{wait:?}");
+            };
+            rt.start_exec(token, cmd);
+            let finished = finished(rt);
+            step = rt.finish_job(finished)?;
+        }
+        Ok(step.effects)
+    }
+
+    #[test]
+    fn exec_waits_for_the_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, ctx) = with_entry(
+            tmp.path(),
+            r#"
+            local a = sb.exec("echo err >&2; exit 3")
+            -- The usual way to catch errors must not get in the way of pausing.
+            local ok, b = pcall(function() return sb.exec({ "pwd" }) end)
+            sb.notify(a.status .. a.stderr .. tostring(ok) .. b.stdout)
+            "#,
+        );
+        let expected = format!("3err\ntrue{}\n", ctx.cwd.display());
+        assert_eq!(run_jobs(&mut rt, &ctx).unwrap(), status(&expected));
+        assert!(!rt.has_pending_spawns());
+    }
+
+    #[test]
+    fn errors_after_a_pause_are_recorded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, ctx) = with_entry(tmp.path(), "sb.exec('true') error('late')");
+        assert!(run_jobs(&mut rt, &ctx).unwrap_err().contains("late"));
+        assert_eq!(rt.plugins[0].error_from, "entry");
+        // It can be started again.
+        assert!(run_jobs(&mut rt, &ctx).unwrap_err().contains("late"));
+    }
+
+    #[test]
+    fn endless_loops_after_a_pause_are_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, ctx) = with_entry(tmp.path(), "sb.confirm('?') while true do end");
+        let (token, _) = rt.run_entry("p", &ctx).unwrap().wait.unwrap();
+        let err = rt.answer(token, Answer::Confirm(true)).unwrap_err();
+        assert!(err.contains("still computing"), "{err}");
+    }
+
+    #[test]
+    fn pausing_where_that_is_impossible_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (body, expected) in [
+            (
+                "table.sort({ 2, 1 }, function() sb.confirm('?') end)",
+                "table.sort",
+            ),
+            (
+                "assert(coroutine.resume(coroutine.create(function() sb.exec('ls') end)))",
+                "coroutine of your own",
+            ),
+            ("coroutine.yield()", "outside of a coroutine"),
+            ("sb.pick('Which', {})", "list is empty"),
+            ("sb.exec({})", "sb.exec: the command list is empty"),
+        ] {
+            let (mut rt, ctx) = with_entry(tmp.path(), body);
+            let err = rt.run_entry("p", &ctx).unwrap_err();
+            assert!(err.contains(expected), "{body}: {err}");
+            assert!(rt.paused.is_empty());
+        }
+    }
+
+    #[test]
+    fn own_coroutines_still_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, ctx) = with_entry(
+            tmp.path(),
+            "for i in coroutine.wrap(function() coroutine.yield(1) coroutine.yield(2) end) do \
+             sb.exec('true') sb.notify('' .. i) end",
+        );
+        assert_eq!(run_jobs(&mut rt, &ctx).unwrap(), status("2"));
+    }
+
+    #[test]
+    fn reloading_or_disabling_gives_up_waiting_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        for reload in [true, false] {
+            let (mut rt, ctx) = with_entry(tmp.path(), "sb.exec('sleep 30') sb.notify('late')");
+            let (token, wait) = rt.run_entry("p", &ctx).unwrap().wait.unwrap();
+            let Wait::Exec(cmd) = wait else {
+                panic!("{wait:?}");
+            };
+            rt.start_exec(token, cmd);
+            if reload {
+                let sources = vec![rt.plugins[0].source.clone()];
+                rt.load_all(sources, Setup::default());
+            } else {
+                rt.unload_plugin(0);
+            }
+            assert!(!rt.is_paused(token));
+            // The job is killed, or this would take too long.
+            assert!(finish_spawn(&mut rt).is_empty());
+            assert!(!rt.has_pending_spawns());
+        }
+    }
+
+    #[test]
+    fn results_for_commands_can_be_held_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut rt, ctx) = with_entry(tmp.path(), "sb.exec('true') sb.notify('done')");
+        let (token, wait) = rt.run_entry("p", &ctx).unwrap().wait.unwrap();
+        let Wait::Exec(cmd) = wait else {
+            panic!("{wait:?}");
+        };
+        rt.start_exec(token, cmd);
+        let start = Instant::now();
+        while rt.finished.is_empty() {
+            assert!(rt.next_finished(false).is_none());
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let finished = rt.next_finished(true).unwrap();
+        assert!(finished.unexpected);
+        assert_eq!(rt.finish_job(finished).unwrap().effects, status("done"));
     }
 }

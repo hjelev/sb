@@ -48,7 +48,7 @@ pub(crate) fn run_tui_body(
         app.pump_ai_commit();
         app.pump_ai_key_check();
         app.pump_ai_organize();
-        app.pump_plugins();
+        key_dispatch::pump_plugins(terminal, app);
         app.plugin_tick();
         app.request_preview_for_selected();
         crate::util::title::update(&app.active_panel_dir());
@@ -69,6 +69,7 @@ pub(crate) fn run_tui_body(
                 | AppMode::GitTagInput
                 | AppMode::InternalSearch
                 | AppMode::BookmarkEditing
+                | AppMode::PluginDialog
         );
         // Skip the whole render (cursor update + draw) on idle iterations where
         // nothing changed. `needs_redraw` is set by event handling (below) and by

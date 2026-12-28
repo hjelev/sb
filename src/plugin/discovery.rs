@@ -47,6 +47,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
             0x72ad_5f0d_0231_2659,
             0xae3f_dc44_4d73_6747,
             0x602e_4701_ef56_ad2b,
+            0xac0f_dd17_bfb0_844b,
         ],
     },
     BundledPlugin {

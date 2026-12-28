@@ -5,8 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use std::time::{Duration, Instant};
 
+use crate::plugin::discovery;
 use crate::plugin::runtime::{Hook, Setup};
-use crate::plugin::{PluginMsg, discovery};
 use crate::util::config::SbPersistConfig;
 use crate::util::keymap::{KeyCombo, KeyMap};
 use crate::{App, AppMode};
@@ -114,35 +114,6 @@ impl App {
         // baseline so the next tick doesn't re-fire for our own changes.
         self.plugins.last_dir = Some(self.active_panel_dir());
         self.plugins.last_selected = self.active_selected_entry_path();
-    }
-
-    /// Drain finished `sb.spawn` jobs and run their Lua callbacks. Returns
-    /// true when anything was processed (the event loop repaints then).
-    pub(crate) fn pump_plugins(&mut self) -> bool {
-        let mut had_work = false;
-        while let Some(msg) = self.plugins.poll_spawn() {
-            had_work = true;
-            let PluginMsg::SpawnDone {
-                token,
-                plugin,
-                status,
-                stdout,
-                stderr,
-            } = msg;
-            match self
-                .plugins
-                .run_spawn_callback(token, &plugin, status, &stdout, &stderr)
-            {
-                Ok(effects) => {
-                    self.apply_plugin_effects(effects, false);
-                }
-                Err(msg) => self.set_status(format!("plugin {}: {}", plugin, msg)),
-            }
-        }
-        if had_work {
-            self.needs_redraw = true;
-        }
-        had_work
     }
 
     /// Open the Plugins panel (tab 9).

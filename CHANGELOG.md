@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Plugins: `sb.pick(title, items)` lets the user choose from a list, which typing filters.
+- Plugins: `sb.exec(cmd)` runs a command and returns its result, while sb stays usable.
+
+### Changed
+
+- Plugins: `sb.confirm` and `sb.input` open a dialog instead of clearing the screen. What a command did before asking, like `sb.cd`, is now visible behind it.
+- The `git-commit` plugin no longer blocks sb while the AI writes the commit message.
+
+### Fixed
+
+- The `git-commit` plugin uses the AI model chosen in the settings instead of always the default one.
+
 ## [0.15.0] - 2026-12-29
 
 ### Added

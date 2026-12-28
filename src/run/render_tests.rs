@@ -135,6 +135,7 @@ fn every_mode_draws_in_a_terminal_of_any_size() {
         Settings,
         Shortcuts,
         Plugins,
+        PluginDialog,
     ];
     let sizes = [
         (1, 1),
@@ -408,4 +409,115 @@ fn dialogs_do_not_look_at_the_disk_while_drawing() {
         let (buf, _) = draw(&mut app, SCREEN);
         assert!(find(&buf, &icon).is_some());
     }
+}
+
+fn plugin_dialogs() -> [crate::plugin::Dialog; 3] {
+    use crate::plugin::Dialog;
+    [
+        Dialog::Confirm {
+            prompt: "Really delete all of these many files?\nThere is no way back".to_string(),
+        },
+        Dialog::Input {
+            prompt: "Name".to_string(),
+            prefill: "漢字".to_string(),
+        },
+        Dialog::Pick {
+            title: "Branch".to_string(),
+            items: (0..30).map(|i| format!("branch{i}")).collect(),
+        },
+    ]
+}
+
+#[test]
+fn plugin_dialogs_draw_in_a_terminal_of_any_size() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    for dialog in plugin_dialogs() {
+        app.open_plugin_dialog(1, "p".to_string(), dialog, false);
+        for size in [
+            (1, 1),
+            (3, 24),
+            (10, 3),
+            (30, 7),
+            (80, 2),
+            (80, 24),
+            (300, 80),
+        ] {
+            draw(&mut app, Rect::new(0, 0, size.0, size.1));
+        }
+    }
+}
+
+#[test]
+fn plugin_dialogs_answer_to_keys() {
+    use crate::app_plugin_dialog::DialogKey;
+    use crate::plugin::Answer;
+    use crossterm::event::{KeyCode, KeyEvent};
+
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    let [confirm, input, pick] = plugin_dialogs();
+    let press = |app: &mut App, code: KeyCode| match app.plugin_dialog_key(KeyEvent::from(code)) {
+        DialogKey::Answer { answer, .. } => Some(answer),
+        DialogKey::Text => {
+            if let KeyCode::Char(c) = code {
+                app.input_insert_char(c);
+            }
+            None
+        }
+        DialogKey::Ignored => None,
+    };
+    let open = |app: &mut App, dialog: &crate::plugin::Dialog| {
+        app.open_plugin_dialog(1, "p".to_string(), dialog.clone(), false);
+    };
+
+    // Yes takes the right key.
+    for (code, yes) in [
+        (KeyCode::Char('y'), true),
+        (KeyCode::Char('n'), false),
+        (KeyCode::Enter, false),
+        (KeyCode::Esc, false),
+    ] {
+        open(&mut app, &confirm);
+        assert_eq!(press(&mut app, KeyCode::Char('x')), None);
+        assert!(app.mode == AppMode::PluginDialog);
+        assert_eq!(press(&mut app, code), Some(Answer::Confirm(yes)));
+        assert!(app.mode == AppMode::Browsing && app.plugin_dialog.is_none());
+    }
+
+    open(&mut app, &input);
+    press(&mut app, KeyCode::Char('!'));
+    let text = Some("漢字!".to_string());
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(Answer::Input(text)));
+
+    open(&mut app, &pick);
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "branch29").is_none());
+    for _ in 0..40 {
+        press(&mut app, KeyCode::Down);
+    }
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "branch29").is_some(), "scrolls to the selection");
+    // branch1, branch10, ... of which this is the second
+    "CH1".chars().for_each(|c| {
+        press(&mut app, KeyCode::Char(c));
+    });
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Answer::Pick(Some(10)))
+    );
+
+    open(&mut app, &pick);
+    press(&mut app, KeyCode::Char('?'));
+    assert_eq!(press(&mut app, KeyCode::Enter), None, "nothing matches");
+    assert_eq!(press(&mut app, KeyCode::Esc), Some(Answer::Pick(None)));
+
+    // Keys meant for what was there before.
+    app.open_plugin_dialog(1, "p".to_string(), confirm, true);
+    assert_eq!(press(&mut app, KeyCode::Char('y')), None);
+    assert!(app.mode == AppMode::PluginDialog);
+    // The command is gone, e.g. because its plugin was disabled.
+    app.check_plugin_dialog();
+    assert!(app.mode == AppMode::Browsing && app.plugin_dialog.is_none());
 }

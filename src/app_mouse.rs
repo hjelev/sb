@@ -719,6 +719,7 @@ impl App {
                     self.themes.focus_down(crate::ui::theme::themes().len());
                 }
             }
+            AppMode::PluginDialog => self.scroll_plugin_dialog(scroll_up),
             AppMode::ConfirmDelete => {
                 if scroll_up {
                     self.confirm_delete.scroll_offset =

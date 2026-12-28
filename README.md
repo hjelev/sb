@@ -411,9 +411,11 @@ The `sb` API available to `entry()`, hooks, and `sb.spawn` callbacks:
 | `sb.setting(key, default?) -> value` | a setting from sb's config, see below |
 | `sb.stat(path) -> table\|nil` | `{ type, is_link, size, mtime }` of a file (following links), or `nil` if it doesn't exist |
 | `sb.quote(text) -> string` | quote a file name or other text for use in a shell command (Lua's `%q` is not safe for this) |
-| `sb.confirm(prompt) -> bool` | suspend the TUI, ask a yes/no question on plain stdio, return the answer (entry() only) |
-| `sb.input(prompt, prefill?) -> string\|nil` | suspend the TUI, prompt for a line of text on plain stdio, return it, or `prefill`/`nil` if left empty (entry() only) |
-| `sb.confirm_shell(cmd, question) -> bool` | suspend the TUI, run `cmd` with a real inherited terminal (so pagers/colorizers like `delta` work), then ask a yes/no question on the same screen and return the answer (entry() only) |
+| `sb.exec(cmd) -> result` | like `sb.spawn`, but waits for the end and returns `{ status, stdout, stderr }`. sb goes on meanwhile (commands only) |
+| `sb.confirm(prompt) -> bool` | ask a yes/no question in a dialog; anything but `y` is no (commands only) |
+| `sb.input(prompt, prefill?) -> string\|nil` | ask for a line of text in a dialog; `nil` if cancelled (commands only) |
+| `sb.pick(title, items) -> item, index` | let the user choose from a list, which typing filters. Items are strings, or tables with a `label`; `nil` if cancelled (commands only) |
+| `sb.confirm_shell(cmd, question) -> bool` | suspend the TUI, run `cmd` with a real inherited terminal (so pagers/colorizers like `delta` work), then ask a yes/no question on the same screen and return the answer (commands only) |
 | `sb.json_encode(value) -> string` / `sb.json_decode(str) -> value` | convert between Lua tables and JSON strings (e.g. for calling an HTTP API via `curl`/`sb.spawn`); errors on invalid input |
 | `sb.version()` / `sb.plugin_dir()` / `sb.data_dir()` | version string / the plugin's directory / a per-plugin state dir (`~/.config/sb/plugin-data/<name>`) |
 
@@ -425,9 +427,30 @@ Hooks run in the UI thread: a slow `io.popen` there freezes sb, `sb.spawn` doesn
 
 Each plugin has its own Lua state, so globals are not shared between plugins. A `<name>/main.lua` plugin can `require` the files next to it (`require("util")` loads `<name>/util.lua`). While the script loads and in `setup()` only the helpers `sb.setting`, `sb.stat`, `sb.quote`, `sb.json_*`, `sb.version`, `sb.plugin_dir` and `sb.data_dir` work; use `on_start` for the rest.
 
-Effects are applied after the Lua call returns (a plugin cannot observe its own `sb.cd` mid-call), hooks may not use the TUI-suspending calls, and `peek()` runs on a worker thread in a fresh Lua state where only the pure helpers exist (`setup()` is not re-run there). `sb.confirm`/`sb.input`/`sb.confirm_shell` are the exception — they run and return synchronously *during* the Lua call, but only from `entry()`; calling them from a hook or `peek()` raises an error. Plugins are ordinary user code with full `io`/`os` access — install only scripts you trust.
+Commands, i.e. `entry()` and those in `M.commands`, can wait for the user or for another program:
 
-Ready-to-copy samples live in [`examples/plugins/`](examples/plugins): `touch-notify` (command), `linecount` (previewer), `cdlog` (hooks + data dir), `duh` (background `sb.spawn`), and `git-commit` (`sb.confirm`/`sb.input` + a shelled-out git workflow).
+```lua
+function M.entry(ctx)
+    local r = sb.exec({ "git", "branch", "--format=%(refname:short)" })
+    local branches = {}
+    for name in r.stdout:gmatch("[^\n]+") do branches[#branches + 1] = name end
+    if #branches == 0 then return sb.notify("no branches") end
+    local branch = sb.pick("Switch to", branches)
+    if branch and sb.confirm("Switch to " .. branch .. "?") then
+        sb.exec({ "git", "switch", branch })
+        sb.refresh()
+    end
+end
+```
+
+- Effects such as `sb.cd` are applied when the command waits or ends, in that order; `ctx` stays as it was at the start.
+- During `sb.exec` the user can go on working, also in another directory. `sb.exec` and `sb.spawn` keep to the one the command was started in, but `sb.run` uses the active panel's: start it with `cd` if that matters.
+- A command goes on only when no other dialog or menu is open. It can't be started again before it ends. Reloading or disabling the plugin gives it up.
+- Waiting doesn't work in a coroutine of the plugin's own or in functions called by `table.sort` or `string.gsub`; that raises an error.
+
+Hooks and `sb.spawn` callbacks can't wait, ask or suspend the TUI. `peek()` runs on a worker thread in a fresh Lua state where only the pure helpers exist (`setup()` is not re-run there). Plugins are ordinary user code with full `io`/`os` access — install only scripts you trust.
+
+Ready-to-copy samples live in [`examples/plugins/`](examples/plugins): `touch-notify` (command), `linecount` (previewer), `cdlog` (hooks + data dir), `duh` (background `sb.spawn`), and `git-commit` (dialogs, `sb.exec` and `sb.run`).
 
 These samples are built into the binary and copied into `~/.config/sb/plugins/` the first time sb starts, whether you installed it with Homebrew, `cargo install` or the shell installer. `cdlog` and `linecount` start out disabled because they act on their own (logging every `cd`, taking over `.txt`/`.log` previews); turn them on in the Plugins panel (`P`). A plugin you delete stays deleted. New versions of sb update the samples you haven't changed; a file you edited or wrote yourself is never overwritten.
 

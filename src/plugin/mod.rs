@@ -20,6 +20,9 @@
 //! Each plugin has its own Lua state, so globals and `require`d modules of one
 //! can't get in the way of another.
 //!
+//! Commands run as coroutines: `sb.confirm`, `sb.input`, `sb.pick` and
+//! `sb.exec` pause them, and the event loop goes on until there is an answer.
+//!
 //! Calls into Lua never borrow `App`: each call receives a read-only context
 //! snapshot plus an `sb` API table whose functions queue [`PluginEffect`]s,
 //! applied to `&mut App` after the call returns. Lua errors are contained
@@ -133,6 +136,42 @@ impl PluginEffect {
             Self::EditPath(_) | Self::ViewPath(_) | Self::RunShellWait(_)
         )
     }
+}
+
+/// What a plugin's command waits for while it is paused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// `sb.exec`
+    Exec(api::SpawnCmd),
+    Dialog(Dialog),
+}
+
+/// A question to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Dialog {
+    Confirm { prompt: String },
+    Input { prompt: String, prefill: String },
+    Pick { title: String, items: Vec<String> },
+}
+
+/// The user's answer to a [`Dialog`]; `None` if cancelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Confirm(bool),
+    Input(Option<String>),
+    /// Index of the item.
+    Pick(Option<usize>),
+}
+
+/// How far a call into a plugin got: to its end, or to where it waits.
+#[derive(Debug, Default)]
+pub(crate) struct Step {
+    /// To be applied before the wait starts.
+    pub effects: Vec<PluginEffect>,
+    /// The paused command's token and what it waits for.
+    pub wait: Option<(u64, Wait)>,
+    /// A command, which may suspend the TUI, rather than a callback.
+    pub is_command: bool,
 }
 
 /// Messages sent back from plugin worker threads (`sb.spawn`), drained by

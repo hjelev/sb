@@ -108,6 +108,12 @@ function sb.run(cmd) end
 ---@param opts? sb.SpawnOptions
 function sb.spawn(cmd, on_done, opts) end
 
+---Run a command in the background and wait for its result, while sb goes on.
+---Only in `entry()` and commands.
+---@param cmd string|string[]
+---@return sb.SpawnResult
+function sb.exec(cmd) end
+
 ---Ask a yes/no question. Only in `entry()` and commands.
 ---@param prompt string
 ---@return boolean
@@ -118,6 +124,16 @@ function sb.confirm(prompt) end
 ---@param prefill? string
 ---@return string?
 function sb.input(prompt, prefill) end
+
+---Let the user choose from a list: strings, or tables with a `label`. Returns
+---the chosen item and its index; `nil` if cancelled. Only in `entry()` and
+---commands.
+---@generic T: string|number|{ label: string }
+---@param title string
+---@param items T[]
+---@return T?
+---@return integer?
+function sb.pick(title, items) end
 
 ---Run a shell command, then ask a yes/no question below its output.
 ---Only in `entry()` and commands.
