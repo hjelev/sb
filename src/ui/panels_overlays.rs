@@ -353,6 +353,10 @@ pub fn render_help_overlay(
                     "L: Select (again: menu) | Double L: Open | R: Parent folder".to_string(),
                 ),
                 (
+                    "Ctrl/Shift+Click".to_string(),
+                    "Mark item | Mark all up to it (or Alt+Click)".to_string(),
+                ),
+                (
                     format!("Tab / {}", k(Action::GoHome)),
                     "Edit path (or switch pane in preview) | Go home".to_string(),
                 ),

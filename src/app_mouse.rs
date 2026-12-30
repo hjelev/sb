@@ -918,10 +918,13 @@ impl App {
     }
 
     /// Select the clicked row, or open the menu of actions if it already was
-    /// selected, in the panel `was_active` before the click.
+    /// selected, in the panel `was_active` before the click. With Ctrl, mark
+    /// the row; with Shift, all up to it. Alt does the same as Shift, which
+    /// many terminals keep for selecting text.
     fn handle_list_click(
         &mut self,
         at: Position,
+        modifiers: KeyModifiers,
         area: Rect,
         was_active: DualPanelSide,
     ) -> Option<KeyEvent> {
@@ -930,6 +933,16 @@ impl App {
             self.active_panel = side;
         }
         let panel = self.active_panel_state_mut();
+        let range = modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
+        if range || modifiers.contains(KeyModifiers::CONTROL) {
+            if range {
+                panel.mark_range_to(index);
+            } else {
+                panel.toggle_mark_by_click(index);
+            }
+            self.start_selected_total_size_scan();
+            return None;
+        }
         let was_selected = side == was_active && panel.selected_index == index;
         panel.selected_index = index;
         panel.table_state.select(Some(index));
@@ -1065,7 +1078,15 @@ impl App {
 
     pub(crate) fn handle_mouse_event(&mut self, mouse: MouseEvent, area: Rect) -> Option<KeyEvent> {
         if self.mode == AppMode::ItemMenu {
-            return self.item_menu_mouse(mouse);
+            let key = self.item_menu_mouse(mouse);
+            // Clicks that mark items do so even if they close the menu.
+            let marks = mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && mouse
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::SHIFT | KeyModifiers::ALT);
+            if key.is_some() || !marks || self.mode == AppMode::ItemMenu {
+                return key;
+            }
         }
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -1222,7 +1243,7 @@ impl App {
                     return Some(key);
                 }
                 let at = Position::new(mouse.column, mouse.row);
-                if let Some(key) = self.handle_list_click(at, area, was_active) {
+                if let Some(key) = self.handle_list_click(at, mouse.modifiers, area, was_active) {
                     return Some(key);
                 }
                 if self.handle_tab_close_click(mouse.column, mouse.row, area) {

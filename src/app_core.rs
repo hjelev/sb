@@ -138,6 +138,7 @@ impl App {
                 list_scroll_dragging: false,
                 list_scroll_grab_offset: 0,
                 list_last_click: None,
+                marked_range: None,
                 tree_row_prefixes: Vec::new(),
                 selected_total_size: AsyncJobState::default(),
                 selected_total_size_pending: false,
@@ -256,6 +257,7 @@ impl App {
                 list_scroll_dragging: false,
                 list_scroll_grab_offset: 0,
                 list_last_click: None,
+                marked_range: None,
                 tree_row_prefixes: Vec::new(),
                 selected_total_size: AsyncJobState::default(),
                 selected_total_size_pending: false,
@@ -1243,6 +1245,45 @@ impl PanelState {
             self.selected_index = index.min(last);
             self.table_state.select(Some(self.selected_index));
         }
+    }
+
+    /// Mark the rows from the cursor to `index` and move the cursor there.
+    /// Doing so again only changes where that range ends.
+    pub(crate) fn mark_range_to(&mut self, index: usize) {
+        let rows = |a: usize, b: usize| a.min(b)..=a.max(b);
+        let mut start = self.selected_index;
+        if let Some((dir, first, last)) = self.marked_range.take()
+            && dir == self.dir
+            && last == self.selected_index
+            && rows(first, last).all(|row| self.marked_indices.contains(&row))
+        {
+            self.marked_indices
+                .retain(|row| !rows(first, last).contains(row));
+            start = first;
+        }
+        self.marked_indices.extend(rows(start, index));
+        self.marked_range = Some((self.dir.clone(), start, index));
+        self.list_last_click = None;
+        self.move_cursor_to(index);
+    }
+
+    /// Mark or unmark row `index` and move the cursor there. An item selected
+    /// by a plain click just before is marked as well, being part of what the
+    /// user selects.
+    pub(crate) fn toggle_mark_by_click(&mut self, index: usize) {
+        if let Some((dir, clicked, _)) = self.list_last_click.take()
+            && self.marked_indices.is_empty()
+            && dir == self.dir
+            && clicked == self.selected_index
+            && clicked != index
+        {
+            self.marked_indices.insert(clicked);
+        }
+        if !self.marked_indices.remove(&index) {
+            self.marked_indices.insert(index);
+        }
+        self.marked_range = None;
+        self.move_cursor_to(index);
     }
 
     pub(crate) fn cursor_path(&self) -> Option<PathBuf> {

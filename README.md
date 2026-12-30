@@ -171,6 +171,8 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `Enter` / `Right`: open entry / preview file
 - `Left` / `Backspace`: go to parent / leave mounted view
 - mouse left-click: select clicked entry; on the already selected entry: open a menu of the actions for it (open, edit, copy, rename, delete, ...), chosen by click, by `Up`/`Down` + `Enter`, or by the key shown next to them
+- mouse `Ctrl`+left-click: mark/unmark clicked entry, in addition to those already marked and the one clicked before
+- mouse `Shift`+left-click or `Alt`+left-click: mark everything from the current to the clicked entry; again: change where the range ends. Many terminals (GNOME Terminal, Ptyxis, ...) keep `Shift`+click for selecting text; use `Alt` there.
 - mouse double left-click: open clicked entry (same behavior as `Right`)
 - mouse right-click: go to parent / leave mounted view (same behavior as `Left`)
 - `Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End`: navigation

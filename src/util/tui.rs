@@ -2,6 +2,7 @@ use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{DisableMouseCapture, EnableMouseCapture},
     execute,
+    style::Print,
     terminal::{
         Clear as TermClear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
         disable_raw_mode, enable_raw_mode,
@@ -21,11 +22,17 @@ pub fn suspend_tui() -> io::Result<()> {
     Ok(())
 }
 
+/// Turn mouse capture on, and ask the terminal (XTSHIFTESCAPE) to report clicks
+/// with Shift, too, rather than select text. Not all of them do.
+fn start_mouse_reports() -> io::Result<()> {
+    execute!(io::stdout(), EnableMouseCapture, Print("\x1b[>1s"))
+}
+
 /// Turn mouse capture off and discard the reports already on their way, which
 /// the shell or the next program would take for typed text. Has to run while
 /// raw mode is still on, or the terminal echoes them.
 fn stop_mouse_reports() -> io::Result<()> {
-    execute!(io::stdout(), DisableMouseCapture)?;
+    execute!(io::stdout(), Print("\x1b[>0s"), DisableMouseCapture)?;
     #[cfg(unix)]
     discard_input_in_flight()?;
     Ok(())
@@ -54,7 +61,7 @@ fn discard_input_in_flight() -> io::Result<()> {
         tty.as_raw_fd()
     };
     if !NO_ANSWER.load(Ordering::Relaxed) {
-        execute!(io::stdout(), crossterm::style::Print("\x1b[5n"))?;
+        execute!(io::stdout(), Print("\x1b[5n"))?;
         if discard_until(fd, b"\x1b[0n", Duration::from_millis(500)) {
             return Ok(());
         }
@@ -109,7 +116,8 @@ fn discard_until(fd: std::os::fd::RawFd, answer: &[u8], timeout: Duration) -> bo
 /// Re-enter the TUI after an external process has finished.
 pub fn resume_tui() -> io::Result<()> {
     super::title::invalidate();
-    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    start_mouse_reports()?;
     enable_raw_mode()?;
     Ok(())
 }
@@ -125,7 +133,8 @@ pub fn resume_tui() -> io::Result<()> {
 /// `enable_raw_mode()` themselves (the surrounding sites vary in ordering).
 pub fn resume_tui_cleared() -> io::Result<()> {
     super::title::invalidate();
-    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    start_mouse_reports()?;
     execute!(io::stdout(), TermClear(ClearType::All), MoveTo(0, 0))?;
     Ok(())
 }
@@ -229,7 +238,8 @@ pub fn enter_session() -> io::Result<SessionGuard> {
     // turns raw mode back off.
     SESSION_ACTIVE.store(true, Ordering::SeqCst);
     let guard = SessionGuard(());
-    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    start_mouse_reports()?;
     super::title::save();
     Ok(guard)
 }

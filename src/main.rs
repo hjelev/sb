@@ -97,6 +97,8 @@ struct PanelState {
     list_scroll_dragging: bool,
     list_scroll_grab_offset: u16,
     list_last_click: Option<(PathBuf, usize, Instant)>,
+    /// The folder and the first and last clicked row of the range marked last.
+    marked_range: Option<(PathBuf, usize, usize)>,
     tree_row_prefixes: Vec<String>,
     selected_total_size: AsyncJobState<SelectedTotalSizeMsg>,
     selected_total_size_pending: bool,

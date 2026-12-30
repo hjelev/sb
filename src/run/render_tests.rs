@@ -529,6 +529,80 @@ fn press(app: &mut App, code: KeyCode) -> Option<ItemCommand> {
     app.item_menu_key(KeyEvent::new(code, KeyModifiers::NONE))
 }
 
+fn click_with(app: &mut App, modifiers: KeyModifiers, at: (u16, u16)) {
+    let event = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: at.0,
+        row: at.1,
+        modifiers,
+    };
+    assert_eq!(app.handle_mouse_event(event, SCREEN), None);
+    assert!(app.mode == AppMode::Browsing);
+}
+
+/// The names of the marked items, in a string.
+fn marked(app: &App) -> String {
+    let names = app.active_panel_state().marked_entries();
+    let names: Vec<_> = names.map(crate::util::classify::entry_name).collect();
+    names.join(" ")
+}
+
+#[test]
+fn ctrl_clicks_mark_single_items() {
+    let dir = dir_with(&["a1", "b1", "c1", "d1"]);
+    let mut app = app_in(dir.path());
+    let (buf, _) = draw(&mut app, SCREEN);
+    let at = |name: &str| find(&buf, name).unwrap();
+    let ctrl = KeyModifiers::CONTROL;
+
+    // The cursor starts on the first item, which nobody selected.
+    click_with(&mut app, ctrl, at("c1"));
+    assert_eq!(marked(&app), "c1");
+    click_with(&mut app, ctrl, at("d1"));
+    assert_eq!(marked(&app), "c1 d1");
+    // Twice in a row is no double-click.
+    click_with(&mut app, ctrl, at("d1"));
+    click_with(&mut app, ctrl, at("c1"));
+    assert_eq!(marked(&app), "");
+    click_with(&mut app, ctrl, at("b1"));
+    assert_eq!(marked(&app), "b1", "not what was unmarked");
+
+    // A clicked item is part of the selection, also if its menu is open.
+    for menu_open in [false, true] {
+        app.left.marked_indices.clear();
+        app.left.move_cursor_to(if menu_open { 0 } else { 1 });
+        click(&mut app, at("a1"));
+        assert_eq!(app.mode == AppMode::ItemMenu, menu_open);
+        click_with(&mut app, ctrl, at("c1"));
+        assert_eq!(marked(&app), "a1 c1");
+    }
+}
+
+#[test]
+fn shift_clicks_mark_everything_up_to_the_item() {
+    let dir = dir_with(&["a1", "b1", "c1", "d1", "e1"]);
+    let mut app = app_in(dir.path());
+    let (buf, _) = draw(&mut app, SCREEN);
+    let at = |name: &str| find(&buf, name).unwrap();
+    for modifiers in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
+        app.left.marked_indices.clear();
+        wait_after_click(&mut app);
+        click(&mut app, at("c1"));
+        click_with(&mut app, modifiers, at("e1"));
+        assert_eq!(marked(&app), "c1 d1 e1");
+        // Again: the range ends elsewhere, also on the other side.
+        click_with(&mut app, modifiers, at("d1"));
+        assert_eq!(marked(&app), "c1 d1");
+        click_with(&mut app, modifiers, at("b1"));
+        assert_eq!(marked(&app), "b1 c1");
+        // What is marked otherwise stays.
+        click_with(&mut app, KeyModifiers::CONTROL, at("e1"));
+        assert_eq!(marked(&app), "b1 c1 e1");
+        click_with(&mut app, modifiers, at("d1"));
+        assert_eq!(marked(&app), "b1 c1 d1 e1");
+    }
+}
+
 /// Forget the last click, as if it was long ago.
 fn wait_after_click(app: &mut App) {
     app.left.list_last_click = None;
