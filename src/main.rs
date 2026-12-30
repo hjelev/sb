@@ -1,6 +1,9 @@
 impl App {
     fn mode_shows_main_scrollbar(&self) -> bool {
-        matches!(self.mode, AppMode::Browsing | AppMode::PathEditing)
+        matches!(
+            self.mode,
+            AppMode::Browsing | AppMode::PathEditing | AppMode::ItemMenu
+        )
     }
 
     fn is_preview_mode(&self) -> bool {
@@ -41,6 +44,7 @@ mod app_git;
 mod app_images;
 mod app_init;
 mod app_input;
+mod app_item_menu;
 mod app_jobs;
 mod app_listing;
 mod app_meta;
@@ -576,6 +580,8 @@ struct App {
     plugins_panel: PluginsPanelState,
     /// A plugin's question to the user.
     plugin_dialog: Option<app_plugin_dialog::PluginDialog>,
+    /// The menu of actions for the clicked item.
+    item_menu: Option<app_item_menu::ItemMenu>,
     /// Watched by the running file jobs; see `app_jobs`.
     jobs_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// AI commit-message settings and runtime: provider/model/key edit buffers,

@@ -2,10 +2,12 @@
 
 use super::run_loop_body::{PaneImageStep, draw_frame};
 use super::*;
+use crate::app_item_menu::ItemCommand;
 use crate::app_model::SshHost;
 use crate::ui::dialogs::DialogTarget;
+use crate::util::keymap::Action;
 use crate::{DualPanelSide, PathFilterMode, PathInputFilter, ViewMode};
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{backend::TestBackend, buffer::Buffer};
 use std::path::Path;
 
@@ -136,6 +138,7 @@ fn every_mode_draws_in_a_terminal_of_any_size() {
         Shortcuts,
         Plugins,
         PluginDialog,
+        ItemMenu,
     ];
     let sizes = [
         (1, 1),
@@ -452,7 +455,7 @@ fn plugin_dialogs_draw_in_a_terminal_of_any_size() {
 fn plugin_dialogs_answer_to_keys() {
     use crate::app_plugin_dialog::DialogKey;
     use crate::plugin::Answer;
-    use crossterm::event::{KeyCode, KeyEvent};
+    use crossterm::event::KeyEvent;
 
     let dir = dir_with(&["a"]);
     let mut app = app_in(dir.path());
@@ -520,4 +523,123 @@ fn plugin_dialogs_answer_to_keys() {
     // The command is gone, e.g. because its plugin was disabled.
     app.check_plugin_dialog();
     assert!(app.mode == AppMode::Browsing && app.plugin_dialog.is_none());
+}
+
+fn press(app: &mut App, code: KeyCode) -> Option<ItemCommand> {
+    app.item_menu_key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+/// Forget the last click, as if it was long ago.
+fn wait_after_click(app: &mut App) {
+    app.left.list_last_click = None;
+    app.right.list_last_click = None;
+}
+
+#[test]
+fn clicking_the_selected_item_opens_a_menu_of_actions() {
+    let dir = dir_with(&["aa.txt", "bb.txt"]);
+    let mut app = app_in(dir.path());
+    let (buf, _) = draw(&mut app, SCREEN);
+    let at = find(&buf, "bb.txt").unwrap();
+    assert_eq!(click(&mut app, at), None);
+    assert!(app.mode == AppMode::Browsing, "it only selects");
+    assert_eq!(app.left.selected_index, 1);
+
+    wait_after_click(&mut app);
+    assert_eq!(click(&mut app, at), None);
+    assert!(app.mode == AppMode::ItemMenu);
+    let (buf, _) = draw(&mut app, SCREEN);
+    for label in ["Open", "View", "Edit", "Copy", "Rename", "Delete"] {
+        assert!(find(&buf, &format!("│ {label}")).is_some(), "{label}");
+    }
+
+    // A click on a row chooses it, by way of Enter.
+    let rename = find(&buf, "│ Rename").unwrap();
+    let key = click(&mut app, (rename.0 + 3, rename.1)).unwrap();
+    assert_eq!(
+        app.item_menu_key(key),
+        Some(ItemCommand::Action(Action::Rename))
+    );
+    assert!(app.mode == AppMode::Browsing && app.item_menu.is_none());
+
+    // So does its key.
+    app.open_item_menu(at.into());
+    assert_eq!(press(&mut app, KeyCode::Char('?')), None);
+    assert!(app.mode == AppMode::ItemMenu);
+    assert_eq!(
+        press(&mut app, KeyCode::Char('d')),
+        Some(ItemCommand::Action(Action::Delete))
+    );
+
+    // Elsewhere, a click only closes the menu.
+    app.open_item_menu(at.into());
+    draw(&mut app, SCREEN);
+    assert_eq!(click(&mut app, (0, 2)), None);
+    assert!(app.mode == AppMode::Browsing);
+    assert_eq!(app.left.selected_index, 1);
+
+    app.open_item_menu(at.into());
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert!(app.mode == AppMode::Browsing);
+}
+
+#[test]
+fn double_clicks_open_the_item_whether_or_not_it_was_selected() {
+    let dir = dir_with(&["aa.txt", "bb.txt"]);
+    let mut app = app_in(dir.path());
+    let (buf, _) = draw(&mut app, SCREEN);
+    for name in ["aa.txt", "bb.txt"] {
+        let at = find(&buf, name).unwrap();
+        wait_after_click(&mut app);
+        assert_eq!(click(&mut app, at), None);
+        draw(&mut app, SCREEN);
+        assert_eq!(click(&mut app, at).unwrap().code, KeyCode::Right);
+        assert!(app.mode == AppMode::Browsing);
+    }
+}
+
+#[test]
+fn the_item_menu_is_for_the_panel_in_use() {
+    let dir = dir_with(&["aa", "bb"]);
+    let mut app = app_in(dir.path());
+    show_dual_panel(&mut app);
+    draw(&mut app, SCREEN);
+    let right = app.right_table_and_list_areas(SCREEN).unwrap().1;
+    let at = (right.x + 3, right.y);
+    // The first item is selected there, but the click switches panels.
+    click(&mut app, at);
+    assert!(app.mode == AppMode::Browsing && app.right_panel_active());
+    wait_after_click(&mut app);
+    click(&mut app, at);
+    assert!(app.mode == AppMode::ItemMenu && app.right_panel_active());
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "Move to other panel").is_some());
+}
+
+#[test]
+fn the_item_menu_tells_what_applies_to_marked_items_and_fits_small_screens() {
+    let dir = dir_with(&["aa", "bb", "cc"]);
+    let mut app = app_in(dir.path());
+    app.left.marked_indices = [1, 2].into();
+    app.open_item_menu(Position::new(79, 23));
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(find(&buf, "Delete (2 marked)").is_some());
+
+    // The last row scrolls into view, and clicks follow.
+    let small = Rect::new(0, 0, 40, 8);
+    press(&mut app, KeyCode::End);
+    let (buf, _) = draw(&mut app, small);
+    let mark = find(&buf, "│ Mark").unwrap();
+    let key = click(&mut app, (mark.0 + 3, mark.1)).unwrap();
+    assert_eq!(
+        app.item_menu_key(key),
+        Some(ItemCommand::Key(KeyCode::Char(' ')))
+    );
+
+    // Not for whatever took the place of the item.
+    app.open_item_menu(Position::new(5, 5));
+    std::fs::remove_file(dir.path().join("aa")).unwrap();
+    app.refresh_entries().unwrap();
+    assert_eq!(press(&mut app, KeyCode::Char('d')), None);
+    assert!(app.mode == AppMode::Browsing);
 }

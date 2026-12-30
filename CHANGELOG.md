@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Plugins: `sb.pick(title, items)` lets the user choose from a list, which typing filters.
 - Plugins: `sb.exec(cmd)` runs a command and returns its result, while sb stays usable.
+- Clicking the already selected item opens a menu of the actions for it, like edit, copy, rename and delete.
 
 ### Changed
 

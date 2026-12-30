@@ -261,7 +261,7 @@ pub(crate) fn finish_plugin_step(
 /// Execute a rebindable Browsing-mode command. Bodies are the former
 /// per-key match arms of [`handle_browsing_key`], keyed by [`Action`] so the
 /// user's keymap decides which key triggers them.
-fn dispatch_action(
+pub(crate) fn dispatch_action(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     app: &mut App,
     action: Action,

@@ -350,7 +350,7 @@ pub fn render_help_overlay(
                 ),
                 (
                     "Mouse Click".to_string(),
-                    "L: Select | Double L: Open | R: Parent folder".to_string(),
+                    "L: Select (again: menu) | Double L: Open | R: Parent folder".to_string(),
                 ),
                 (
                     format!("Tab / {}", k(Action::GoHome)),

@@ -371,6 +371,8 @@ pub(crate) enum AppMode {
     Plugins,
     /// A plugin asks something; see `App::plugin_dialog`.
     PluginDialog,
+    /// The actions for the item that was clicked; see `App::item_menu`.
+    ItemMenu,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

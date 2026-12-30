@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 
 use crate::ui;
 use crate::util::list::{cursor_down, cursor_up};
@@ -900,47 +900,49 @@ impl App {
         None
     }
 
-    pub(crate) fn handle_main_list_click(
+    /// The panel and the index of the list row at a screen position.
+    fn list_row_at(&self, at: Position, area: Rect) -> Option<(DualPanelSide, usize)> {
+        let left = self.main_table_and_list_areas(area);
+        let right = self.right_table_and_list_areas(area);
+        let (side, list_area) = [(DualPanelSide::Left, left), (DualPanelSide::Right, right)]
+            .into_iter()
+            .filter_map(|(side, areas)| Some((side, areas?.1)))
+            .find(|(_, list_area)| list_area.contains(at))?;
+        let panel = match side {
+            DualPanelSide::Left => &self.left,
+            DualPanelSide::Right => &self.right,
+        };
+        let row = (at.y - list_area.y) as usize;
+        let index = panel.table_state.offset().saturating_add(row);
+        (index < panel.entries.len()).then_some((side, index))
+    }
+
+    /// Select the clicked row, or open the menu of actions if it already was
+    /// selected, in the panel `was_active` before the click.
+    fn handle_list_click(
         &mut self,
-        column: u16,
-        row: u16,
+        at: Position,
         area: Rect,
+        was_active: DualPanelSide,
     ) -> Option<KeyEvent> {
-        let (_, list_area) = self.main_table_and_list_areas(area)?;
-        if list_area.width == 0 || list_area.height == 0 {
-            return None;
-        }
-        if column < list_area.x
-            || column >= list_area.x + list_area.width
-            || row < list_area.y
-            || row >= list_area.y + list_area.height
-        {
-            return None;
-        }
-
-        let row_rel = row.saturating_sub(list_area.y) as usize;
-        let target_idx = self.left.table_state.offset().saturating_add(row_rel);
-        if target_idx >= self.left.entries.len() {
-            return None;
-        }
-
-        self.left.selected_index = target_idx;
-        self.left.table_state.select(Some(target_idx));
+        let (side, index) = self.list_row_at(at, area)?;
         if self.is_dual_panel_mode() {
-            self.active_panel = DualPanelSide::Left;
+            self.active_panel = side;
         }
+        let panel = self.active_panel_state_mut();
+        let was_selected = side == was_active && panel.selected_index == index;
+        panel.selected_index = index;
+        panel.table_state.select(Some(index));
 
-        let is_double_click = Self::update_list_double_click_state(
-            &mut self.left.list_last_click,
-            &self.left.dir,
-            target_idx,
-        );
-
+        let is_double_click =
+            Self::update_list_double_click_state(&mut panel.list_last_click, &panel.dir, index);
         if is_double_click {
-            Some(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
-        } else {
-            None
+            return Some(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         }
+        if was_selected {
+            self.open_item_menu(at);
+        }
+        None
     }
 
     pub(crate) fn scroll_main_list_from_scrollbar_row(
@@ -1026,47 +1028,6 @@ impl App {
         ))
     }
 
-    pub(crate) fn handle_right_list_click(
-        &mut self,
-        column: u16,
-        row: u16,
-        area: Rect,
-    ) -> Option<KeyEvent> {
-        let (_, list_area) = self.right_table_and_list_areas(area)?;
-        if list_area.width == 0 || list_area.height == 0 {
-            return None;
-        }
-        if column < list_area.x
-            || column >= list_area.x + list_area.width
-            || row < list_area.y
-            || row >= list_area.y + list_area.height
-        {
-            return None;
-        }
-
-        let row_rel = row.saturating_sub(list_area.y) as usize;
-        let target_idx = self.right.table_state.offset().saturating_add(row_rel);
-        if target_idx >= self.right.entries.len() {
-            return None;
-        }
-
-        self.right.selected_index = target_idx;
-        self.right.table_state.select(Some(target_idx));
-        self.active_panel = DualPanelSide::Right;
-
-        let is_double_click = Self::update_list_double_click_state(
-            &mut self.right.list_last_click,
-            &self.right.dir,
-            target_idx,
-        );
-
-        if is_double_click {
-            Some(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn scroll_right_list_from_scrollbar_row(
         &mut self,
         area: Rect,
@@ -1103,6 +1064,9 @@ impl App {
     }
 
     pub(crate) fn handle_mouse_event(&mut self, mouse: MouseEvent, area: Rect) -> Option<KeyEvent> {
+        if self.mode == AppMode::ItemMenu {
+            return self.item_menu_mouse(mouse);
+        }
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 if self.is_dual_panel_mode()
@@ -1179,6 +1143,7 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                let was_active = self.active_side();
                 if self.is_dual_panel_mode() {
                     if let Some((left_frame, right_frame)) = self.dual_panel_frame_areas(area) {
                         let in_left = mouse.column >= left_frame.x
@@ -1256,10 +1221,8 @@ impl App {
                 if let Some(key) = self.handle_footer_shortcut_click(mouse.column, mouse.row) {
                     return Some(key);
                 }
-                if let Some(key) = self.handle_main_list_click(mouse.column, mouse.row, area) {
-                    return Some(key);
-                }
-                if let Some(key) = self.handle_right_list_click(mouse.column, mouse.row, area) {
+                let at = Position::new(mouse.column, mouse.row);
+                if let Some(key) = self.handle_list_click(at, area, was_active) {
                     return Some(key);
                 }
                 if self.handle_tab_close_click(mouse.column, mouse.row, area) {

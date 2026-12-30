@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_item_menu::ItemCommand;
 use crate::app_plugin_dialog::DialogKey;
 use crate::ui::theme;
 use crate::util::list::{cursor_down, cursor_up};
@@ -777,6 +778,14 @@ pub(crate) fn handle_app_key_event_body(
                 handle_text_input_key(app, key);
             }
             DialogKey::Ignored => {}
+        },
+        AppMode::ItemMenu => match app.item_menu_key(key) {
+            Some(ItemCommand::Key(code)) => {
+                let key = KeyEvent::new(code, KeyModifiers::NONE);
+                return handle_browsing_key(terminal, app, key, deferred);
+            }
+            Some(ItemCommand::Action(action)) => return dispatch_action(terminal, app, action),
+            None => {}
         },
         AppMode::PasteConflict => {
             app.handle_paste_conflict_key(key.code);

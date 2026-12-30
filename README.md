@@ -170,7 +170,7 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `\``: toggle modes
 - `Enter` / `Right`: open entry / preview file
 - `Left` / `Backspace`: go to parent / leave mounted view
-- mouse left-click: select clicked entry
+- mouse left-click: select clicked entry; on the already selected entry: open a menu of the actions for it (open, edit, copy, rename, delete, ...), chosen by click, by `Up`/`Down` + `Enter`, or by the key shown next to them
 - mouse double left-click: open clicked entry (same behavior as `Right`)
 - mouse right-click: go to parent / leave mounted view (same behavior as `Left`)
 - `Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End`: navigation
