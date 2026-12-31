@@ -38,6 +38,7 @@ mod app_ai;
 mod app_archive;
 mod app_core;
 mod app_delete;
+mod app_dialog;
 mod app_download;
 mod app_files;
 mod app_git;
@@ -199,7 +200,7 @@ struct GitInfoState {
 }
 
 /// AI organize-plan review state: the request channel, the proposed plan and its
-/// target directory, and the overlay's scroll/button focus. Grouped out of `App`.
+/// target directory, and the overlay's scroll position. Grouped out of `App`.
 #[derive(Default)]
 struct OrganizeState {
     rx: Option<Receiver<OrganizePlanMsg>>,
@@ -207,7 +208,6 @@ struct OrganizeState {
     work_dir: Option<PathBuf>,
     scroll_offset: u16,
     max_offset: u16,
-    button_focus: u8,
 }
 
 /// SQLite preview overlay state: the db path, table list + selection, the
@@ -240,15 +240,15 @@ struct IntegrationUiState {
 }
 
 /// Delete-confirmation overlay state: the captured targets, scroll position, and
-/// button focus (plus the bookmark-delete confirmation variant). Grouped out of
-/// `App`.
+/// button focus. Grouped out of `App`.
 #[derive(Default)]
 struct ConfirmDeleteState {
     targets: Vec<ui::dialogs::DialogTarget>,
     scroll_offset: u16,
     max_offset: u16,
-    button_focus: u8,
-    bookmark_button_focus: u8,
+    focus: ui::dialogs::DeleteChoice,
+    /// Whether all targets are where there is a trash.
+    has_trash: bool,
 }
 
 /// Themes panel selection state: the selected theme row plus the focus flags for
@@ -542,13 +542,13 @@ struct App {
     /// Integrations panel: selection, enable/disable overrides, cached rows, the
     /// search box, and the pending brew-install prompt.
     integration: IntegrationUiState,
-    /// Delete-confirmation overlay: captured targets, scroll, and button focus
-    /// (including the bookmark-delete variant).
+    /// Delete-confirmation overlay: captured targets, scroll, and button focus.
     confirm_delete: ConfirmDeleteState,
     delete: app_delete::DeleteOperation,
     /// Help overlay scroll + logo-image render state.
     help: HelpState,
-    confirm_integration_install_button_focus: u8,
+    /// The button in focus in a dialog, once the user moved it; see `app_dialog`.
+    dialog_focus: Option<usize>,
     /// Background git-info cache and in-flight probe channel/timestamp.
     git: GitInfoState,
     /// When true, the top-right header clock is replaced by the disk-usage pill
@@ -556,6 +556,8 @@ struct App {
     disable_clock: bool,
     /// Hide per-file notes in the file list (persisted `hide_notes`).
     hide_notes: bool,
+    split_percent: crate::app_model::SplitPercent,
+    background: ui::palette::Background,
     size: SizeState,
     /// Tree-view per-directory expansion depths and the last +/- tap (for
     /// double-tap detection).

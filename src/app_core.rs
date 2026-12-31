@@ -1,5 +1,6 @@
 //! Core `App` methods (navigation, entries, input, confirm dialogs, bookmarks).
 //! Extracted from main.rs to keep the entry-point file navigable.
+use crate::ui::dialogs::DeleteChoice;
 use crate::*;
 
 impl App {
@@ -61,6 +62,9 @@ impl App {
             app.disable_clock = dc;
         }
         app.hide_notes = persist.hide_notes;
+        app.split_percent = persist.split_percent;
+        app.background = persist.background;
+        ui::palette::set_background(persist.background);
         app.preview.wrap = persist.preview_wrap;
         // Persisted filename-color mode; applied before set_active_theme so the
         // first render-cache build uses it.
@@ -179,10 +183,12 @@ impl App {
             confirm_delete: ConfirmDeleteState::default(),
             delete: Default::default(),
             help: HelpState::default(),
-            confirm_integration_install_button_focus: 0,
+            dialog_focus: None,
             git: GitInfoState::default(),
             disable_clock: false,
             hide_notes: false,
+            split_percent: Default::default(),
+            background: Default::default(),
             size: SizeState::default(),
             tree: TreeState::default(),
             sort_menu_selected: 0,
@@ -902,58 +908,25 @@ impl App {
             .collect();
         self.confirm_delete.scroll_offset = 0;
         self.confirm_delete.max_offset = 0;
-        self.confirm_delete.button_focus = 0;
+        let mut targets = self.confirm_delete.targets.iter();
+        let has_trash = !targets.any(|t| self.is_without_trash(&t.path));
+        self.confirm_delete.has_trash = has_trash;
+        self.confirm_delete.focus = DeleteChoice::initial(has_trash);
         self.mode = AppMode::ConfirmDelete;
     }
 
     pub(crate) fn cancel_integration_install_prompt(&mut self) {
-        self.confirm_integration_install_button_focus = 1;
         self.mode = AppMode::Integrations;
         self.clear_integration_install_prompt();
         self.set_status("integration install cancelled");
-    }
-
-    pub(crate) fn handle_ok_cancel_focus_key(
-        key: KeyCode,
-        focus: &mut u8,
-        allow_hl_tab: bool,
-    ) -> bool {
-        match key {
-            KeyCode::Left => {
-                *focus = 0;
-                true
-            }
-            KeyCode::Right => {
-                *focus = 1;
-                true
-            }
-            KeyCode::Char('h') if allow_hl_tab => {
-                *focus = 0;
-                true
-            }
-            KeyCode::Char('l') | KeyCode::Tab if allow_hl_tab => {
-                *focus = 1;
-                true
-            }
-            _ => false,
-        }
     }
 
     pub(crate) fn handle_confirm_integration_install_key(
         &mut self,
         key: KeyEvent,
     ) -> io::Result<bool> {
-        if Self::handle_ok_cancel_focus_key(
-            key.code,
-            &mut self.confirm_integration_install_button_focus,
-            true,
-        ) {
-            return Ok(false);
-        }
-
         match key.code {
             KeyCode::Char('y') => {
-                self.confirm_integration_install_button_focus = 0;
                 self.confirm_integration_install()?;
                 Ok(true)
             }
@@ -961,26 +934,17 @@ impl App {
                 self.cancel_integration_install_prompt();
                 Ok(false)
             }
-            KeyCode::Enter => {
-                if self.confirm_integration_install_button_focus == 0 {
-                    self.confirm_integration_install()?;
-                    Ok(true)
-                } else {
-                    self.cancel_integration_install_prompt();
-                    Ok(false)
-                }
-            }
             _ => Ok(false),
         }
     }
 
     pub(crate) fn handle_confirm_delete_key(&mut self, key: KeyEvent) {
-        if Self::handle_ok_cancel_focus_key(key.code, &mut self.confirm_delete.button_focus, false)
-        {
-            return;
-        }
-
+        let state = &mut self.confirm_delete;
         match key.code {
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
+                let right = matches!(key.code, KeyCode::Right | KeyCode::Tab);
+                state.focus = state.focus.neighbor(state.has_trash, right);
+            }
             KeyCode::Up => {
                 self.confirm_delete.scroll_offset =
                     self.confirm_delete.scroll_offset.saturating_sub(1);
@@ -997,26 +961,23 @@ impl App {
                 self.confirm_delete.scroll_offset =
                     (self.confirm_delete.scroll_offset + 8).min(self.confirm_delete.max_offset);
             }
-            KeyCode::Char('t') => self.trash_selected_targets(),
-            KeyCode::Enter | KeyCode::Char('y') => {
-                if key.code == KeyCode::Enter && self.confirm_delete.button_focus == 1 {
-                    self.mode = AppMode::Browsing;
-                } else {
-                    self.confirm_delete_selected_targets();
-                }
-            }
-            KeyCode::Char('n') | KeyCode::Esc => {
-                self.mode = AppMode::Browsing;
-            }
+            KeyCode::Char('t') => self.finish_confirm_delete(DeleteChoice::Trash),
+            KeyCode::Char('y') => self.finish_confirm_delete(DeleteChoice::Forever),
+            KeyCode::Char('n') | KeyCode::Esc => self.finish_confirm_delete(DeleteChoice::Cancel),
+            KeyCode::Enter => self.finish_confirm_delete(self.confirm_delete.focus),
             _ => {}
         }
     }
 
-    pub(crate) fn handle_organize_key(&mut self, key: KeyEvent) {
-        if Self::handle_ok_cancel_focus_key(key.code, &mut self.organize.button_focus, false) {
-            return;
+    pub(crate) fn finish_confirm_delete(&mut self, choice: DeleteChoice) {
+        match choice {
+            DeleteChoice::Trash => self.trash_selected_targets(),
+            DeleteChoice::Forever => self.confirm_delete_selected_targets(),
+            DeleteChoice::Cancel => self.mode = AppMode::Browsing,
         }
+    }
 
+    pub(crate) fn handle_organize_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Up => {
                 self.organize.scroll_offset = self.organize.scroll_offset.saturating_sub(1);
@@ -1032,10 +993,8 @@ impl App {
                 self.organize.scroll_offset =
                     (self.organize.scroll_offset + 8).min(self.organize.max_offset);
             }
-            KeyCode::Enter | KeyCode::Char('y') => {
-                if key.code == KeyCode::Enter && self.organize.button_focus == 1 {
-                    self.cancel_organize();
-                } else if self.organize.plan.is_some() {
+            KeyCode::Char('y') => {
+                if self.organize.plan.is_some() {
                     self.apply_organize_plan();
                 }
             }
@@ -1070,6 +1029,50 @@ impl App {
         ui::panels::panel_tab_bar_line(active, theme_id, nerd_font, avail_width)
     }
 
+    /// The two halves of `content` in the split views, whose border the user can
+    /// move; `None` in the normal view.
+    pub(crate) fn split(&self, content: Rect) -> Option<(Rect, Rect)> {
+        let left = match self.view_mode {
+            ViewMode::Normal => return None,
+            ViewMode::Preview => self.split_percent.preview,
+            ViewMode::DualPanel => self.split_percent.dual,
+        };
+        let [left, right] = Layout::horizontal([
+            Constraint::Percentage(left),
+            Constraint::Percentage(100 - left),
+        ])
+        .areas(content);
+        Some((left, right))
+    }
+
+    /// Move the border between the panels a step to the right or left.
+    pub(crate) fn move_split(&mut self, right: bool) {
+        const STEP: u16 = 5;
+        let percent = match self.view_mode {
+            ViewMode::Normal => {
+                self.set_status("only the split views have a border to move");
+                return;
+            }
+            ViewMode::Preview => &mut self.split_percent.preview,
+            ViewMode::DualPanel => &mut self.split_percent.dual,
+        };
+        let moved = if right {
+            *percent + STEP
+        } else {
+            percent.saturating_sub(STEP)
+        };
+        *percent = SplitPercent::clamp(moved);
+        let split = self.split_percent;
+        if self.is_preview_mode() {
+            // Some previews are made for the width of the pane.
+            self.pause_pane_video_for_input();
+            self.preview.cache.clear();
+            self.preview.target_path = None;
+            self.request_preview_for_selected();
+        }
+        self.persist_setting(|cfg| cfg.split_percent = split);
+    }
+
     pub(crate) fn dual_panel_frame_areas(&self, area: Rect) -> Option<(Rect, Rect)> {
         if !self.is_dual_panel_mode() || self.mode != AppMode::Browsing {
             return None;
@@ -1088,11 +1091,7 @@ impl App {
             chunks[0].height.saturating_sub(header_reserved_rows),
         );
 
-        let split = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(content_area);
-        Some((split[0], split[1]))
+        self.split(content_area)
     }
 
     pub(crate) fn update_list_double_click_state(
@@ -1195,23 +1194,9 @@ impl App {
     }
 
     pub(crate) fn handle_confirm_delete_bookmark_key(&mut self, key: KeyEvent) {
-        if Self::handle_ok_cancel_focus_key(
-            key.code,
-            &mut self.confirm_delete.bookmark_button_focus,
-            false,
-        ) {
-            return;
-        }
         match key.code {
             KeyCode::Char('y') => {
-                self.confirm_delete.bookmark_button_focus = 0;
                 self.delete_bookmark(self.bookmarks.delete_idx);
-                self.mode = AppMode::Bookmarks;
-            }
-            KeyCode::Enter => {
-                if self.confirm_delete.bookmark_button_focus == 0 {
-                    self.delete_bookmark(self.bookmarks.delete_idx);
-                }
                 self.mode = AppMode::Bookmarks;
             }
             KeyCode::Char('n') | KeyCode::Esc => {

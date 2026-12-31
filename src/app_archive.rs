@@ -294,7 +294,7 @@ impl App {
 
             self.archive.extract_targets = targets;
             self.mode = AppMode::ConfirmExtract;
-            self.set_status("confirm extraction: press y to continue");
+            self.set_status("confirm extraction");
             return;
         }
 

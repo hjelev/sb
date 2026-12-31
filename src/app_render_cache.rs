@@ -40,6 +40,10 @@ pub(crate) struct ListAggregates {
     pub(crate) percent_total: Option<u64>,
     /// Widest trimmed size column across the list (min 1).
     pub(crate) max_size_width: usize,
+    /// Whether not all items have the same group or owner. If they do, there is
+    /// no need for a column.
+    pub(crate) groups_differ: bool,
+    pub(crate) owners_differ: bool,
 }
 
 impl ListAggregates {
@@ -53,6 +57,12 @@ impl ListAggregates {
             ),
             percent_total: ui::list_metrics::panel_percent_total(cache, true),
             max_size_width: ui::list_metrics::panel_size_width(cache, true),
+            groups_differ: cache
+                .windows(2)
+                .any(|pair| pair[0].group_name != pair[1].group_name),
+            owners_differ: cache
+                .windows(2)
+                .any(|pair| pair[0].owner_name != pair[1].owner_name),
         }
     }
 }
@@ -66,31 +76,12 @@ pub(crate) struct EntryRenderConfig {
 }
 
 impl App {
-    /// Memoised: consulted once per entry while building the render cache.
-    fn terminal_background_is_light() -> bool {
-        static LIGHT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *LIGHT.get_or_init(Self::detect_terminal_background_is_light)
-    }
-
-    fn detect_terminal_background_is_light() -> bool {
-        std::env::var("COLORFGBG")
-            .ok()
-            .and_then(|value| {
-                value
-                    .split(';')
-                    .filter_map(|part| part.trim().parse::<u8>().ok())
-                    .next_back()
-            })
-            .map(|bg| bg >= 8)
-            .unwrap_or(false)
-    }
-
     fn icon_theme_for(theme_id: ThemeId) -> Theme {
         match theme_spec(theme_id).icon_theme_mode {
             IconThemeMode::Light => Theme::Light,
             IconThemeMode::Dark => Theme::Dark,
             IconThemeMode::Auto => {
-                if Self::terminal_background_is_light() {
+                if ui::palette::terminal_is_light() {
                     Theme::Light
                 } else {
                     Theme::Dark
@@ -114,7 +105,12 @@ impl App {
 
         if is_symlink {
             return (
-                "\u{f1177}".to_string(),
+                if nerd_font_active {
+                    "\u{f1177}"
+                } else {
+                    "🔗"
+                }
+                .to_string(),
                 Style::default().fg(theme.text_symlink),
             );
         }
@@ -155,7 +151,9 @@ impl App {
             } else {
                 let icon_theme = Self::icon_theme_for(theme_id);
                 let data = icon_for_file(&DevFile::new(Path::new(name)), Some(icon_theme));
-                let color = Color::from_str(data.color).unwrap_or(theme.icon_default_file);
+                let color = Color::from_str(data.color)
+                    .map(|color| ui::palette::ensure_contrast(color, theme.bg_panel))
+                    .unwrap_or(theme.icon_default_file);
                 (data.icon.to_string(), Style::default().fg(color))
             }
         } else if is_dir {
@@ -247,6 +245,7 @@ impl App {
             let file_color = icon_data
                 .as_ref()
                 .and_then(|i| Color::from_str(i.color).ok())
+                .map(|color| ui::palette::ensure_contrast(color, theme.bg_panel))
                 .unwrap_or(theme.text_normal);
             Style::default().fg(file_color)
         };

@@ -266,7 +266,7 @@ pub(crate) fn render_item_menu(f: &mut Frame, app: &mut App, screen: Rect) {
         .title(format!(" {title} "))
         .title_style(normal);
     menu.list = block.inner(area);
-    f.render_widget(Clear, area);
+    crate::ui::panels::clear_for_dialog(f, area, theme);
     f.render_widget(block, area);
 
     let shown = menu.list.height as usize;

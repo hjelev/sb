@@ -55,7 +55,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
             dialog_h,
         );
         let title = format!(" Rename \"{}\" ", old_name);
-        f.render_widget(Clear, rename_area);
+        ui::panels::clear_for_dialog(f, rename_area, &active_theme);
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
@@ -112,20 +112,18 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
     ) {
         let area = f.area();
         let rename_area = input_box_area(area);
-        f.render_widget(Clear, rename_area);
+        ui::panels::clear_for_dialog(f, rename_area, &active_theme);
         let title = match app.mode {
-            AppMode::DownloadInput => " Download URL (w: URL [name], quote URL if needed) ",
+            AppMode::DownloadInput => " Download: URL [name] (quote the URL if needed) ",
             AppMode::DownloadNaming => " Save Download As ",
             AppMode::PasteRenaming => " Paste As ",
             AppMode::NewFile => " New File Name ",
             AppMode::NewFolder => " New Folder Name ",
-            AppMode::ArchiveCreate => " Create Archive (Enter=Confirm, Esc=Cancel) ",
-            AppMode::NoteEditing => " Note (Enter=Save, Esc=Cancel) ",
-            AppMode::CommandInput => " Command (; Enter=Run, Esc=Cancel) ",
-            AppMode::GitCommitMessage => {
-                " Commit Message (Enter=Commit+Push, Ctrl+G=AI, Esc=Cancel) "
-            }
-            AppMode::GitTagInput => " Tag (Enter=Create+Push Tag, Esc=Cancel) ",
+            AppMode::ArchiveCreate => " Create Archive ",
+            AppMode::NoteEditing => " Note ",
+            AppMode::CommandInput => " Command ",
+            AppMode::GitCommitMessage => " Commit Message ",
+            AppMode::GitTagInput => " Tag ",
             _ => " New Name ",
         };
         app.clamp_input_cursor();
@@ -148,51 +146,9 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
             cursor_y,
         ));
     } else if app.mode == AppMode::ConfirmDownloadOverwrite {
-        let area = f.area();
-        let file_name = app
-            .transfer
-            .download_pending_name
-            .as_deref()
-            .unwrap_or("download");
-        let lines = [
-            "Overwrite existing file?".to_string(),
-            String::new(),
-            format!(" {}", file_name),
-            String::new(),
-            " y / Enter = overwrite    n / Esc = cancel".to_string(),
-        ];
-        let msg = lines.join("\n");
-        let content_w = lines
-            .iter()
-            .map(|line| line.chars().count() as u16)
-            .max()
-            .unwrap_or(28);
-        let dialog_w = (content_w + 2)
-            .max(40)
-            .min(area.width.saturating_sub(4).max(1));
-        let dialog_h = (lines.len() as u16 + 2)
-            .max(7)
-            .min(area.height.saturating_sub(4).max(1));
-        let confirm_area = Rect::new(
-            (area.width.saturating_sub(dialog_w)) / 2,
-            (area.height.saturating_sub(dialog_h)) / 2,
-            dialog_w,
-            dialog_h,
-        );
-        f.render_widget(Clear, confirm_area);
-        f.render_widget(
-            Paragraph::new(msg)
-                .wrap(Wrap { trim: true })
-                .style(Style::default().fg(active_theme.overlay_section))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .title(" Confirm Download Overwrite ")
-                        .title_style(Style::default().fg(active_theme.text_normal)),
-                ),
-            confirm_area,
-        );
+        let name = app.transfer.download_pending_name.as_deref();
+        let text = format!("\"{}\" already exists.", name.unwrap_or("download"));
+        app.render_button_dialog(f, "Overwrite?", vec![Line::from(text)]);
     } else if app.mode == AppMode::Bookmarks
         || app.mode == AppMode::BookmarkEditing
         || app.mode == AppMode::ConfirmDeleteBookmark
@@ -216,11 +172,8 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
         if app.mode == AppMode::BookmarkEditing {
             let area = f.area();
             let rename_area = input_box_area(area);
-            f.render_widget(Clear, rename_area);
-            let title = format!(
-                " Set Bookmark {} (Enter=Save, Esc=Cancel) ",
-                app.bookmarks.edit_idx
-            );
+            ui::panels::clear_for_dialog(f, rename_area, &active_theme);
+            let title = format!(" Set Bookmark {} ", app.bookmarks.edit_idx);
             app.clamp_input_cursor();
             let avail_w = (rename_area.width as usize).saturating_sub(2);
             let (visible_text, cursor_col) =
@@ -241,7 +194,6 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                 rename_area.y + 1,
             ));
         } else if app.mode == AppMode::ConfirmDeleteBookmark {
-            let area = f.area();
             let bm_idx = app.bookmarks.delete_idx;
             let path_str = app
                 .bookmarks()
@@ -251,18 +203,9 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let from_env = std::env::var(format!("SB_BOOKMARK_{}", bm_idx)).is_ok();
-            ui::dialogs::render_confirm_delete_bookmark_dialog(
-                f,
-                area,
-                &ui::dialogs::ConfirmDeleteBookmarkView {
-                    bookmark_idx: bm_idx,
-                    bookmark_path: &path_str,
-                    from_env,
-                    button_focus: app.confirm_delete.bookmark_button_focus,
-                    nerd_font_active: app.nerd_font_active,
-                    theme: &active_theme,
-                },
-            );
+            let lines =
+                ui::dialogs::delete_bookmark_lines(bm_idx, &path_str, from_env, &active_theme);
+            app.render_button_dialog(f, "Delete bookmark?", lines);
         }
     } else if app.mode == AppMode::Integrations {
         let area = f.area();
@@ -305,6 +248,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                 color_mode: app.filename_color_mode,
                 disable_clock: app.disable_clock,
                 hide_notes: app.hide_notes,
+                background: app.background,
             },
             &mut app.footer_shortcut_zones,
         );
@@ -425,148 +369,59 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
     } else if app.mode == AppMode::SshPicker {
         render_ssh_picker_overlay(f, app, ctx, tab_overlay_anchor);
     } else if app.mode == AppMode::ConfirmQuit {
-        let area = f.area();
-        let lines = [
-            format!("Still {}.", app.running_jobs().join(", ")),
-            if app.running_jobs() == ["deleting"] {
-                "What is already deleted stays deleted.".to_string()
-            } else {
-                "Stopping removes unfinished files.".to_string()
-            },
-            String::new(),
-            "y = stop and quit".to_string(),
-            "s = stop, but stay in sb".to_string(),
-            "n / Esc = keep going".to_string(),
+        let jobs = app.running_jobs();
+        let effect = if jobs == ["deleting"] {
+            "What is already deleted stays deleted."
+        } else {
+            "Stopping removes unfinished files."
+        };
+        let lines = vec![
+            Line::from(format!("Still {}.", jobs.join(", "))),
+            Line::from(effect),
         ];
-        let content_w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
-        let dialog_w = (content_w + 2)
-            .max(40)
-            .min(area.width.saturating_sub(4).max(1));
-        let dialog_h = (lines.len() as u16 + 2).min(area.height.saturating_sub(4).max(1));
-        let confirm_area = Rect::new(
-            (area.width.saturating_sub(dialog_w)) / 2,
-            (area.height.saturating_sub(dialog_h)) / 2,
-            dialog_w,
-            dialog_h,
-        );
-        f.render_widget(Clear, confirm_area);
-        f.render_widget(
-            Paragraph::new(lines.join("\n"))
-                .wrap(Wrap { trim: true })
-                .style(Style::default().fg(active_theme.overlay_section))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .title(" Quit? ")
-                        .title_style(Style::default().fg(active_theme.text_normal)),
-                ),
-            confirm_area,
-        );
+        app.render_button_dialog(f, "Quit?", lines);
     } else if app.mode == AppMode::PluginDialog {
         crate::app_plugin_dialog::render_plugin_dialog(f, app);
     } else if app.mode == AppMode::ItemMenu {
         crate::app_item_menu::render_item_menu(f, app, ctx.main);
     } else if app.mode == AppMode::PasteConflict {
-        let area = f.area();
-        let lines = app
-            .transfer
-            .paste_conflict
-            .as_ref()
-            .map(|conflict| conflict.dialog_lines())
-            .unwrap_or_default();
-        let content_w = lines
-            .iter()
-            .map(|line| UnicodeWidthStr::width(line.as_str()) as u16)
-            .max()
-            .unwrap_or(0);
-        let dialog_w = (content_w + 4).min(area.width.saturating_sub(2).max(1));
-        let dialog_h = (lines.len() as u16 + 2).min(area.height);
-        let dialog_area = Rect::new(
-            (area.width - dialog_w) / 2,
-            (area.height - dialog_h) / 2,
-            dialog_w,
-            dialog_h,
-        );
-        f.render_widget(Clear, dialog_area);
-        f.render_widget(
-            Paragraph::new(lines.join("\n"))
-                .wrap(Wrap { trim: false })
-                .style(Style::default().fg(active_theme.overlay_section))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .padding(ratatui::widgets::Padding::horizontal(1))
-                        .title(" Name Taken ")
-                        .title_style(Style::default().fg(active_theme.text_normal)),
-                ),
-            dialog_area,
-        );
+        let conflict = app.transfer.paste_conflict.as_ref();
+        let lines = conflict.map(|c| c.dialog_lines()).unwrap_or_default();
+        let lines = lines.into_iter().map(Line::from).collect();
+        app.render_button_dialog(f, "Name taken", lines);
     } else if app.mode == AppMode::ConfirmExtract {
         let area = f.area();
         let to_extract = &app.archive.extract_targets;
-        let mut msg_lines: Vec<String> =
-            vec!["Extract selected archives?".to_string(), String::new()];
         let max_list_rows = (area.height.saturating_sub(10) as usize).clamp(1, 14);
-        for (idx, path) in to_extract.iter().enumerate() {
-            if idx >= max_list_rows {
-                break;
-            }
-            let name = crate::util::classify::display_name(path.as_path());
-            msg_lines.push(format!(" - {}", name));
-        }
+        let mut lines: Vec<Line> = to_extract
+            .iter()
+            .take(max_list_rows)
+            .map(|path| Line::from(crate::util::classify::display_name(path)))
+            .collect();
         if to_extract.len() > max_list_rows {
             let remaining = to_extract.len() - max_list_rows;
-            msg_lines.push(format!(" ... and {} more", remaining));
+            lines.push(Line::from(format!("... and {remaining} more")));
         }
-        msg_lines.push(String::new());
-        msg_lines.push("Each archive is extracted to its own folder".to_string());
-        msg_lines.push("  y = confirm    n / Esc = cancel".to_string());
-        let msg = msg_lines.join("\n");
-
-        let content_w = msg_lines
-            .iter()
-            .map(|line| line.chars().count() as u16)
-            .max()
-            .unwrap_or(28);
-        let content_h = msg_lines.len() as u16;
-        let max_w = area.width.saturating_sub(4).max(1);
-        let max_h = area.height.saturating_sub(4).max(1);
-        let dialog_w = (content_w + 2).max(40).min(max_w);
-        let dialog_h = (content_h + 2).max(7).min(max_h);
-        let confirm_area = Rect::new(
-            (area.width.saturating_sub(dialog_w)) / 2,
-            (area.height.saturating_sub(dialog_h)) / 2,
-            dialog_w,
-            dialog_h,
-        );
-        f.render_widget(Clear, confirm_area);
-        f.render_widget(
-            Paragraph::new(msg)
-                .wrap(Wrap { trim: true })
-                .style(Style::default().fg(active_theme.overlay_section))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .title(" Confirm Extract ")
-                        .title_style(Style::default().fg(active_theme.text_normal)),
-                ),
-            confirm_area,
-        );
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            "Each archive is extracted to its own folder.",
+            Style::default().fg(active_theme.text_dim),
+        ));
+        app.render_button_dialog(f, "Extract?", lines);
     } else if app.mode == AppMode::ConfirmIntegrationInstall {
-        let area = f.area();
-        let msg_lines = app.confirm_integration_install_msg_lines();
-        let confirm_area = app.confirm_integration_install_dialog_area(area);
-        ui::dialogs::render_confirm_integration_install_dialog(
-            f,
-            &msg_lines,
-            confirm_area,
-            app.confirm_integration_install_button_focus,
-            app.nerd_font_active,
-            &active_theme,
-        );
+        let label = Style::default().fg(active_theme.accent_primary);
+        let lines = app
+            .confirm_integration_install_msg_lines()
+            .into_iter()
+            .map(|line| match line.split_once(':') {
+                Some((name, value)) => Line::from(vec![
+                    Span::styled(format!("{name}:"), label),
+                    Span::raw(value.to_string()),
+                ]),
+                None => Line::from(line),
+            })
+            .collect();
+        app.render_button_dialog(f, "Install integration?", lines);
     } else if app.mode == AppMode::ConfirmDelete {
         let area = f.area();
         let to_delete = &app.confirm_delete.targets;
@@ -580,7 +435,8 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                 title: &title,
                 to_delete,
                 scroll_offset: app.confirm_delete.scroll_offset,
-                confirm_focused: app.confirm_delete.button_focus == 0,
+                focus: app.confirm_delete.focus,
+                has_trash: app.confirm_delete.has_trash,
                 show_icons: app.show_icons,
                 nerd_font_active: app.nerd_font_active,
                 theme: &active_theme,
@@ -616,13 +472,12 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                         folders: &plan.folders,
                         moves: &plan.moves,
                         scroll_offset: app.organize.scroll_offset,
-                        confirm_focused: app.organize.button_focus == 0,
-                        nerd_font_active: app.nerd_font_active,
                         theme: &active_theme,
                     },
                 );
                 app.organize.max_offset = organize_state.max_offset;
                 app.organize.scroll_offset = organize_state.clamped_offset;
+                app.render_dialog_buttons(f, organize_state.buttons);
             }
             None => {
                 let title = " Organize ";
@@ -637,7 +492,7 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                     dialog_w,
                     dialog_h,
                 );
-                f.render_widget(Clear, box_area);
+                ui::panels::clear_for_dialog(f, box_area, &active_theme);
                 let block = Block::default()
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)

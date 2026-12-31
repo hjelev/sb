@@ -153,6 +153,21 @@ impl App {
         }
     }
 
+    pub(crate) fn plugin_asks_yes_or_no(&self) -> bool {
+        let dialog = self.plugin_dialog.as_ref().map(|open| &open.dialog);
+        matches!(dialog, Some(Dialog::Confirm { .. }))
+    }
+
+    /// The keys of the open dialog, for the footer.
+    pub(crate) fn plugin_dialog_keys(&self) -> &'static [(&'static str, &'static str)] {
+        match self.plugin_dialog.as_ref().map(|open| &open.dialog) {
+            Some(Dialog::Confirm { .. }) => &[("y", "Yes"), ("n", "No")],
+            Some(Dialog::Input { .. }) => &[("Enter", "OK"), ("Esc", "Cancel")],
+            Some(Dialog::Pick { .. }) => &[("Enter", "Choose"), ("Esc", "Cancel")],
+            None => &[],
+        }
+    }
+
     pub(crate) fn scroll_plugin_dialog(&mut self, up: bool) {
         if let Some(PluginDialog {
             dialog: Dialog::Pick { items, .. },
@@ -185,6 +200,17 @@ pub(crate) fn render_plugin_dialog(f: &mut Frame, app: &mut App) {
     let theme = crate::ui::theme::theme_spec(app.active_theme);
     let screen = f.area();
     app.clamp_input_cursor();
+    if let Some(PluginDialog {
+        dialog: Dialog::Confirm { prompt },
+        plugin,
+        ..
+    }) = &app.plugin_dialog
+    {
+        let (title, prompt) = (plugin.clone(), prompt.clone());
+        let lines = prompt.lines().map(Line::from).collect();
+        app.render_button_dialog(f, &title, lines);
+        return;
+    }
     let Some(open) = &app.plugin_dialog else {
         return;
     };
@@ -217,64 +243,28 @@ pub(crate) fn render_plugin_dialog(f: &mut Frame, app: &mut App) {
         }
     };
     match &open.dialog {
-        Dialog::Confirm { prompt } => {
-            const KEYS: &str = "y = yes    n / Enter / Esc = no";
-            let widest = prompt.lines().map(str::width).max().unwrap_or(0);
-            let width = (widest.max(KEYS.len()) + FRAME).min(max_width);
-            let inner = width.saturating_sub(FRAME).max(1);
-            // Wrapping at words takes at most a row more than at characters
-            // for texts of a few rows.
-            let rows: usize = prompt
-                .lines()
-                .map(|line| match line.width() {
-                    w if w <= inner => 1,
-                    w => w.div_ceil(inner) + 1,
-                })
-                .sum();
-            let area = centered(screen, width, rows + 4);
-            f.render_widget(Clear, area);
-            let block = block(&open.plugin);
-            let [text, _, keys] = Layout::vertical([
-                Constraint::Min(0),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .areas(block.inner(area));
-            f.render_widget(block, area);
-            f.render_widget(
-                Paragraph::new(prompt.as_str())
-                    .wrap(Wrap { trim: false })
-                    .style(normal),
-                text,
-            );
-            f.render_widget(Paragraph::new(KEYS).style(dim), keys);
-        }
+        // Drawn above.
+        Dialog::Confirm { .. } => {}
         Dialog::Input { prompt, .. } => {
-            let title = format!("{prompt} (Enter=OK, Esc=Cancel)");
-            let width = (title.width() + FRAME)
+            let width = (prompt.width() + FRAME)
                 .max(screen.width as usize / 2)
                 .min(max_width);
             let area = centered(screen, width, 3);
-            f.render_widget(Clear, area);
-            let block = block(&title);
+            crate::ui::panels::clear_for_dialog(f, area, theme);
+            let block = block(prompt);
             let inner = block.inner(area);
             f.render_widget(block, area);
             field(f, inner, "");
         }
         Dialog::Pick { title, items } => {
-            const KEYS: &str = "↑↓ = select    Enter = choose    Esc = cancel";
             let widest = items.iter().map(|i| i.width()).max().unwrap_or(0);
-            let width = widest.max(title.width()).max(KEYS.width()) + FRAME;
-            let height = (items.len() + 4).min((screen.height as usize * 2 / 3).max(8));
+            let width = widest.max(title.width()).max(36) + FRAME;
+            let height = (items.len() + 3).min((screen.height as usize * 2 / 3).max(8));
             let area = centered(screen, width.min(max_width), height);
-            f.render_widget(Clear, area);
+            crate::ui::panels::clear_for_dialog(f, area, theme);
             let block = block(title);
-            let [filter, list, keys] = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Min(0),
-                Constraint::Length(1),
-            ])
-            .areas(block.inner(area));
+            let [filter, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
+                .areas(block.inner(area));
             f.render_widget(block, area);
             field(f, filter, "> ");
             let found = matches(items, &app.input_buffer);
@@ -301,7 +291,6 @@ pub(crate) fn render_plugin_dialog(f: &mut Frame, app: &mut App) {
                 })
                 .collect();
             f.render_widget(Paragraph::new(lines), list);
-            f.render_widget(Paragraph::new(KEYS).style(dim), keys);
         }
     }
 }

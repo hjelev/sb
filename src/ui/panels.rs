@@ -3,7 +3,7 @@ use crate::ui::theme::{ThemeId, theme_spec};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     prelude::*,
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -164,11 +164,13 @@ pub fn panel_tab_bar_line(
             // Active tab: a rounded pill with the selected background. The cap
             // glyphs replace the label's existing padding spaces so the rendered
             // width is unchanged — keeping `panel_tab_hit_test` aligned.
-            if nerd_font {
+            if round_ends(nerd_font) {
                 let cap_style = Style::default().fg(pill_bg);
                 spans.push(Span::styled(PILL_LEFT_CAP, cap_style));
                 spans.push(Span::styled(label.trim().to_string(), pill_text));
                 spans.push(Span::styled(PILL_RIGHT_CAP, cap_style));
+            } else if crate::ui::palette::no_color() {
+                spans.push(Span::styled(format!("[{}]", label.trim()), pill_text));
             } else {
                 spans.push(Span::styled(label, pill_text));
             }
@@ -233,6 +235,13 @@ pub(crate) fn render_scrollbar_track(
         spec.accent_primary,
         spec.divider,
     );
+}
+
+/// Clear `area` for a dialog, in the panel colors of the theme.
+pub(crate) fn clear_for_dialog(f: &mut Frame, area: Rect, theme: &crate::ui::theme::ThemeSpec) {
+    f.render_widget(Clear, area);
+    let colors = Style::default().bg(theme.bg_panel).fg(theme.text_normal);
+    f.render_widget(Block::default().style(colors), area);
 }
 
 /// Prepend a single space to each line (for left-padding inside overlay panels).
@@ -319,59 +328,84 @@ fn darken(color: Color, factor: f32) -> Color {
     }
 }
 
+/// Whether to draw pills with round ends. These are glyphs of Nerd Fonts, and
+/// mere half circles if there are no colors.
+pub(crate) fn round_ends(nerd_font: bool) -> bool {
+    nerd_font && !crate::ui::palette::no_color()
+}
+
 /// Spans for a single footer shortcut: a single two-tone pill. The key segment
 /// (lighter `bg_selected`) flows straight into the darker label segment, sharing
 /// one rounded outline — rounded caps only on the outer left/right ends. With
 /// nerd fonts the ends are Powerline caps; without, it degrades to a square
-/// two-tone background block. No `:` separator.
+/// two-tone background block, with a space between the two.
 pub fn shortcut_spans(
     key: &str,
     description: &str,
     nerd_font: bool,
     spec: &crate::ui::theme::ThemeSpec,
 ) -> Vec<Span<'static>> {
+    pill_spans(key, " ", description, round_ends(nerd_font), spec)
+}
+
+/// The position in the list, as a pill like those of the shortcuts.
+pub(crate) fn counter_spans(
+    position: &str,
+    total: &str,
+    nerd_font: bool,
+    spec: &crate::ui::theme::ThemeSpec,
+) -> Vec<Span<'static>> {
+    pill_spans(position, "/", total, round_ends(nerd_font), spec)
+}
+
+/// `separator` is only needed for a pill that isn't `round`.
+fn pill_spans(
+    key: &str,
+    separator: &str,
+    label: &str,
+    round: bool,
+    spec: &crate::ui::theme::ThemeSpec,
+) -> Vec<Span<'static>> {
     let key_bg = spec.bg_selected;
-    let label_bg = darken(key_bg, 0.45);
+    let label_bg = if spec.is_light() {
+        spec.bg_inactive_panel
+    } else {
+        darken(key_bg, 0.45)
+    };
     let key_fg = spec.selection_fg();
-    let label_fg = crate::ui::palette::readable_fg(label_bg, Color::Black, spec.text_normal);
+    let label_fg = crate::ui::palette::fg_on(label_bg, spec.text_normal);
     let key_style = Style::default()
         .fg(key_fg)
         .bg(key_bg)
         .add_modifier(Modifier::BOLD);
     let label_style = Style::default().fg(label_fg).bg(label_bg);
-    let mut spans: Vec<Span<'static>> = Vec::new();
-
-    if nerd_font {
+    if !round {
+        return vec![
+            Span::styled(key.to_string(), key_style),
+            Span::styled(format!("{separator}{label}"), label_style),
+        ];
+    }
+    vec![
         // Outer left cap: gray rounding out of the footer background.
-        spans.push(Span::styled(PILL_LEFT_CAP, Style::default().fg(key_bg)));
-        spans.push(Span::styled(key.to_string(), key_style));
+        Span::styled(PILL_LEFT_CAP, Style::default().fg(key_bg)),
+        Span::styled(key.to_string(), key_style),
         // Junction cap: gray rounded edge drawn over the dark label background,
         // so the key segment appears to round into the darker area.
-        spans.push(Span::styled(
-            PILL_RIGHT_CAP,
-            Style::default().fg(key_bg).bg(label_bg),
-        ));
-        spans.push(Span::styled(description.to_string(), label_style));
+        Span::styled(PILL_RIGHT_CAP, Style::default().fg(key_bg).bg(label_bg)),
+        Span::styled(label.to_string(), label_style),
         // Outer right cap: dark rounding back into the footer background.
-        spans.push(Span::styled(PILL_RIGHT_CAP, Style::default().fg(label_bg)));
-    } else {
-        spans.push(Span::styled(key.to_string(), key_style));
-        spans.push(Span::styled(description.to_string(), label_style));
-    }
-    spans
+        Span::styled(PILL_RIGHT_CAP, Style::default().fg(label_bg)),
+    ]
 }
 
 /// Rendered display width of a shortcut produced by [`shortcut_spans`].
 ///
 /// Compact: no inner padding. Nerd fonts add three rounded caps (left,
-/// junction, right) around the key and label text; the square fallback is just
-/// the two text segments.
+/// junction, right) around the key and label text; the square fallback is the
+/// two text segments and a space.
 pub fn shortcut_width(key: &str, description: &str, nerd_font: bool) -> usize {
-    if nerd_font {
-        key.width() + description.width() + 3
-    } else {
-        key.width() + description.width()
-    }
+    let extra = if round_ends(nerd_font) { 3 } else { 1 };
+    key.width() + description.width() + extra
 }
 
 pub fn shortcut_footer_line(
@@ -480,7 +514,9 @@ pub(crate) fn selector_edge_spans(
     nerd_font: bool,
 ) -> (Span<'static>, Span<'static>) {
     if is_selected {
-        if nerd_font {
+        if crate::ui::palette::no_color() {
+            (Span::raw(">"), Span::raw(" "))
+        } else if nerd_font {
             (
                 Span::styled("", Style::default().fg(spec.bg_selected).bg(spec.bg_panel)),
                 Span::styled("", Style::default().fg(spec.bg_selected).bg(spec.bg_panel)),

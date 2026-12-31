@@ -66,6 +66,8 @@ pub fn list_current_directory(
     // As with `ls --color=auto`; escape codes only get in the way in a pipe.
     let to_terminal = io::stdout().is_terminal();
     let no_color = config.no_color || !to_terminal;
+    crate::ui::palette::set_background(persist.background);
+    let light = crate::ui::palette::terminal_is_light();
     let paint = |text: &str, color: CtColor| {
         let text = style(text.to_string());
         if no_color { text } else { text.with(color) }
@@ -286,6 +288,7 @@ pub fn list_current_directory(
                 rt_to_ct_color(list_temperature::size_color_for(
                     cache.size_bytes,
                     size_min_max,
+                    light,
                 ))
             };
             let date_color = if no_color {
@@ -294,6 +297,7 @@ pub fn list_current_directory(
                 rt_to_ct_color(list_temperature::date_color_for(
                     cache.modified_unix,
                     &date_rank_by_ts,
+                    light,
                 ))
             };
             let pct_color = size_color;
@@ -307,7 +311,7 @@ pub fn list_current_directory(
             print!("{}", trailing_pad);
             if show_meta {
                 let perms_segments =
-                    list_render::permission_gradient_segments(perms_col, perms_width);
+                    list_render::permission_gradient_segments(perms_col, perms_width, light);
                 print!(" ");
                 for (text, color) in perms_segments {
                     let seg = match (no_color, color) {

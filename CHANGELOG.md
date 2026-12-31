@@ -13,14 +13,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `sb.exec(cmd)` runs a command and returns its result, while sb stays usable.
 - Clicking the already selected item opens a menu of the actions for it, like edit, copy, rename and delete.
 - `Ctrl`+click marks single items, and `Shift`+click everything between the current and the clicked item. `Alt`+click does the same as `Shift`+click, for terminals that keep that for selecting text.
+- The list has column headers, which show how it is sorted. The split views show that at the top of each panel, if there is room.
+- `<` and `>` move the border between the panels in the split views. Each view remembers its own.
+- Setting for the terminal's background (`Terminal background` in Themes), for light terminals that don't tell by `COLORFGBG`.
 
 ### Changed
 
 - Plugins: `sb.confirm` and `sb.input` open a dialog instead of clearing the screen. What a command did before asking, like `sb.cd`, is now visible behind it.
 - The `git-commit` plugin no longer blocks sb while the AI writes the commit message.
+- The footer offers the shortcuts for the selected, marked or copied items, or the keys of the open dialog, instead of always the same ones. All shortcuts are in the help (`h`).
+- `Enter` in the delete dialog moves to the trash instead of deleting for good, which now has a button of its own (or `y`). On remotes and in archives, which have no trash, `Cancel` is preselected.
+- Files show their real size instead of the disk space they take (`45B`, not `4.0K`), also in `sb -l` and the totals.
+- The list only shows group and owner if not all items have the same, and dates are shorter: `18:48` for today, `1 Jun` for this year, else `Jun 2024`. `sb -l` still shows them in full.
+- The split views show sizes in narrower panels, before giving room to the date.
+- All dialogs that ask for a decision have buttons, which work with the arrow keys or `Tab`, `Enter` and the mouse. The keys are in the footer.
+- Marked items have a bar at their left, also under the cursor, and the `marked` colors of the theme or skin.
+- A path too long for the header or a panel title is shortened at its start, so that the current folder stays visible.
+- The original theme has colors for light terminals, if the terminal tells by `COLORFGBG` that it is one.
 
 ### Fixed
 
+- Marked items looked like the one under the cursor in most themes, and the `marked` colors of skins were ignored.
+- Dialogs had the background of the terminal instead of that of the theme.
+- File names were hard to read in the solarized theme, as were some file types in other themes.
+- The `…` of shortened names was cut off in wide lists and in the right panel.
+- Without a Nerd Font, links had an icon that needs one, and the position in the list lacked a separator (`320` for 3 of 20).
+- With `NO_COLOR`, there were half circles around keys and buttons, and nothing showed which button or tab was selected.
 - The `git-commit` plugin uses the AI model chosen in the settings instead of always the default one.
 
 ## [0.15.0] - 2026-12-29

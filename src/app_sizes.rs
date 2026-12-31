@@ -572,8 +572,7 @@ impl App {
         follow_symlink_dir: bool,
         cancel: Option<&AtomicBool>,
     ) -> io::Result<u64> {
-        // Best-effort size walk for display: uses disk-usage bytes on Unix to avoid
-        // huge apparent sizes from virtual files (for example /proc/kcore).
+        // Best-effort size walk for display.
         let metadata = match fs::symlink_metadata(src) {
             Ok(m) => m,
             Err(_) => return Ok(0),
@@ -608,16 +607,18 @@ impl App {
         Ok(fold_tree(dir, cancel, &size, u64::saturating_add))
     }
 
+    /// The size of a file, as `ls -l` shows it. Virtual files that only claim to
+    /// be huge (/proc/kcore: 128 TB) count as empty.
     pub(crate) fn display_leaf_size(metadata: &fs::Metadata) -> u64 {
+        const TERABYTE: u64 = 1 << 40;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            metadata.blocks().saturating_mul(512)
+            if metadata.blocks() == 0 && metadata.len() >= TERABYTE {
+                return 0;
+            }
         }
-        #[cfg(not(unix))]
-        {
-            metadata.len()
-        }
+        metadata.len()
     }
 }
 

@@ -717,3 +717,499 @@ fn the_item_menu_tells_what_applies_to_marked_items_and_fits_small_screens() {
     assert_eq!(press(&mut app, KeyCode::Char('d')), None);
     assert!(app.mode == AppMode::Browsing);
 }
+
+fn dir_with_long_name() -> (tempfile::TempDir, String) {
+    let long = "long".repeat(40);
+    (dir_with(&["a", "b", &long]), long)
+}
+
+#[test]
+fn shortened_names_say_so_in_every_layout() {
+    let (dir, _) = dir_with_long_name();
+    let mut app = app_in(dir.path());
+    show_dual_panel(&mut app);
+    for icons in [true, false] {
+        app.show_icons = icons;
+        app.refresh_entries().unwrap();
+        app.refresh_right_panel_entries().unwrap();
+        for sizes in [true, false] {
+            app.size.folder_size_enabled = sizes;
+            for width in [40, 60, 80, 100, 130, 160, 180] {
+                let screen = Rect::new(0, 0, width, 24);
+                app.view_mode = ViewMode::Normal;
+                let (buf, _) = draw(&mut app, screen);
+                let row = row_text(&buf, find(&buf, "longlong").unwrap().1);
+                assert_eq!(row.matches('…').count(), 1, "{width}: {row}");
+
+                app.view_mode = ViewMode::DualPanel;
+                let (buf, _) = draw(&mut app, screen);
+                let row = row_text(&buf, find(&buf, "long").unwrap().1);
+                assert_eq!(row.matches('…').count(), 2, "{width}: {row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_name_under_the_cursor_takes_the_whole_row_if_it_is_long() {
+    let (dir, long) = dir_with_long_name();
+    let mut app = app_in(dir.path());
+    app.left.move_cursor_to(2);
+    let (buf, _) = draw(&mut app, Rect::new(0, 0, 180, 24));
+    assert!(find(&buf, &long).is_some());
+    let (buf, _) = draw(&mut app, SCREEN);
+    let row = row_text(&buf, find(&buf, "long").unwrap().1);
+    assert!(row.trim_end().ends_with('…'), "{row}");
+}
+
+#[test]
+fn marked_rows_stand_out_also_under_the_cursor() {
+    let dir = dir_with(&["aa", "bb", "cc"]);
+    let mut app = app_in(dir.path());
+    show_dual_panel(&mut app);
+    app.left.marked_indices = [0, 1].into();
+    app.right.marked_indices = [0, 1].into();
+    for theme in ["nord", "midnight commander", "cyberpunk-neon"] {
+        app.set_active_theme(ui::theme::theme_by_name(theme));
+        let spec = *ui::theme::theme_spec(app.active_theme);
+        let (buf, _) = draw(&mut app, SCREEN);
+        // The cursor is on the first row of both panels.
+        let y = find(&buf, "aa").unwrap().1;
+        for x in [1, 41] {
+            let edges: Vec<&str> = (y..y + 3).map(|y| buf[(x, y)].symbol()).collect();
+            assert_eq!(edges, ["▌", "▌", " "], "{theme}");
+            let marked = &buf[(x, y + 1)];
+            assert_eq!((marked.fg, marked.bg), (spec.marked_fg, spec.marked_bg));
+            assert_ne!(buf[(x, y)].bg, marked.bg, "{theme}");
+        }
+    }
+}
+
+#[test]
+fn dialogs_have_the_background_of_the_theme() {
+    use AppMode::*;
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.set_active_theme(ui::theme::theme_by_name("nord"));
+    // The second cell of a wide icon, which nobody sees, has no color.
+    app.nerd_font_active = true;
+    app.refresh_entries().unwrap();
+    app.begin_rename(dir.path().join("a"));
+    app.open_item_menu(Position::new(5, 5));
+    for mode in [
+        CommandInput,
+        GitCommitMessage,
+        GitTagInput,
+        NoteEditing,
+        DownloadInput,
+        DownloadNaming,
+        Renaming,
+        PasteRenaming,
+        PasteConflict,
+        NewFile,
+        NewFolder,
+        ArchiveCreate,
+        ConfirmExtract,
+        ConfirmQuit,
+        ConfirmDownloadOverwrite,
+        ConfirmIntegrationInstall,
+        ConfirmDelete,
+        Organize,
+        BookmarkEditing,
+        ConfirmDeleteBookmark,
+        ItemMenu,
+    ] {
+        app.mode = mode;
+        let (buf, _) = draw(&mut app, SCREEN);
+        let bare = buf
+            .content()
+            .iter()
+            .position(|cell| cell.bg == Color::Reset);
+        assert_eq!(bare.map(|i| buf.pos_of(i)), None, "{}", row_text(&buf, 12));
+    }
+}
+
+#[test]
+fn enter_in_the_delete_dialog_never_deletes_for_good() {
+    use crate::ui::dialogs::DeleteChoice::*;
+    let dir = dir_with(&["aa", "bb"]);
+    let mut app = app_in(dir.path());
+    app.begin_confirm_delete();
+    assert!(app.confirm_delete.has_trash);
+    assert_eq!(app.confirm_delete.focus, Trash);
+    let press = |app: &mut App, code| app.handle_confirm_delete_key(KeyEvent::from(code));
+    for (key, focus) in [
+        (KeyCode::Left, Trash),
+        (KeyCode::Right, Forever),
+        (KeyCode::Right, Cancel),
+        (KeyCode::Right, Cancel),
+    ] {
+        press(&mut app, key);
+        assert_eq!(app.confirm_delete.focus, focus);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(app.mode == AppMode::Browsing);
+    assert!(dir.path().join("aa").exists());
+
+    // A click on what the button says.
+    app.begin_confirm_delete();
+    let (buf, _) = draw(&mut app, SCREEN);
+    let at = find(&buf, "Delete forever  ").unwrap();
+    click(&mut app, at);
+    assert!(app.mode == AppMode::Browsing);
+    assert!(!dir.path().join("aa").exists() && dir.path().join("bb").exists());
+
+    // Where there is no trash, nothing is preselected that deletes.
+    app.archive_mounts.push(crate::ArchiveMount {
+        archive_path: "a.zip".into(),
+        mount_path: dir.path().to_path_buf(),
+        return_dir: dir.path().to_path_buf(),
+        archive_name: "a.zip".into(),
+    });
+    app.begin_confirm_delete();
+    assert_eq!(app.confirm_delete.focus, Cancel);
+    let (buf, _) = draw(&mut app, Rect::new(0, 0, 36, 20));
+    assert!(find(&buf, "Trash").is_none() && find(&buf, "Cancel").is_some());
+}
+
+#[test]
+fn the_header_shows_the_folder_even_if_its_path_is_long() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = dir.path().join("one/two/three/four/five/six/seven/here");
+    std::fs::create_dir_all(&deep).unwrap();
+    let mut app = app_in(&deep);
+    for view in [ViewMode::Normal, ViewMode::Preview] {
+        app.view_mode = view;
+        for width in [60, 80, 100] {
+            let (buf, _) = draw(&mut app, Rect::new(0, 0, width, 24));
+            let (_, y) = find(&buf, "/here").unwrap();
+            assert!(y < 2);
+            assert!(width > 60 || row_text(&buf, y).contains('…'));
+        }
+    }
+}
+
+#[test]
+fn plain_fonts_get_plain_symbols() {
+    let dir = dir_with(&["aa", "bb"]);
+    std::os::unix::fs::symlink("aa", dir.path().join("link")).unwrap();
+    let mut app = app_in(dir.path());
+    let (buf, _) = draw(&mut app, SCREEN);
+    let last = row_text(&buf, 23);
+    assert!(
+        last.starts_with("1/3 ") && last.contains("h Help"),
+        "{last}"
+    );
+    let is_private = |c: char| matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..);
+    for y in 0..24 {
+        let row = row_text(&buf, y);
+        assert!(!row.contains(is_private), "{row}");
+    }
+}
+
+#[test]
+fn folders_stay_bold_without_colors() {
+    let dir = dir_with(&["file"]);
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    let mut app = app_in(dir.path());
+    app.no_color = true;
+    for cursor in [0, 1] {
+        app.left.move_cursor_to(cursor);
+        let (buf, _) = draw(&mut app, SCREEN);
+        let cell = &buf[find(&buf, "folder").unwrap()];
+        assert!(cell.modifier.contains(Modifier::BOLD));
+        // Any color would end up as a reset of the bold in the terminal.
+        assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
+    }
+}
+
+/// The last row of the screen, with the shortcuts.
+fn footer(app: &mut App, width: u16) -> String {
+    let (buf, _) = draw(app, Rect::new(0, 0, width, 24));
+    row_text(&buf, 23)
+}
+
+#[test]
+fn the_footer_offers_what_makes_sense_now() {
+    let dir = dir_with(&["a.txt", "b.zip"]);
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    let mut app = app_in(dir.path());
+    let has = |footer: &str, there: &[&str], missing: &[&str]| {
+        for label in there {
+            assert!(footer.contains(label), "{label}: {footer}");
+        }
+        for label in missing {
+            assert!(!footer.contains(label), "{label}: {footer}");
+        }
+    };
+    let at = |app: &mut App, name: &str| {
+        let cache = &app.left.entry_render_cache;
+        let idx = cache.iter().position(|e| e.raw_name == name).unwrap();
+        app.left.move_cursor_to(idx);
+    };
+    at(&mut app, "folder");
+    has(
+        &footer(&mut app, 120),
+        &["n New", "h Help"],
+        &["Edit", "Move", "Paste"],
+    );
+    at(&mut app, "a.txt");
+    has(&footer(&mut app, 120), &["e Edit", "o Open"], &["Extract"]);
+    at(&mut app, "b.zip");
+    has(&footer(&mut app, 120), &["Z Extract"], &["Edit"]);
+
+    app.left.marked_indices = [0, 1].into();
+    has(
+        &footer(&mut app, 120),
+        &["c Copy", "d Delete"],
+        &["Edit", "Extract"],
+    );
+    app.clipboard = vec![dir.path().join("a.txt")];
+    has(&footer(&mut app, 120), &["v Paste", "m Move here"], &[]);
+    // The best stays if there is little room, and the way to find the rest.
+    has(&footer(&mut app, 40), &["v Paste", "h Help"], &["Quit"]);
+
+    app.clipboard.clear();
+    app.left.marked_indices.clear();
+    show_dual_panel(&mut app);
+    has(&footer(&mut app, 120), &["m Move"], &["Move here"]);
+}
+
+#[test]
+fn the_footer_shows_the_keys_of_the_dialog_and_they_can_be_clicked() {
+    let dir = dir_with(&["aa"]);
+    let mut app = app_in(dir.path());
+    app.begin_confirm_delete();
+    let (buf, _) = draw(&mut app, SCREEN);
+    let last = row_text(&buf, 23);
+    assert!(last.contains("t Trash") && !last.contains("Help"), "{last}");
+    let x = UnicodeWidthStr::width(&last[..last.find("Esc Cancel").unwrap()]);
+    let key = click(&mut app, (x as u16, 23)).unwrap();
+    assert_eq!(key.code, KeyCode::Esc);
+}
+
+#[test]
+fn headers_show_the_sort_order_and_stand_above_their_columns() {
+    use crate::SortMode;
+    let dir = dir_with(&["aa", "bb"]);
+    let mut app = app_in(dir.path());
+    for width in [30, 60, 80, 100, 160] {
+        for (mode, label) in [
+            (SortMode::NameAsc, "Name ↑"),
+            (SortMode::ExtensionAsc, "Name, by extension ↑"),
+            (SortMode::SizeDesc, "Size ↓"),
+            (SortMode::ModifiedNewest, "Modified ↓"),
+        ] {
+            app.left.sort_mode = mode;
+            let (buf, _) = draw(&mut app, Rect::new(0, 0, width, 24));
+            let line = row_text(&buf, 1);
+            let shown = match mode {
+                SortMode::SizeDesc => width >= 36,
+                SortMode::ModifiedNewest => width >= 48,
+                _ => true,
+            };
+            assert_eq!(line.contains(label), shown, "{width}: {line}");
+            assert_eq!(
+                find(&buf, "Name").unwrap(),
+                (find(&buf, "aa").unwrap().0, 1)
+            );
+            if width >= 50 {
+                // The files are from today.
+                let list = row_text(&buf, 2);
+                let date = UnicodeWidthStr::width(&list[..list.rfind(':').unwrap() - 2]);
+                assert_eq!(find(&buf, "Modified").unwrap().0 as usize, date);
+            }
+        }
+    }
+    // The panels are sorted on their own.
+    show_dual_panel(&mut app);
+    app.left.dir = "/".into();
+    app.right.dir = "/".into();
+    app.left.sort_mode = SortMode::SizeAsc;
+    app.right.sort_mode = SortMode::NameDesc;
+    let (buf, _) = draw(&mut app, SCREEN);
+    let line = row_text(&buf, 1);
+    assert!(line.contains("Size ↑") && line.contains("Name ↓"), "{line}");
+}
+
+#[test]
+fn every_shortcut_in_the_footer_of_a_dialog_can_be_clicked() {
+    use AppMode::*;
+    let dir = dir_with(&["aa"]);
+    let mut app = app_in(dir.path());
+    for mode in [
+        PathEditing,
+        FolderFilter,
+        CommandInput,
+        GitCommitMessage,
+        GitTagInput,
+        DownloadInput,
+        DownloadNaming,
+        NoteEditing,
+        BookmarkEditing,
+        Renaming,
+        PasteRenaming,
+        NewFile,
+        NewFolder,
+        ArchiveCreate,
+        ConfirmDelete,
+        ConfirmDeleteBookmark,
+        ConfirmExtract,
+        ConfirmDownloadOverwrite,
+        ConfirmIntegrationInstall,
+        ItemMenu,
+        Organize,
+    ] {
+        if mode == ItemMenu {
+            app.open_item_menu(Position::new(1, 2));
+        }
+        app.mode = mode;
+        draw(&mut app, SCREEN);
+        let zones: Vec<_> = app
+            .footer_shortcut_zones
+            .iter()
+            .copied()
+            .filter(|zone| zone.3 == 23)
+            .collect();
+        assert!(!zones.is_empty(), "mode {}", mode as usize);
+        for (event, x, _, y) in zones {
+            app.mode = mode;
+            let key = click(&mut app, (x, y)).map(|key| key.code);
+            assert_eq!(key, Some(event.code), "mode {}", mode as usize);
+        }
+    }
+}
+
+#[test]
+fn sizes_are_real_and_shown_in_the_split_views() {
+    let dir = dir_with(&["file"]);
+    std::fs::write(dir.path().join("file"), "x".repeat(45)).unwrap();
+    let mut app = app_in(dir.path());
+    let (buf, _) = draw(&mut app, SCREEN);
+    assert!(row_text(&buf, 2).contains(" 45B "));
+    show_dual_panel(&mut app);
+    let (buf, _) = draw(&mut app, Rect::new(0, 0, 130, 24));
+    let row = row_text(&buf, 2);
+    assert_eq!(row.matches(" 45B ").count(), 2, "{row}");
+    assert_eq!(row.matches(':').count(), 2, "the dates, too: {row}");
+}
+
+#[test]
+fn group_and_owner_are_shown_only_if_they_differ() {
+    let dir = dir_with(&["a", "b"]);
+    let mut app = app_in(dir.path());
+    let (buf, _) = draw(&mut app, Rect::new(0, 0, 120, 24));
+    let header = row_text(&buf, 1);
+    assert!(header.contains("Permissions"));
+    assert!(!header.contains("Group") && !header.contains("Owner"));
+
+    app.left.entry_render_cache[1].owner_name = "somebody".to_string();
+    app.refresh_meta_identity_widths();
+    app.recompute_list_aggregates();
+    let (buf, _) = draw(&mut app, Rect::new(0, 0, 120, 24));
+    let header = row_text(&buf, 1);
+    assert!(!header.contains("Group") && header.contains("Owner"));
+    let column = find(&buf, "Owner").unwrap().0;
+    assert_eq!(find(&buf, "somebody"), Some((column, 3)));
+}
+
+#[test]
+fn the_border_between_the_panels_can_be_moved_and_clicks_follow() {
+    use crate::app_model::SplitPercent;
+    let dir = dir_with(&["aa", "bb"]);
+    let mut app = app_in(dir.path());
+    show_dual_panel(&mut app);
+    for dual in [20, 50, 80] {
+        app.split_percent = SplitPercent {
+            dual,
+            ..Default::default()
+        };
+        let (buf, _) = draw(&mut app, SCREEN);
+        let border = SCREEN.width * dual / 100;
+        assert_eq!(buf[(border, 1)].symbol(), "╭");
+        click(&mut app, (border + 5, 3));
+        assert!(app.right_panel_active());
+        assert_eq!(app.right.selected_index, 1);
+        click(&mut app, (border - 3, 2));
+        assert!(!app.right_panel_active());
+        app.right.selected_index = 0;
+    }
+}
+
+#[test]
+fn dialogs_with_buttons_work_the_same() {
+    use crossterm::event::KeyEvent;
+    let dir = dir_with(&["aa"]);
+    let mut app = app_in(dir.path());
+    app.organize.plan = Some(crate::OrganizePlan {
+        folders: Vec::new(),
+        moves: Vec::new(),
+    });
+    let [confirm, ..] = plugin_dialogs();
+    let press = |app: &mut App, code| app.dialog_button_key(KeyEvent::from(code)).map(|k| k.code);
+    // What Enter does at first, and on the first and last button.
+    for (mode, at_first, first, last, label) in [
+        (
+            AppMode::ConfirmDownloadOverwrite,
+            'y',
+            'y',
+            None,
+            "Overwrite",
+        ),
+        (AppMode::ConfirmExtract, 'y', 'y', None, "Extract"),
+        (
+            AppMode::ConfirmIntegrationInstall,
+            'y',
+            'y',
+            None,
+            "Install",
+        ),
+        (AppMode::ConfirmDeleteBookmark, 'y', 'y', None, "Delete"),
+        (AppMode::Organize, 'y', 'y', None, "Move files"),
+        (AppMode::ConfirmQuit, '\x1b', 'y', None, "Stop and quit"),
+        (AppMode::PasteConflict, 's', 'o', None, "Overwrite"),
+        (AppMode::PluginDialog, 'n', 'y', Some('n'), "Yes"),
+    ] {
+        if mode == AppMode::PluginDialog {
+            app.open_plugin_dialog(1, "p".to_string(), confirm.clone(), false);
+        }
+        app.mode = mode;
+        let code = |c| match c {
+            '\x1b' => KeyCode::Esc,
+            c => KeyCode::Char(c),
+        };
+        assert_eq!(press(&mut app, KeyCode::Enter), Some(code(at_first)));
+        for _ in 0..5 {
+            assert_eq!(press(&mut app, KeyCode::Left), None);
+        }
+        assert_eq!(press(&mut app, KeyCode::Enter), Some(code(first)));
+        for _ in 0..5 {
+            assert_eq!(press(&mut app, KeyCode::Tab), None);
+        }
+        let last = last.map_or(KeyCode::Esc, code);
+        assert_eq!(press(&mut app, KeyCode::Enter), Some(last));
+        // The focus is back where it was for the next dialog.
+        assert_eq!(press(&mut app, KeyCode::Enter), Some(code(at_first)));
+
+        for width in [30, 80] {
+            let (buf, _) = draw(&mut app, Rect::new(0, 0, width, 24));
+            let at = (0..23)
+                .rev()
+                .find_map(|y| {
+                    let row = row_text(&buf, y);
+                    let start = row.find(&format!(" {label} "))?;
+                    Some((UnicodeWidthStr::width(&row[..start]) as u16 + 1, y))
+                })
+                .expect("a button, not in the footer");
+            let screen = Rect::new(0, 0, width, 24);
+            let event = crossterm::event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: at.0,
+                row: at.1,
+                modifiers: KeyModifiers::NONE,
+            };
+            let key = app.handle_mouse_event(event, screen).map(|key| key.code);
+            assert_eq!(key, Some(code(first)), "{label} at {width}");
+        }
+    }
+}

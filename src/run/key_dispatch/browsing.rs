@@ -278,6 +278,8 @@ pub(crate) fn dispatch_action(
         Action::TogglePreview => {
             app.toggle_preview_mode();
         }
+        Action::SplitLeft => app.move_split(false),
+        Action::SplitRight => app.move_split(true),
         Action::TogglePreviewWrap => {
             if app.is_preview_mode() {
                 app.toggle_preview_wrap();

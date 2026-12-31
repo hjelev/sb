@@ -258,7 +258,6 @@ impl App {
         self.organize.plan = None;
         self.organize.scroll_offset = 0;
         self.organize.max_offset = 0;
-        self.organize.button_focus = 0;
         self.set_status(format!(
             "generating organize plan via {}...",
             provider.label
@@ -288,8 +287,7 @@ impl App {
                 if self.mode == AppMode::Organize {
                     self.organize.plan = Some(plan);
                     self.organize.scroll_offset = 0;
-                    self.organize.button_focus = 0;
-                    self.set_status("organize plan ready — review and Confirm");
+                    self.set_status("organize plan ready — review it");
                 }
             }
             Some(OrganizePlanMsg::Err(err)) => {

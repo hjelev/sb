@@ -56,6 +56,9 @@ pub(crate) fn handle_app_key_event_body(
         app.close_tabbed_overlay();
         return Ok(KeyDispatchOutcome::ContinueLoop);
     }
+    let Some(key) = app.dialog_button_key(key) else {
+        return Ok(KeyDispatchOutcome::Ok);
+    };
     match app.mode {
         AppMode::Browsing => return handle_browsing_key(terminal, app, key, deferred),
         AppMode::PathEditing => match key.code {
@@ -498,6 +501,7 @@ pub(crate) fn handle_app_key_event_body(
                 Some(1) => app.cycle_filename_color_mode(),
                 Some(2) => app.toggle_disable_clock(),
                 Some(3) => app.toggle_hide_notes(),
+                Some(4) => app.cycle_background(),
                 _ => app.apply_selected_theme(),
             },
             _ => {}
@@ -724,7 +728,6 @@ pub(crate) fn handle_app_key_event_body(
                     .unwrap_or(false)
                 {
                     app.bookmarks.delete_idx = idx;
-                    app.confirm_delete.bookmark_button_focus = 0;
                     app.mode = AppMode::ConfirmDeleteBookmark;
                 }
             }
@@ -797,7 +800,7 @@ pub(crate) fn handle_app_key_event_body(
             app.handle_confirm_delete_bookmark_key(key);
         }
         AppMode::ConfirmDownloadOverwrite => match key.code {
-            KeyCode::Enter | KeyCode::Char('y') => {
+            KeyCode::Char('y') => {
                 if let (Some(url), Some(file_name)) = (
                     app.transfer.download_pending_url.clone(),
                     app.transfer.download_pending_name.clone(),

@@ -1,10 +1,17 @@
 use crate::OrganizeMove;
+use crate::ui::palette::{fg_on, no_color};
+use crate::ui::panels::{clear_for_dialog, round_ends};
 use crate::ui::theme::ThemeSpec;
 use ratatui::{
     prelude::*,
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Paragraph},
 };
 use std::path::{Path, PathBuf};
+
+/// Columns a button takes.
+pub(crate) fn button_width(label: &str) -> u16 {
+    label.len() as u16 + 4
+}
 
 /// Build the spans for a single dialog button.
 ///
@@ -12,7 +19,7 @@ use std::path::{Path, PathBuf};
 /// Powerline half-circle caps (``/``); otherwise it falls back to the plain
 /// space-padded label. Both variants occupy the same number of cells
 /// (`label_len + 4`) so the button hit-test layout is identical either way.
-fn dialog_button_spans(
+pub(crate) fn dialog_button_spans(
     label: &str,
     focused: bool,
     focus_bg: Color,
@@ -20,9 +27,10 @@ fn dialog_button_spans(
     nerd_font: bool,
     theme: &ThemeSpec,
 ) -> Vec<Span<'static>> {
-    if nerd_font {
+    let focus_fg = fg_on(focus_bg, Color::Rgb(20, 20, 30));
+    if round_ends(nerd_font) {
         let (text_fg, bg) = if focused {
-            (Color::Rgb(20, 20, 30), focus_bg)
+            (focus_fg, focus_bg)
         } else {
             (unfocused_fg, theme.dialog_unfocus_bg)
         };
@@ -39,13 +47,18 @@ fn dialog_button_spans(
     } else {
         let style = if focused {
             Style::default()
-                .fg(Color::Rgb(20, 20, 30))
+                .fg(focus_fg)
                 .bg(focus_bg)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(unfocused_fg)
         };
-        vec![Span::styled(format!("  {}  ", label), style)]
+        let text = if focused && no_color() {
+            format!("[ {label} ]")
+        } else {
+            format!("  {label}  ")
+        };
+        vec![Span::styled(text, style)]
     }
 }
 
@@ -61,166 +74,18 @@ pub fn confirm_integration_install_msg_lines(
         .unwrap_or(brew_display);
 
     let mut msg_lines: Vec<String> = vec![
-        String::new(),
-        format!(" Integration: {}", key),
-        format!(" Package:     {}", package),
-        format!(" Command:     {} install {}", brew_command, package),
-        String::new(),
+        format!("Integration: {}", key),
+        format!("Package:     {}", package),
+        format!("Command:     {} install {}", brew_command, package),
     ];
 
     if brew_missing {
+        msg_lines.push(String::new());
         msg_lines
             .push("Homebrew is not installed; setup guidance will be shown first.".to_string());
-        msg_lines.push(String::new());
     }
 
     msg_lines
-}
-
-pub fn confirm_integration_install_dialog_area(area: Rect, msg_lines: &[String]) -> Rect {
-    let content_w = msg_lines
-        .iter()
-        .map(|line| line.chars().count() as u16)
-        .max()
-        .unwrap_or(36);
-    let content_h = msg_lines.len() as u16;
-    let max_w = area.width.saturating_sub(4).max(1);
-    let max_h = area.height.saturating_sub(4).max(1);
-    let dialog_w = (content_w + 2).max(56).min(max_w);
-    let dialog_h = (content_h + 4).max(8).min(max_h);
-    Rect::new(
-        (area.width.saturating_sub(dialog_w)) / 2,
-        (area.height.saturating_sub(dialog_h)) / 2,
-        dialog_w,
-        dialog_h,
-    )
-}
-
-pub fn confirm_ok_cancel_button_layout(area: Rect) -> Option<(Rect, u16, u16, u16, u16)> {
-    let inner = Rect::new(
-        area.x.saturating_add(1),
-        area.y.saturating_add(1),
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
-    );
-    if inner.width == 0 || inner.height == 0 {
-        return None;
-    }
-
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(1)])
-        .split(inner);
-    let button_area = sections[1];
-
-    let prefix_w = 2u16;
-    let ok_w = "  OK  ".chars().count() as u16;
-    let gap_w = 4u16;
-    let cancel_w = "  Cancel  ".chars().count() as u16;
-    let total_w = prefix_w + ok_w + gap_w + cancel_w;
-    if button_area.width < total_w {
-        return None;
-    }
-
-    let start_x = button_area.x + (button_area.width - total_w) / 2;
-    let ok_start = start_x + prefix_w;
-    let cancel_start = ok_start + ok_w + gap_w;
-    Some((button_area, ok_start, ok_w, cancel_start, cancel_w))
-}
-
-pub fn render_confirm_integration_install_dialog(
-    f: &mut Frame,
-    msg_lines: &[String],
-    confirm_area: Rect,
-    button_focus: u8,
-    nerd_font_active: bool,
-    theme: &ThemeSpec,
-) {
-    f.render_widget(Clear, confirm_area);
-
-    let title = if nerd_font_active {
-        " \u{f01da} Install Integration "
-    } else {
-        " Install Integration "
-    };
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .title(title)
-        .title_style(Style::default().fg(theme.text_normal));
-    let inner = block.inner(confirm_area);
-    let content_area = Rect::new(
-        inner.x,
-        inner.y,
-        inner.width.saturating_sub(1),
-        inner.height,
-    );
-    f.render_widget(block, confirm_area);
-
-    let content_lines: Vec<Line<'static>> = msg_lines
-        .iter()
-        .map(|line| {
-            if line.trim().is_empty() {
-                return Line::from(Span::raw(" "));
-            }
-
-            let content = line.strip_prefix(' ').unwrap_or(line.as_str());
-            if let Some((label, value)) = content.split_once(':') {
-                Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        format!("{}:", label),
-                        Style::default().fg(theme.accent_primary),
-                    ),
-                    Span::styled(value.to_string(), Style::default().fg(theme.text_normal)),
-                ])
-            } else {
-                Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        content.to_string(),
-                        Style::default().fg(theme.accent_primary),
-                    ),
-                ])
-            }
-        })
-        .collect();
-
-    f.render_widget(
-        Paragraph::new(content_lines).wrap(Wrap { trim: false }),
-        content_area,
-    );
-
-    if let Some((button_area, _, _, _, _)) = confirm_ok_cancel_button_layout(confirm_area) {
-        let ok_focused = button_focus == 0;
-        let cancel_focused = !ok_focused;
-
-        let mut button_spans: Vec<Span> = vec![Span::styled("  ", Style::default())];
-        button_spans.extend(dialog_button_spans(
-            "OK",
-            ok_focused,
-            theme.success,
-            theme.text_dim,
-            nerd_font_active,
-            theme,
-        ));
-        button_spans.push(Span::styled("    ", Style::default()));
-        button_spans.extend(dialog_button_spans(
-            "Cancel",
-            cancel_focused,
-            theme.accent_primary,
-            theme.text_dim,
-            nerd_font_active,
-            theme,
-        ));
-        let button_line = Line::from(button_spans);
-
-        f.render_widget(
-            Paragraph::new(button_line).alignment(Alignment::Center),
-            button_area,
-        );
-    }
 }
 
 pub fn confirm_delete_title(file_count: usize, folder_count: usize) -> String {
@@ -271,80 +136,85 @@ pub fn confirm_delete_dialog_area(area: Rect, title: &str) -> Rect {
     )
 }
 
-pub fn confirm_delete_button_layout(area: Rect) -> Option<(Rect, u16, u16, u16, u16)> {
-    let inner = Rect::new(
-        area.x.saturating_add(1),
-        area.y.saturating_add(1),
-        area.width.saturating_sub(2),
-        area.height.saturating_sub(2),
-    );
-    if inner.width == 0 || inner.height == 0 {
-        return None;
-    }
-
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(1)])
-        .split(inner);
-    let button_area = sections[1];
-
-    let prefix_w = 2u16;
-    let confirm_w = "  Confirm  ".chars().count() as u16;
-    let gap_w = 4u16;
-    let cancel_w = "  Cancel  ".chars().count() as u16;
-    let total_w = prefix_w + confirm_w + gap_w + cancel_w;
-    if button_area.width < total_w {
-        return None;
-    }
-
-    let start_x = button_area.x + (button_area.width - total_w) / 2;
-    let confirm_start = start_x + prefix_w;
-    let cancel_start = confirm_start + confirm_w + gap_w;
-    Some((
-        button_area,
-        confirm_start,
-        confirm_w,
-        cancel_start,
-        cancel_w,
-    ))
+/// What to do with the items listed in the delete dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeleteChoice {
+    #[default]
+    Trash,
+    Forever,
+    Cancel,
 }
 
-pub fn render_confirm_delete_buttons(
-    f: &mut Frame,
-    button_area: Rect,
-    confirm_focused: bool,
-    nerd_font_active: bool,
-    theme: &ThemeSpec,
-) {
-    let cancel_focused = !confirm_focused;
+impl DeleteChoice {
+    /// The buttons of the dialog, from left to right.
+    pub fn buttons(has_trash: bool) -> &'static [DeleteChoice] {
+        use DeleteChoice::*;
+        if has_trash {
+            &[Trash, Forever, Cancel]
+        } else {
+            &[Forever, Cancel]
+        }
+    }
 
-    let mut button_spans: Vec<Span> = vec![Span::styled("  ", Style::default())];
-    button_spans.extend(dialog_button_spans(
-        "Confirm",
-        confirm_focused,
-        theme.error,
-        theme.text_dim,
-        nerd_font_active,
-        theme,
-    ));
-    button_spans.push(Span::styled("    ", Style::default()));
-    button_spans.extend(dialog_button_spans(
-        "Cancel",
-        cancel_focused,
-        theme.accent_primary,
-        theme.text_dim,
-        nerd_font_active,
-        theme,
-    ));
-    f.render_widget(
-        Paragraph::new(Line::from(button_spans)).alignment(Alignment::Center),
-        button_area,
+    /// The button that is focused at first: never the one without a way back.
+    pub fn initial(has_trash: bool) -> Self {
+        if has_trash { Self::Trash } else { Self::Cancel }
+    }
+
+    /// The button to the right of this one, or to the left; the same at the end.
+    pub fn neighbor(self, has_trash: bool, right: bool) -> Self {
+        let buttons = Self::buttons(has_trash);
+        let at = buttons.iter().position(|&b| b == self).unwrap_or(0);
+        let next = if right { at + 1 } else { at.saturating_sub(1) };
+        buttons.get(next).copied().unwrap_or(self)
+    }
+
+    fn label(self, short: bool) -> &'static str {
+        match self {
+            Self::Trash => "Trash",
+            Self::Forever if short => "Delete",
+            Self::Forever => "Delete forever",
+            Self::Cancel => "Cancel",
+        }
+    }
+}
+
+/// The buttons of the delete dialog at `dialog`: label and place of each.
+pub fn delete_button_layout(
+    dialog: Rect,
+    has_trash: bool,
+) -> Vec<(DeleteChoice, &'static str, Rect)> {
+    const GAP: u16 = 2;
+    let inner = Block::bordered().inner(dialog);
+    let row = Rect::new(
+        inner.x,
+        inner.bottom().saturating_sub(1),
+        inner.width,
+        inner.height.min(1),
     );
+    let buttons = DeleteChoice::buttons(has_trash);
+    let total = |short: bool| -> u16 {
+        let widths = buttons.iter().map(|b| button_width(b.label(short)) + GAP);
+        widths.sum::<u16>() - GAP
+    };
+    let short = total(false) > row.width;
+    let mut x = row.x + row.width.saturating_sub(total(short)) / 2;
+    buttons
+        .iter()
+        .map(|&button| {
+            let label = button.label(short);
+            let area = Rect::new(x, row.y, button_width(label), row.height).intersection(row);
+            x += button_width(label) + GAP;
+            (button, label, area)
+        })
+        .collect()
 }
 
 pub struct ConfirmDeleteRenderState {
     pub max_offset: u16,
     pub clamped_offset: u16,
+    /// Where the buttons go.
+    pub buttons: Rect,
 }
 
 /// An item to delete or rename with its stat flags, captured once when the
@@ -371,7 +241,8 @@ pub struct ConfirmDeleteView<'a> {
     pub title: &'a str,
     pub to_delete: &'a [DialogTarget],
     pub scroll_offset: u16,
-    pub confirm_focused: bool,
+    pub focus: DeleteChoice,
+    pub has_trash: bool,
     pub show_icons: bool,
     pub nerd_font_active: bool,
     pub theme: &'a ThemeSpec,
@@ -390,28 +261,22 @@ where
         title,
         to_delete,
         scroll_offset,
-        confirm_focused,
+        focus,
+        has_trash,
         show_icons,
         nerd_font_active,
         theme,
     } = view;
 
     let confirm_area = confirm_delete_dialog_area(area, title);
-    f.render_widget(Clear, confirm_area);
+    clear_for_dialog(f, confirm_area, theme);
 
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .title(title)
         .title_style(Style::default().fg(theme.text_normal))
-        .border_style(Style::default().fg(theme.error))
-        .title_bottom(
-            Line::from(Span::styled(
-                " y: delete for good   t: move to trash ",
-                Style::default().fg(theme.text_dim),
-            ))
-            .centered(),
-        );
+        .border_style(Style::default().fg(theme.error));
     let inner = block.inner(confirm_area);
     f.render_widget(block, confirm_area);
 
@@ -419,6 +284,7 @@ where
         return ConfirmDeleteRenderState {
             max_offset: 0,
             clamped_offset: 0,
+            buttons: Rect::default(),
         };
     }
 
@@ -484,136 +350,67 @@ where
         );
     }
 
-    render_confirm_delete_buttons(f, sections[1], confirm_focused, nerd_font_active, theme);
+    for (button, label, area) in delete_button_layout(confirm_area, has_trash) {
+        let focus_bg = match button {
+            DeleteChoice::Forever => theme.error,
+            DeleteChoice::Trash | DeleteChoice::Cancel => theme.accent_primary,
+        };
+        let spans = dialog_button_spans(
+            label,
+            button == focus,
+            focus_bg,
+            theme.text_dim,
+            nerd_font_active,
+            theme,
+        );
+        f.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
 
     ConfirmDeleteRenderState {
         max_offset: max_scroll as u16,
         clamped_offset: offset as u16,
+        buttons: sections[1],
     }
 }
 
-pub struct ConfirmDeleteBookmarkView<'a> {
-    pub bookmark_idx: usize,
-    pub bookmark_path: &'a str,
-    pub from_env: bool,
-    pub button_focus: u8,
-    pub nerd_font_active: bool,
-    pub theme: &'a ThemeSpec,
-}
-
-pub fn render_confirm_delete_bookmark_dialog(
-    f: &mut Frame,
-    area: Rect,
-    view: &ConfirmDeleteBookmarkView,
-) {
-    let &ConfirmDeleteBookmarkView {
-        bookmark_idx,
-        bookmark_path,
-        from_env,
-        button_focus,
-        nerd_font_active,
-        theme,
-    } = view;
-    let mut lines: Vec<Line<'static>> = vec![
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("  Bookmark: ", Style::default().fg(theme.accent_primary)),
-            Span::styled(
-                format!("[{}]  {}", bookmark_idx, bookmark_path),
-                Style::default().fg(theme.text_normal),
-            ),
-        ]),
-    ];
-
+/// The text of the dialog for deleting a bookmark.
+pub fn delete_bookmark_lines(
+    index: usize,
+    path: &str,
+    from_env: bool,
+    theme: &ThemeSpec,
+) -> Vec<Line<'static>> {
+    let label = Style::default().fg(theme.accent_primary);
+    let dim = Style::default().fg(theme.text_dim);
+    let mut lines = vec![Line::from(vec![
+        Span::styled("Bookmark: ", label),
+        Span::raw(format!("[{index}]  {path}")),
+    ])];
     if from_env {
         lines.push(Line::from(vec![
-            Span::styled("  Source:   ", Style::default().fg(theme.accent_primary)),
+            Span::styled("Source:   ", label),
             Span::styled(
-                format!("$SB_BOOKMARK_{} (environment variable)", bookmark_idx),
+                format!("$SB_BOOKMARK_{index} (environment variable)"),
                 Style::default().fg(theme.warning),
             ),
         ]));
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "  A deleted marker will be saved to config so this",
-            Style::default().fg(theme.text_dim),
-        )));
-        lines.push(Line::from(Span::styled(
-            "  bookmark stays hidden while the env var is set.",
-            Style::default().fg(theme.text_dim),
-        )));
-    } else {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "  This bookmark will be removed from your config.",
-            Style::default().fg(theme.text_dim),
-        )));
-    }
-    lines.push(Line::from(""));
-
-    let content_h = lines.len() as u16;
-    let dialog_w = (bookmark_path.len() as u16 + 20)
-        .max(54)
-        .min(area.width.saturating_sub(4));
-    let dialog_h = (content_h + 4).max(8).min(area.height.saturating_sub(4));
-    let confirm_area = Rect::new(
-        (area.width.saturating_sub(dialog_w)) / 2,
-        (area.height.saturating_sub(dialog_h)) / 2,
-        dialog_w,
-        dialog_h,
-    );
-    f.render_widget(Clear, confirm_area);
-
-    let title = if nerd_font_active {
-        " \u{f1f8} Delete Bookmark "
-    } else {
-        " Delete Bookmark "
-    };
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .title(title)
-        .title_style(Style::default().fg(theme.text_normal))
-        .border_style(Style::default().fg(theme.error));
-    let inner = block.inner(confirm_area);
-    f.render_widget(block, confirm_area);
-
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(1)])
-        .split(inner);
-
-    f.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }),
-        sections[0],
-    );
-
-    if let Some((button_area, _, _, _, _)) = confirm_ok_cancel_button_layout(confirm_area) {
-        let delete_focused = button_focus == 0;
-        let mut button_spans: Vec<Span> = vec![Span::styled("  ", Style::default())];
-        button_spans.extend(dialog_button_spans(
-            "Delete",
-            delete_focused,
-            theme.error,
-            theme.text_dim,
-            nerd_font_active,
-            theme,
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            "A deleted marker will be saved to config so this",
+            dim,
         ));
-        button_spans.push(Span::styled("    ", Style::default()));
-        button_spans.extend(dialog_button_spans(
-            "Cancel",
-            !delete_focused,
-            theme.accent_primary,
-            theme.text_dim,
-            nerd_font_active,
-            theme,
+        lines.push(Line::styled(
+            "bookmark stays hidden while the env var is set.",
+            dim,
         ));
-        f.render_widget(
-            Paragraph::new(Line::from(button_spans)).alignment(Alignment::Center),
-            button_area,
-        );
+    } else {
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            "This bookmark will be removed from your config.",
+            dim,
+        ));
     }
+    lines
 }
 
 /// The inputs to [`render_organize_plan_dialog`] (everything except the frame
@@ -623,14 +420,12 @@ pub struct OrganizePlanView<'a> {
     pub folders: &'a [String],
     pub moves: &'a [OrganizeMove],
     pub scroll_offset: u16,
-    pub confirm_focused: bool,
-    pub nerd_font_active: bool,
     pub theme: &'a ThemeSpec,
 }
 
 /// Renders the AI-proposed organize plan for review: a bordered box with a
 /// scrollable list (new folders as headers, moved entries indented beneath)
-/// followed by Confirm/Cancel buttons. Mirrors
+/// with room for the buttons below. Mirrors
 /// [`render_confirm_delete_dialog`]'s layout and scrolling.
 pub fn render_organize_plan_dialog(
     f: &mut Frame,
@@ -642,13 +437,11 @@ pub fn render_organize_plan_dialog(
         folders,
         moves,
         scroll_offset,
-        confirm_focused,
-        nerd_font_active,
         theme,
     } = view;
 
     let confirm_area = confirm_delete_dialog_area(area, title);
-    f.render_widget(Clear, confirm_area);
+    clear_for_dialog(f, confirm_area, theme);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -663,6 +456,7 @@ pub fn render_organize_plan_dialog(
         return ConfirmDeleteRenderState {
             max_offset: 0,
             clamped_offset: 0,
+            buttons: Rect::default(),
         };
     }
 
@@ -746,10 +540,9 @@ pub fn render_organize_plan_dialog(
         );
     }
 
-    render_confirm_delete_buttons(f, sections[1], confirm_focused, nerd_font_active, theme);
-
     ConfirmDeleteRenderState {
         max_offset: max_scroll as u16,
         clamped_offset: offset as u16,
+        buttons: sections[1],
     }
 }

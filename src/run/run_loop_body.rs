@@ -352,13 +352,9 @@ pub(crate) fn draw_frame(f: &mut Frame, app: &mut App, user: &str, hostname: &st
     let scrollbar_in_main = {
         let table_area_height = chunks[0].height.saturating_sub(header_rows);
         let needs_scroll = app.left.entries.len() > table_area_height as usize;
-        let table_area_width = if app.is_preview_mode() {
-            (chunks[0].width * 33 / 100).max(1)
-        } else if app.is_dual_panel_mode() {
-            (chunks[0].width * 50 / 100).max(1)
-        } else {
-            chunks[0].width
-        };
+        let table_area_width = app
+            .split(chunks[0])
+            .map_or(chunks[0].width, |(left, _)| left.width);
         app.mode_shows_main_scrollbar() && table_area_width > 2 && needs_scroll
     };
     let ctx = RenderCtx {

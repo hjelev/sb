@@ -202,7 +202,8 @@ pub(crate) fn render_header(
             col += UnicodeWidthStr::width(ch.to_string().as_str());
         }
 
-        if app.nerd_font_active {
+        let round_ends = app.nerd_font_active && !app.no_color;
+        if round_ends {
             spans.push(Span::styled("\u{e0b6}", Style::default().fg(first_color)));
         }
         if !used_text.is_empty() {
@@ -223,7 +224,7 @@ pub(crate) fn render_header(
                 active_theme.text_normal,
             ));
         }
-        if app.nerd_font_active {
+        if round_ends {
             spans.push(Span::styled("\u{e0b4}", Style::default().fg(last_color)));
         }
         // One trailing space so the pill isn't flush against the right edge.
@@ -351,6 +352,20 @@ pub(crate) fn render_header(
         if let Some(path_span) = left_spans.get_mut(1).filter(|_| normal_view) {
             path_span.content = visible.into();
         }
+    }
+
+    if normal_view && app.mode != AppMode::PathEditing {
+        // Keep the end of the path, i.e. the name of this folder, and the
+        // branch only next to a useful part of it.
+        const MIN_PATH_WIDTH: usize = 16;
+        let path_width = UnicodeWidthStr::width(current_display_path.as_str());
+        let room = left_width.saturating_sub(sep_width + 1) as usize;
+        let branch_width = ui::ansi::spans_width(&left_spans[2..]);
+        if room < branch_width + path_width.min(MIN_PATH_WIDTH) {
+            left_spans.truncate(2);
+        }
+        let room = room.saturating_sub(ui::ansi::spans_width(&left_spans[2..]));
+        left_spans[1].content = truncate_path_start(&current_display_path, room).into();
     }
 
     let left_rect = Rect::new(chunks[0].x, chunks[0].y, left_width, 1);

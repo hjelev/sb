@@ -1,4 +1,6 @@
 use crate::EntryRenderCache;
+use crate::util::format::format_date_short;
+use chrono::{DateTime, Local, NaiveDate};
 use ratatui::{prelude::*, widgets::Cell};
 
 pub(crate) fn panel_size_width(cache: &[EntryRenderCache], show_size: bool) -> usize {
@@ -41,22 +43,20 @@ pub(crate) fn format_percent_col(
     }
 }
 
-pub(crate) fn panel_name_width(
-    term_w: u16,
-    show_size: bool,
-    size_width: usize,
-    show_pct: bool,
-    pct_width: usize,
-    show_date: bool,
-    date_width: usize,
-) -> usize {
-    (term_w as usize)
-        .saturating_sub(
-            (if show_size { size_width } else { 0 })
-                + (if show_pct { pct_width } else { 0 })
-                + (if show_date { date_width } else { 0 }),
-        )
-        .max(1)
+/// Fits short dates and the header "Modified ↓".
+pub(crate) const DATE_WIDTH: usize = 10;
+
+/// Which of size and date a list `width` columns wide has room for. The size
+/// comes first.
+pub(crate) fn metric_columns_shown(width: u16) -> (bool, bool) {
+    (width >= 36, width >= 48)
+}
+
+/// Width left for the names in a table `table_width` wide, next to columns of
+/// the given widths, each one space apart.
+pub(crate) fn name_column_width(table_width: u16, columns: &[usize]) -> usize {
+    let taken: usize = columns.iter().map(|width| width + 1).sum();
+    (table_width as usize).saturating_sub(taken).max(1)
 }
 
 /// The optional size/percent/date metric columns for one file-list row.
@@ -69,8 +69,8 @@ pub(crate) struct MetricColumns {
     pub(crate) size: Option<(usize, Style)>,
     /// `(width, total_bytes_for_pct)` for the percent column.
     pub(crate) pct: Option<(usize, Option<u64>)>,
-    /// Style for the (pre-formatted) date column.
-    pub(crate) date: Option<Style>,
+    /// `(style, today)` for the date column.
+    pub(crate) date: Option<(Style, NaiveDate)>,
 }
 
 pub(crate) fn push_metric_cells(
@@ -90,11 +90,13 @@ pub(crate) fn push_metric_cells(
             cells.push(Cell::from(Span::styled(pct_col, size_style)));
         }
     }
-    if let Some(date_style) = cols.date {
-        cells.push(Cell::from(Span::styled(
-            entry_cache.date_col.clone(),
-            date_style,
-        )));
+    if let Some((date_style, today)) = cols.date {
+        let date = entry_cache
+            .modified_unix
+            .and_then(|secs| DateTime::from_timestamp(secs as i64, 0))
+            .map(|date| format_date_short(date.with_timezone(&Local), today))
+            .unwrap_or_default();
+        cells.push(Cell::from(Span::styled(date, date_style)));
     }
 }
 

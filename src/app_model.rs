@@ -331,6 +331,29 @@ impl SortMode {
     }
 }
 
+/// How much of the width the left panel has in the split views, in percent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SplitPercent {
+    pub(crate) preview: u16,
+    pub(crate) dual: u16,
+}
+
+impl Default for SplitPercent {
+    fn default() -> Self {
+        Self {
+            preview: 33,
+            dual: 50,
+        }
+    }
+}
+
+impl SplitPercent {
+    /// Leave some of both panels.
+    pub(crate) fn clamp(percent: u16) -> u16 {
+        percent.clamp(20, 80)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AppMode {
     Browsing,

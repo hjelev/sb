@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 use std::time::SystemTime;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -68,11 +68,45 @@ pub fn truncate_with_ellipsis(s: &str, max: usize) -> String {
     out
 }
 
+/// Shorten a path to `max_width` columns from its start, as its end tells more:
+/// `…/webapp/src`. Cut between folders, unless the last one alone is too long.
+pub fn truncate_path_start(path: &str, max_width: usize) -> String {
+    if UnicodeWidthStr::width(path) <= max_width {
+        return path.to_string();
+    }
+    let Some(room) = max_width.checked_sub(1) else {
+        return String::new();
+    };
+    let fits = |&(start, _): &(usize, char)| UnicodeWidthStr::width(&path[start..]) <= room;
+    let start = path
+        .char_indices()
+        .filter(|&(_, ch)| ch == '/')
+        .find(fits)
+        // A bare "/" at the end is no folder name.
+        .filter(|&(start, _)| start + 1 < path.len())
+        .or_else(|| path.char_indices().find(fits))
+        .map_or(path.len(), |(start, _)| start);
+    format!("…{}", &path[start..])
+}
+
 /// Formats a `SystemTime` as `"YYYY-MM-DD HH:MM"` in local time.
 pub fn format_mtime(t: SystemTime) -> String {
     DateTime::<Local>::from(t)
         .format("%Y-%m-%d %H:%M")
         .to_string()
+}
+
+/// A date for a narrow column, as exact as is of interest on the day `today`:
+/// `18:48` for that day, `1 Jun` for its year, else `Jun 2024`.
+pub fn format_date_short(date: DateTime<Local>, today: NaiveDate) -> String {
+    let format = if date.date_naive() == today {
+        "%H:%M"
+    } else if date.year() == today.year() {
+        "%-d %b"
+    } else {
+        "%b %Y"
+    };
+    date.format(format).to_string()
 }
 
 pub fn format_eta(total_seconds: u64) -> String {
@@ -121,6 +155,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_dates_are_as_exact_as_needed() {
+        use chrono::TimeZone;
+        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        for ((year, month, day), text) in [
+            ((2026, 12, 31), "18:48"),
+            ((2026, 6, 1), "1 Jun"),
+            ((2024, 9, 30), "Sep 2024"),
+            ((2027, 1, 1), "Jan 2027"),
+        ] {
+            let date = Local.with_ymd_and_hms(year, month, day, 18, 48, 0).unwrap();
+            assert_eq!(format_date_short(date, today), text);
+        }
+    }
+
+    #[test]
     fn input_view_keeps_the_cursor_visible_in_display_columns() {
         assert_eq!(input_view("abc", 3, 10), ("abc".into(), 3));
         assert_eq!(input_view("漢字.txt", 2, 20), ("漢字.txt".into(), 4));
@@ -128,6 +177,19 @@ mod tests {
         assert_eq!(input_view("abcdef", 6, 4), ("def".into(), 3));
         assert_eq!(input_view("漢字漢字", 4, 5), ("漢字".into(), 4));
         assert_eq!(input_view("abc", 3, 0), (String::new(), 0));
+    }
+
+    #[test]
+    fn long_paths_keep_their_end() {
+        let path = "~/projects/webapp/src";
+        assert_eq!(truncate_path_start(path, 21), path);
+        assert_eq!(truncate_path_start(path, 20), "…/webapp/src");
+        assert_eq!(truncate_path_start(path, 11), "…/src");
+        // Even the last folder is too long.
+        assert_eq!(truncate_path_start(path, 4), "…src");
+        assert_eq!(truncate_path_start("/漢字/漢字漢字/", 6), "…漢字/");
+        assert_eq!(truncate_path_start(path, 1), "…");
+        assert_eq!(truncate_path_start(path, 0), "");
     }
 
     #[test]

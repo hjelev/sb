@@ -41,6 +41,10 @@ impl PasteConflict {
         }
     }
 
+    pub(crate) fn can_overwrite(&self) -> bool {
+        !self.same_item
+    }
+
     pub(crate) fn dialog_lines(&self) -> Vec<String> {
         const MAX_NAME: usize = 50;
         let short = |path: &Path| truncate_with_ellipsis(&display_name(path), MAX_NAME);
@@ -77,13 +81,11 @@ impl PasteConflict {
                 "There is no trash here: the existing one is DELETED.".into()
             });
         }
-        lines.push(String::new());
-        if self.same_item {
-            lines.push("s = skip    r = rename    Esc = stop pasting".into());
+        lines.push(if self.can_overwrite() {
+            "O or S does the same for all that follow.".into()
         } else {
-            lines.push("o = overwrite    s = skip    r = rename".into());
-            lines.push("O / S = the same for all    Esc = stop pasting".into());
-        }
+            "S skips all that follow, too.".into()
+        });
         lines
     }
 }
@@ -251,8 +253,7 @@ mod tests {
             let c = conflict(same_item, just_pasted, true);
             assert_eq!(c.covered_by(ConflictChoice::Overwrite), overwrite);
             assert!(c.covered_by(ConflictChoice::Skip));
-            let offered = c.dialog_lines().iter().any(|l| l.contains("o = overwrite"));
-            assert_eq!(offered, !same_item);
+            assert_eq!(c.can_overwrite(), !same_item);
         }
         let deletes = |to_trash| {
             let lines = conflict(false, false, to_trash).dialog_lines();

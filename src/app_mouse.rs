@@ -266,63 +266,16 @@ impl App {
         let file_count = self.confirm_delete.targets.len() - folder_count;
         let title = ui::dialogs::confirm_delete_title(file_count, folder_count);
         let confirm_area = ui::dialogs::confirm_delete_dialog_area(area, &title);
-        let Some((button_area, confirm_start, confirm_w, cancel_start, cancel_w)) =
-            ui::dialogs::confirm_delete_button_layout(confirm_area)
-        else {
+        let has_trash = self.confirm_delete.has_trash;
+        let clicked = ui::dialogs::delete_button_layout(confirm_area, has_trash)
+            .into_iter()
+            .find(|(_, _, button)| button.contains(Position::new(column, row)));
+        let Some((choice, ..)) = clicked else {
             return false;
         };
-
-        if row != button_area.y {
-            return false;
-        }
-
-        if column >= confirm_start && column < confirm_start + confirm_w {
-            self.confirm_delete.button_focus = 0;
-            self.confirm_delete_selected_targets();
-            return true;
-        }
-        if column >= cancel_start && column < cancel_start + cancel_w {
-            self.confirm_delete.button_focus = 1;
-            self.mode = AppMode::Browsing;
-            return true;
-        }
-
-        false
-    }
-
-    pub(crate) fn handle_confirm_integration_install_click(
-        &mut self,
-        column: u16,
-        row: u16,
-        area: Rect,
-    ) -> bool {
-        if self.mode != AppMode::ConfirmIntegrationInstall {
-            return false;
-        }
-
-        let Some((button_area, ok_start, ok_w, cancel_start, cancel_w)) =
-            self.confirm_integration_install_button_layout(area)
-        else {
-            return false;
-        };
-
-        if row != button_area.y {
-            return false;
-        }
-
-        if column >= ok_start && column < ok_start + ok_w {
-            self.confirm_integration_install_button_focus = 0;
-            return self.confirm_integration_install().is_ok();
-        }
-        if column >= cancel_start && column < cancel_start + cancel_w {
-            self.confirm_integration_install_button_focus = 1;
-            self.mode = AppMode::Integrations;
-            self.clear_integration_install_prompt();
-            self.set_status("integration install cancelled");
-            return true;
-        }
-
-        false
+        self.confirm_delete.focus = choice;
+        self.finish_confirm_delete(choice);
+        true
     }
 
     pub(crate) fn confirm_integration_install_msg_lines(&self) -> Vec<String> {
@@ -348,19 +301,6 @@ impl App {
             &brew_display,
             self.integration.install_brew_path.is_none(),
         )
-    }
-
-    pub(crate) fn confirm_integration_install_dialog_area(&self, area: Rect) -> Rect {
-        let msg_lines = self.confirm_integration_install_msg_lines();
-        ui::dialogs::confirm_integration_install_dialog_area(area, &msg_lines)
-    }
-
-    pub(crate) fn confirm_integration_install_button_layout(
-        &self,
-        area: Rect,
-    ) -> Option<(Rect, u16, u16, u16, u16)> {
-        let confirm_area = self.confirm_integration_install_dialog_area(area);
-        ui::dialogs::confirm_ok_cancel_button_layout(confirm_area)
     }
 
     pub(crate) fn inner_with_borders(area: Rect) -> Rect {
@@ -767,19 +707,9 @@ impl App {
             chunks[0].height.saturating_sub(header_reserved_rows),
         );
 
-        let list_frame_area = if self.is_preview_mode() {
-            Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(33), Constraint::Percentage(67)])
-                .split(content_area)[0]
-        } else if self.is_dual_panel_mode() {
-            Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .split(content_area)[0]
-        } else {
-            content_area
-        };
+        let list_frame_area = self
+            .split(content_area)
+            .map_or(content_area, |(left, _)| left);
 
         let table_area = if self.is_preview_mode() || self.is_dual_panel_mode() {
             Rect::new(
@@ -832,11 +762,7 @@ impl App {
             chunks[0].width,
             chunks[0].height.saturating_sub(header_reserved_rows),
         );
-        let split = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(33), Constraint::Percentage(67)])
-            .split(content_area);
-        Some((split[0], split[1]))
+        self.split(content_area)
     }
 
     pub(crate) fn handle_preview_pane_tab_click(
@@ -1078,6 +1004,12 @@ impl App {
 
     pub(crate) fn handle_mouse_event(&mut self, mouse: MouseEvent, area: Rect) -> Option<KeyEvent> {
         if self.mode == AppMode::ItemMenu {
+            // Other clicks outside of the menu close it.
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && let Some(key) = self.handle_footer_shortcut_click(mouse.column, mouse.row)
+            {
+                return Some(key);
+            }
             let key = self.item_menu_mouse(mouse);
             // Clicks that mark items do so even if they close the menu.
             let marks = mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -1257,9 +1189,6 @@ impl App {
                     return Some(key);
                 }
                 let _ = self.handle_confirm_delete_click(mouse.column, mouse.row, area);
-                if self.handle_confirm_integration_install_click(mouse.column, mouse.row, area) {
-                    return None;
-                }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 if self.left.list_scroll_dragging {

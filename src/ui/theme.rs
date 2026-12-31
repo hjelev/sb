@@ -1,7 +1,7 @@
 use ratatui::style::Color;
 use std::sync::OnceLock;
 
-use crate::ui::palette::Palette;
+use crate::ui::palette::{self, Palette};
 
 /// Which icon color set (light/dark) a theme prefers.
 ///
@@ -89,8 +89,6 @@ pub(crate) struct ThemeSpec {
     pub(crate) meta_owner: Color,
     /// File group column in the metadata view.
     pub(crate) meta_group: Color,
-    /// Background highlight for the current search match.
-    pub(crate) search_match_bg: Color,
     /// Background of an unfocused dialog button (focused uses bg_selected/accent).
     pub(crate) dialog_unfocus_bg: Color,
 }
@@ -100,9 +98,63 @@ impl ThemeSpec {
     /// it leaves that to the terminal.
     pub(crate) fn selection_fg(&self) -> Color {
         if self.selected_fg == Color::Reset {
-            super::palette::readable_fg(self.bg_selected, Color::Black, self.text_normal)
+            palette::fg_on(self.bg_selected, self.text_normal)
         } else {
             self.selected_fg
+        }
+    }
+
+    /// Whether `bg`, a background color of this theme, is a light one.
+    pub(crate) fn is_light_bg(&self, bg: Color) -> bool {
+        match bg {
+            Color::Reset => palette::terminal_is_light(),
+            Color::White | Color::Gray => true,
+            _ => palette::is_light_bg(bg),
+        }
+    }
+
+    /// Whether the panels are light.
+    pub(crate) fn is_light(&self) -> bool {
+        self.is_light_bg(self.bg_panel)
+    }
+
+    /// The original theme for terminals with a light background, which it
+    /// leaves as it is.
+    fn original_on_light() -> Self {
+        let blue = Color::Rgb(30, 90, 180);
+        let green = Color::Rgb(20, 120, 50);
+        let amber = Color::Rgb(150, 95, 0);
+        let red = Color::Rgb(190, 30, 30);
+        let teal = Color::Rgb(0, 115, 130);
+        ThemeSpec {
+            accent_primary: blue,
+            success: green,
+            warning: amber,
+            error: red,
+            bg_selected: Color::Rgb(200, 214, 235),
+            divider: Color::Rgb(0, 150, 136),
+            text_dim: Color::Rgb(110, 110, 110),
+            border: Color::Rgb(180, 180, 180),
+            icon_default_dir: blue,
+            text_executable: green,
+            text_symlink: teal,
+            text_stalelink: red,
+            text_archive: Color::Rgb(140, 50, 160),
+            marked_fg: amber,
+            marked_bg: Color::Rgb(255, 236, 190),
+            icon_theme_mode: IconThemeMode::Light,
+            git_added: green,
+            git_modified: teal,
+            git_deleted: red,
+            bg_inactive_panel: Color::Rgb(228, 231, 237),
+            key_label: amber,
+            overlay_section: blue,
+            git_branch: blue,
+            git_tag: green,
+            meta_owner: Color::Rgb(120, 90, 30),
+            meta_group: Color::Rgb(125, 85, 50),
+            dialog_unfocus_bg: Color::Rgb(228, 231, 237),
+            ..THEMES[0]
         }
     }
 }
@@ -144,7 +196,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(80, 255, 120),
         meta_owner: Color::Rgb(196, 172, 118),
         meta_group: Color::Rgb(172, 136, 98),
-        search_match_bg: Color::Rgb(0, 100, 150),
         dialog_unfocus_bg: Color::Rgb(55, 58, 70),
     },
     ThemeSpec {
@@ -169,7 +220,7 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(191, 97, 106),
         text_archive: Color::Rgb(180, 142, 173),
         marked_fg: Color::Rgb(235, 203, 139),
-        marked_bg: Color::Rgb(67, 76, 94),
+        marked_bg: Color::Rgb(84, 82, 79),
         icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(163, 190, 140),
         git_modified: Color::Rgb(129, 161, 193),
@@ -181,7 +232,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(163, 190, 140),
         meta_owner: Color::Rgb(235, 203, 139),
         meta_group: Color::Rgb(110, 120, 140),
-        search_match_bg: Color::Rgb(59, 66, 82),
         dialog_unfocus_bg: Color::Rgb(36, 41, 52),
     },
     ThemeSpec {
@@ -206,8 +256,8 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(220, 50, 47),
         text_archive: Color::Rgb(211, 54, 130),
         marked_fg: Color::Rgb(181, 137, 0),
-        marked_bg: Color::Rgb(7, 54, 66),
-        icon_theme_mode: IconThemeMode::Light,
+        marked_bg: Color::Rgb(36, 62, 43),
+        icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(133, 153, 0),
         git_modified: Color::Rgb(38, 139, 210),
         git_deleted: Color::Rgb(220, 50, 47),
@@ -218,7 +268,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(133, 153, 0),
         meta_owner: Color::Rgb(181, 137, 0),
         meta_group: Color::Rgb(88, 110, 117),
-        search_match_bg: Color::Rgb(7, 54, 66),
         dialog_unfocus_bg: Color::Rgb(0, 28, 36),
     },
     ThemeSpec {
@@ -243,7 +292,7 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(251, 73, 52),
         text_archive: Color::Rgb(211, 134, 155),
         marked_fg: Color::Rgb(250, 189, 47),
-        marked_bg: Color::Rgb(60, 56, 54),
+        marked_bg: Color::Rgb(82, 70, 41),
         icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(184, 187, 38),
         git_modified: Color::Rgb(131, 165, 152),
@@ -255,7 +304,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(184, 187, 38),
         meta_owner: Color::Rgb(250, 189, 47),
         meta_group: Color::Rgb(146, 131, 116),
-        search_match_bg: Color::Rgb(60, 56, 54),
         dialog_unfocus_bg: Color::Rgb(29, 28, 28),
     },
     // Hercules monochrome monitor: green phosphor on black.
@@ -281,7 +329,7 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(255, 90, 60),
         text_archive: Color::Rgb(0, 200, 120),
         marked_fg: Color::Rgb(180, 255, 120),
-        marked_bg: Color::Rgb(0, 60, 25),
+        marked_bg: Color::Rgb(36, 51, 24),
         icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(80, 255, 120),
         git_modified: Color::Rgb(150, 255, 190),
@@ -293,7 +341,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(80, 255, 120),
         meta_owner: Color::Rgb(180, 255, 120),
         meta_group: Color::Rgb(0, 130, 60),
-        search_match_bg: Color::Rgb(0, 80, 30),
         dialog_unfocus_bg: Color::Rgb(5, 15, 5),
     },
     ThemeSpec {
@@ -318,7 +365,7 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(255, 85, 85),
         text_archive: Color::Rgb(255, 121, 198),
         marked_fg: Color::Rgb(241, 250, 140),
-        marked_bg: Color::Rgb(68, 71, 90),
+        marked_bg: Color::Rgb(80, 84, 71),
         icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(80, 250, 123),
         git_modified: Color::Rgb(139, 233, 253),
@@ -330,7 +377,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(80, 250, 123),
         meta_owner: Color::Rgb(241, 250, 140),
         meta_group: Color::Rgb(98, 114, 164),
-        search_match_bg: Color::Rgb(68, 71, 90),
         dialog_unfocus_bg: Color::Rgb(33, 34, 44),
     },
     ThemeSpec {
@@ -355,7 +401,7 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(235, 111, 146),
         text_archive: Color::Rgb(196, 167, 231),
         marked_fg: Color::Rgb(246, 193, 119),
-        marked_bg: Color::Rgb(38, 35, 58),
+        marked_bg: Color::Rgb(69, 57, 53),
         icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(156, 207, 216),
         git_modified: Color::Rgb(49, 116, 143),
@@ -367,7 +413,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(156, 207, 216),
         meta_owner: Color::Rgb(246, 193, 119),
         meta_group: Color::Rgb(110, 106, 134),
-        search_match_bg: Color::Rgb(38, 35, 58),
         dialog_unfocus_bg: Color::Rgb(31, 29, 46),
     },
     ThemeSpec {
@@ -392,7 +437,7 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(230, 126, 128),
         text_archive: Color::Rgb(214, 153, 182),
         marked_fg: Color::Rgb(219, 188, 127),
-        marked_bg: Color::Rgb(71, 82, 88),
+        marked_bg: Color::Rgb(80, 80, 73),
         icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(167, 192, 128),
         git_modified: Color::Rgb(127, 187, 179),
@@ -404,7 +449,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(167, 192, 128),
         meta_owner: Color::Rgb(219, 188, 127),
         meta_group: Color::Rgb(133, 146, 137),
-        search_match_bg: Color::Rgb(71, 82, 88),
         dialog_unfocus_bg: Color::Rgb(35, 42, 46),
     },
     ThemeSpec {
@@ -429,7 +473,7 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(255, 93, 98),
         text_archive: Color::Rgb(149, 127, 184),
         marked_fg: Color::Rgb(230, 195, 132),
-        marked_bg: Color::Rgb(45, 79, 103),
+        marked_bg: Color::Rgb(71, 64, 58),
         icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(152, 187, 108),
         git_modified: Color::Rgb(126, 156, 216),
@@ -441,7 +485,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(152, 187, 108),
         meta_owner: Color::Rgb(230, 195, 132),
         meta_group: Color::Rgb(114, 113, 105),
-        search_match_bg: Color::Rgb(45, 79, 103),
         dialog_unfocus_bg: Color::Rgb(22, 22, 29),
     },
     ThemeSpec {
@@ -466,7 +509,7 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(224, 108, 117),
         text_archive: Color::Rgb(198, 120, 221),
         marked_fg: Color::Rgb(229, 192, 123),
-        marked_bg: Color::Rgb(62, 68, 81),
+        marked_bg: Color::Rgb(78, 74, 66),
         icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(152, 195, 121),
         git_modified: Color::Rgb(97, 175, 239),
@@ -478,7 +521,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(152, 195, 121),
         meta_owner: Color::Rgb(229, 192, 123),
         meta_group: Color::Rgb(92, 99, 112),
-        search_match_bg: Color::Rgb(62, 68, 81),
         dialog_unfocus_bg: Color::Rgb(33, 37, 43),
     },
     // Banana: amber/orange monochrome on black, sibling of aiberto.
@@ -504,7 +546,7 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         text_stalelink: Color::Rgb(255, 90, 60),
         text_archive: Color::Rgb(230, 140, 40),
         marked_fg: Color::Rgb(255, 235, 120),
-        marked_bg: Color::Rgb(70, 40, 0),
+        marked_bg: Color::Rgb(51, 47, 24),
         icon_theme_mode: IconThemeMode::Dark,
         git_added: Color::Rgb(255, 220, 90),
         git_modified: Color::Rgb(255, 215, 130),
@@ -516,7 +558,6 @@ pub(crate) const THEMES: [ThemeSpec; 11] = [
         git_tag: Color::Rgb(255, 220, 90),
         meta_owner: Color::Rgb(255, 235, 120),
         meta_group: Color::Rgb(150, 100, 20),
-        search_match_bg: Color::Rgb(90, 50, 0),
         dialog_unfocus_bg: Color::Rgb(15, 10, 0),
     },
 ];
@@ -554,6 +595,10 @@ pub(crate) fn theme_name(id: ThemeId) -> &'static str {
 }
 
 pub(crate) fn theme_spec(id: ThemeId) -> &'static ThemeSpec {
+    static ORIGINAL_ON_LIGHT: OnceLock<ThemeSpec> = OnceLock::new();
+    if id == ThemeId::original() && palette::terminal_is_light() {
+        return ORIGINAL_ON_LIGHT.get_or_init(ThemeSpec::original_on_light);
+    }
     let registry = themes();
     registry.get(id.0).unwrap_or(&registry[0])
 }
@@ -565,6 +610,17 @@ mod tests {
     #[test]
     fn theme_lookup_defaults_to_original() {
         assert_eq!(theme_by_name("does-not-exist"), ThemeId::original());
+    }
+
+    #[test]
+    fn marked_rows_differ_from_the_cursor_row() {
+        let light = ThemeSpec::original_on_light();
+        for theme in THEMES.iter().chain([&light]) {
+            assert_ne!(theme.marked_bg, theme.bg_selected, "{}", theme.name);
+            assert_ne!(theme.marked_bg, theme.bg_panel, "{}", theme.name);
+            let readable = palette::fg_on(theme.marked_bg, theme.marked_fg);
+            assert_eq!(readable, theme.marked_fg, "{}", theme.name);
+        }
     }
 
     #[test]

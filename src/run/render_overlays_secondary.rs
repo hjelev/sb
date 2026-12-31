@@ -226,34 +226,8 @@ pub(crate) fn render_internal_search_overlay(
             let absolute_idx = offset + display_idx;
             let is_selected = absolute_idx == selected;
             let row_inner_w = body_content_w.saturating_sub(2);
-            let (left_cap, right_cap) = if is_selected {
-                if app.nerd_font_active {
-                    (
-                        Span::styled(
-                            "",
-                            Style::default()
-                                .fg(active_theme.bg_selected)
-                                .bg(active_theme.bg_panel),
-                        ),
-                        Span::styled(
-                            "",
-                            Style::default()
-                                .fg(active_theme.bg_selected)
-                                .bg(active_theme.bg_panel),
-                        ),
-                    )
-                } else {
-                    (
-                        Span::styled(" ", Style::default().bg(active_theme.bg_selected)),
-                        Span::styled(" ", Style::default().bg(active_theme.bg_selected)),
-                    )
-                }
-            } else {
-                (
-                    Span::styled(" ", Style::default().bg(active_theme.bg_panel)),
-                    Span::styled(" ", Style::default().bg(active_theme.bg_panel)),
-                )
-            };
+            let (left_cap, right_cap) =
+                ui::panels::selector_edge_spans(is_selected, &active_theme, app.nerd_font_active);
             let base_style = if is_selected {
                 Style::default()
                     .fg(active_theme.selection_fg())
@@ -589,7 +563,7 @@ pub(crate) fn render_new_entry_overlay(f: &mut Frame, app: &mut App, ctx: &Rende
         dialog_h,
     );
 
-    f.render_widget(Clear, create_area);
+    ui::panels::clear_for_dialog(f, create_area, &active_theme);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -750,34 +724,8 @@ pub(crate) fn render_ssh_picker_overlay(
             } else {
                 Style::default().fg(active_theme.text_normal)
             };
-            let (left_cap, right_cap) = if is_selected {
-                if app.nerd_font_active {
-                    (
-                        Span::styled(
-                            "",
-                            Style::default()
-                                .fg(active_theme.bg_selected)
-                                .bg(active_theme.bg_panel),
-                        ),
-                        Span::styled(
-                            "",
-                            Style::default()
-                                .fg(active_theme.bg_selected)
-                                .bg(active_theme.bg_panel),
-                        ),
-                    )
-                } else {
-                    (
-                        Span::styled(" ", Style::default().bg(active_theme.bg_selected)),
-                        Span::styled(" ", Style::default().bg(active_theme.bg_selected)),
-                    )
-                }
-            } else {
-                (
-                    Span::styled(" ", Style::default().bg(active_theme.bg_panel)),
-                    Span::styled(" ", Style::default().bg(active_theme.bg_panel)),
-                )
-            };
+            let (left_cap, right_cap) =
+                ui::panels::selector_edge_spans(is_selected, &active_theme, app.nerd_font_active);
             lines.push(Line::from(vec![
                 left_cap,
                 Span::styled(label, style),

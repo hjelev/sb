@@ -7,6 +7,8 @@
 use std::env;
 
 use crate::FilenameColorMode;
+use crate::app_model::SplitPercent;
+use crate::ui::palette::Background;
 
 /// Application-wide configuration parsed from environment and defaults.
 ///
@@ -141,6 +143,11 @@ pub struct SbPersistConfig {
     /// Wrap long lines in the preview pane instead of cutting them at the
     /// edge (toggled with `W`).
     pub preview_wrap: bool,
+    /// Width of the left panel in the split views (`preview_split` and
+    /// `dual_split`, in percent).
+    pub(crate) split_percent: SplitPercent,
+    /// Whether the terminal's background is light (`background`).
+    pub background: Background,
     /// How file (not folder) names are colored in the list.
     pub(crate) filename_color_mode: FilenameColorMode,
     /// Whether folder size calculation (the `s` toggle) is enabled on launch.
@@ -191,6 +198,8 @@ impl Default for SbPersistConfig {
             disable_clock: None,
             hide_notes: false,
             preview_wrap: false,
+            split_percent: SplitPercent::default(),
+            background: Background::Auto,
             filename_color_mode: FilenameColorMode::Full,
             folder_size_enabled: false,
             disabled_integrations: Vec::new(),
@@ -274,6 +283,17 @@ impl SbPersistConfig {
                         cfg.preview_wrap =
                             matches!(val.to_ascii_lowercase().as_str(), "1" | "true");
                     }
+                    "preview_split" => {
+                        if let Ok(percent) = val.parse() {
+                            cfg.split_percent.preview = SplitPercent::clamp(percent);
+                        }
+                    }
+                    "dual_split" => {
+                        if let Ok(percent) = val.parse() {
+                            cfg.split_percent.dual = SplitPercent::clamp(percent);
+                        }
+                    }
+                    "background" => cfg.background = Background::from_key(val),
                     "disable_clock" => {
                         cfg.disable_clock = match val.to_ascii_lowercase().as_str() {
                             "1" | "true" => Some(true),
@@ -395,6 +415,16 @@ impl SbPersistConfig {
         }
         if self.preview_wrap {
             lines.push("preview_wrap = true".to_string());
+        }
+        let default_split = SplitPercent::default();
+        if self.split_percent.preview != default_split.preview {
+            lines.push(format!("preview_split = {}", self.split_percent.preview));
+        }
+        if self.split_percent.dual != default_split.dual {
+            lines.push(format!("dual_split = {}", self.split_percent.dual));
+        }
+        if self.background != Background::Auto {
+            lines.push(format!("background = {}", self.background.key()));
         }
         lines.push(format!(
             "filename_colors = {}",
@@ -567,6 +597,11 @@ mod tests {
             disable_clock: Some(false),
             hide_notes: true,
             preview_wrap: true,
+            split_percent: SplitPercent {
+                preview: 45,
+                dual: 60,
+            },
+            background: Background::Light,
             filename_color_mode: FilenameColorMode::Less,
             folder_size_enabled: true,
             disabled_integrations: vec!["bat".to_string(), "timg".to_string()],

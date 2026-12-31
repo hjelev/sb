@@ -124,6 +124,17 @@ impl App {
         self.persist_setting(|cfg| cfg.hide_notes = v);
     }
 
+    /// Say whether the terminal's background is light, for the themes that leave
+    /// it as it is, and persist it.
+    pub(crate) fn cycle_background(&mut self) {
+        self.background = self.background.next();
+        let v = self.background;
+        ui::palette::set_background(v);
+        self.apply_setting_change(SettingInvalidation::RenderCachesAndPreview, move |cfg| {
+            cfg.background = v
+        });
+    }
+
     /// Cycle the filename-color mode (Full → Less → White), re-render the file
     /// list, and persist the choice to `~/.config/sb/config`.
     pub(crate) fn cycle_filename_color_mode(&mut self) {

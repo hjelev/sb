@@ -373,6 +373,10 @@ pub fn render_help_overlay(
                     "Preview: toggle line wrap".to_string(),
                 ),
                 (
+                    format!("{} / {}", k(Action::SplitLeft), k(Action::SplitRight)),
+                    "Split views: move the border".to_string(),
+                ),
+                (
                     "Shift+Left/Right".to_string(),
                     "Preview: scroll sideways (plain arrows when focused)".to_string(),
                 ),
@@ -1319,6 +1323,7 @@ pub const THEME_TOGGLES: &[&str] = &[
     "Filename colors",
     "Disable clock",
     "Hide notes",
+    "Terminal background",
 ];
 
 pub struct ThemesOverlayState {
@@ -1327,6 +1332,7 @@ pub struct ThemesOverlayState {
     pub color_mode: crate::FilenameColorMode,
     pub disable_clock: bool,
     pub hide_notes: bool,
+    pub background: crate::ui::palette::Background,
 }
 
 /// Where a scrolling list panel puts its parts. Drawing and mouse clicks share
@@ -1414,6 +1420,7 @@ pub fn render_themes_overlay(
         color_mode,
         disable_clock,
         hide_notes,
+        background,
     } = state;
     let current = theme_spec(theme_id);
     let theme_w = tab_overlay_anchor.width;
@@ -1435,6 +1442,7 @@ pub fn render_themes_overlay(
         format!("[{}]", color_mode.label()),
         checkbox(disable_clock),
         checkbox(hide_notes),
+        format!("[{}]", background.key()),
     ];
 
     let mut lines: Vec<Line> = vec![Line::from("")];
@@ -1693,13 +1701,13 @@ mod tests {
 
     #[test]
     fn footer_zones_track_pill_positions() {
-        // Square (non-nerd) widths: key.width + desc.width, leading space, and
+        // Square (non-nerd) widths: key.width + 1 + desc.width, leading space, and
         // two-space separators. The blank first line pushes pills to y + 1.
         let entries: &[(&'static str, &'static str)] = &[
-            ("Space", "toggle"), // width 11, x 1..12
-            ("Enter", "apply"),  // sep → x 14..24
-            ("↑↓", "nav"),       // width 5, skipped but still consumes layout
-            ("Esc", "close"),    // sep → x 33..41
+            ("Space", "toggle"), // width 12, x 1..13
+            ("Enter", "apply"),  // sep → x 15..26
+            ("↑↓", "nav"),       // width 6, skipped but still consumes layout
+            ("Esc", "close"),    // sep → x 36..45
         ];
         let area = ratatui::layout::Rect::new(0, 0, 80, 2);
         let zones = footer_shortcut_zones(entries, area, false);
@@ -1710,9 +1718,9 @@ mod tests {
         assert_eq!(
             mapped,
             vec![
-                (KeyCode::Char(' '), 1, 12, 1),
-                (KeyCode::Enter, 14, 24, 1),
-                (KeyCode::Esc, 33, 41, 1),
+                (KeyCode::Char(' '), 1, 13, 1),
+                (KeyCode::Enter, 15, 26, 1),
+                (KeyCode::Esc, 36, 45, 1),
             ]
         );
     }

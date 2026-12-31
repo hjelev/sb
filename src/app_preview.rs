@@ -1055,7 +1055,9 @@ impl App {
                     // Detached from the tty, delta can't detect the background
                     // and assumes a dark one.
                     .args(
-                        Self::theme_is_light(ui::theme::theme_spec(theme_id)).then_some("--light"),
+                        ui::theme::theme_spec(theme_id)
+                            .is_light()
+                            .then_some("--light"),
                     ),
                 &path,
                 400,
@@ -1401,7 +1403,7 @@ impl App {
             "rose-pine" => &["rose-pine", "Rosé Pine", "Catppuccin Mocha"],
             "everforest" => &["everforest", "Everforest Dark", "gruvbox-dark"],
             "kanagawa" => &["kanagawa", "Kanagawa", "Catppuccin Macchiato"],
-            _ if Self::theme_is_light(spec) => &["GitHub", "OneHalfLight"],
+            _ if spec.is_light() => &["GitHub", "OneHalfLight"],
             _ => &[],
         };
         if candidates.is_empty() {
@@ -1470,22 +1472,10 @@ impl App {
         let spec = ui::theme::theme_spec(theme_id);
         if spec.name == "dracula" {
             "dracula".to_string()
-        } else if Self::theme_is_light(spec) {
+        } else if spec.is_light() {
             "light".to_string()
         } else {
             "dark".to_string()
-        }
-    }
-
-    /// A theme (e.g. a custom skin) whose panel background is light.
-    fn theme_is_light(spec: &crate::ui::theme::ThemeSpec) -> bool {
-        match spec.bg_panel {
-            Color::Rgb(r, g, b) => {
-                // Rec. 709 luma, 0-255.
-                (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) > 140.0
-            }
-            Color::White | Color::Gray => true,
-            _ => false,
         }
     }
 

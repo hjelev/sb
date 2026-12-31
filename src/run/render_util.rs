@@ -25,11 +25,16 @@ pub(crate) fn bar_span(
 ) -> Span<'static> {
     match (in_used, used_bg) {
         (true, Some(bg)) => Span::styled(text, Style::default().bg(bg).fg(Color::Black)),
-        _ => Span::styled(text, Style::default().bg(free_bg).fg(free_fg)),
+        _ => {
+            let fg = ui::palette::fg_on(free_bg, free_fg);
+            Span::styled(text, Style::default().bg(free_bg).fg(fg))
+        }
     }
 }
 
-pub(crate) use crate::util::format::{input_view, truncate_display_width, truncate_with_ellipsis};
+pub(crate) use crate::util::format::{
+    input_view, truncate_display_width, truncate_path_start, truncate_with_ellipsis,
+};
 
 /// The three-row box in the middle of the screen for a one-line input; fewer
 /// rows if the terminal has no more.
@@ -41,6 +46,27 @@ pub(crate) fn input_box_area(screen: Rect) -> Rect {
         3,
     )
     .intersection(screen)
+}
+
+/// Show the sort order at the right end of the frame at `area`, if there is room
+/// next to the title.
+pub(crate) fn render_panel_sort(
+    f: &mut Frame,
+    area: Rect,
+    title_width: usize,
+    mode: crate::SortMode,
+    theme: &crate::ui::theme::ThemeSpec,
+) {
+    let label = format!(" {} ", sort_label(mode));
+    let width = UnicodeWidthStr::width(label.as_str());
+    // The corners, and a bit of the frame on both sides of the label.
+    if title_width + width + 4 <= area.width as usize {
+        let x = area.right() - 2 - width as u16;
+        let style = Style::default().fg(theme.text_dim);
+        let label = Paragraph::new(label).style(style);
+        let area = Rect::new(x, area.y, width as u16, 1).intersection(f.area());
+        f.render_widget(label, area);
+    }
 }
 
 /// The display-style inputs a panel title needs: the active theme plus the
@@ -87,7 +113,11 @@ pub(crate) fn build_panel_title(
     };
     let prefix_width = 1 + icon_width;
     let text_max_width = title_inner_width.saturating_sub(prefix_width).max(1);
-    let display_text = truncate_display_width(&path_text, text_max_width);
+    let display_text = if editing {
+        truncate_display_width(&path_text, text_max_width)
+    } else {
+        truncate_path_start(&path_text, text_max_width)
+    };
     let mut title_spans: Vec<Span> = Vec::new();
     title_spans.push(Span::raw(" "));
     if !folder_icon.is_empty() {

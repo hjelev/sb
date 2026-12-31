@@ -15,17 +15,6 @@ pub(crate) fn render_scrollbar_and_preview(
     let table_area = tl.table_area;
     let can_draw_scrollbar = tl.can_draw_scrollbar;
     let list_area = tl.list_area;
-    let note_style = Style::default().fg(ctx.theme.text_dim);
-    let tree_style = Style::default().fg(active_theme.text_dim);
-    let right_selection_style = if app.is_dual_panel_mode() {
-        match app.active_panel {
-            crate::DualPanelSide::Left => Style::default().bg(ctx.theme.bg_inactive_panel),
-            crate::DualPanelSide::Right => Style::default().bg(ctx.theme.bg_selected),
-        }
-    } else {
-        Style::default().bg(ctx.theme.bg_selected)
-    };
-
     // --- Bottom divider border ---
     let bottom_border_y = table_area.y + table_area.height;
     if !app.is_preview_mode()
@@ -351,6 +340,7 @@ pub(crate) fn render_scrollbar_and_preview(
                 &title_style(app, active_theme),
             );
 
+            let title_width = right_title.width();
             let right_block = Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
@@ -368,6 +358,13 @@ pub(crate) fn render_scrollbar_and_preview(
                         .fg(active_theme.text_normal),
                 );
             f.render_widget(right_block, preview_area);
+            render_panel_sort(
+                f,
+                preview_area,
+                title_width,
+                app.right.sort_mode,
+                &active_theme,
+            );
             let right_body_area = Rect::new(
                 preview_area.x + 1,
                 preview_area.y + 1,
@@ -387,9 +384,9 @@ pub(crate) fn render_scrollbar_and_preview(
             };
 
             let right_term_w = right_body_area.width.max(1);
-            let right_show_date = right_term_w >= 50;
-            let right_show_size = right_term_w >= 70;
-            let right_show_pct = app.size.folder_size_enabled && right_show_size;
+            let (right_show_size, right_show_date) = metric_columns_shown(right_term_w);
+            let right_show_pct =
+                app.size.folder_size_enabled && right_show_size && right_term_w >= 60;
             let right_size_min_max = if right_show_size {
                 app.right.list_aggregates.size_min_max
             } else {
@@ -397,37 +394,29 @@ pub(crate) fn render_scrollbar_and_preview(
             };
             let right_date_rank_by_ts = &app.right.list_aggregates.date_rank_by_ts;
             let right_size_width = if right_show_size {
-                app.right.list_aggregates.max_size_width
+                app.right.list_aggregates.max_size_width.max(6)
             } else {
                 1
             };
             let right_pct_width = 4usize;
-            let right_date_width = 16usize;
+            let right_date_width = DATE_WIDTH;
+            let today = chrono::Local::now().date_naive();
             let right_total_for_pct = if right_show_pct {
                 app.right.list_aggregates.percent_total
             } else {
                 None
             };
-            let right_name_width = panel_name_width(
-                right_term_w,
-                right_show_size,
-                right_size_width,
-                right_show_pct,
-                right_pct_width,
-                right_show_date,
-                right_date_width,
-            );
-
-            let right_pill_edge_width = 2usize;
-            let right_effective_name_width = right_name_width
-                .saturating_sub(right_pill_edge_width)
-                .max(1);
             let right_table_render_area = Rect::new(
                 right_body_area.x,
                 right_body_area.y,
                 right_body_area.width.saturating_sub(1),
                 right_body_area.height,
             );
+            let mut right_columns: Vec<usize> = Vec::new();
+            right_columns.extend(right_show_size.then_some(right_size_width));
+            right_columns.extend(right_show_pct.then_some(right_pct_width));
+            right_columns.extend(right_show_date.then_some(right_date_width));
+            let right_name_width = name_column_width(right_table_render_area.width, &right_columns);
             let right_pill_color = if app.active_panel == crate::DualPanelSide::Right {
                 active_theme.bg_selected
             } else {
@@ -445,6 +434,7 @@ pub(crate) fn render_scrollbar_and_preview(
                 right_table_render_area.height as usize,
             );
             let (right_start, right_end) = right_window.unwrap_or((0, 0));
+            let look = RowLook::new(app, active_theme, right_pill_color);
             let right_rows: Vec<Row> = app
                 .right
                 .entry_render_cache
@@ -453,181 +443,41 @@ pub(crate) fn render_scrollbar_and_preview(
                 .skip(right_start)
                 .take(right_end - right_start)
                 .map(|(idx, entry_cache)| {
-                    let right_is_marked = app.right.marked_indices.contains(&idx);
-                    let right_is_selected = idx == app.right.selected_index;
-                    // Dark foreground for selected rows on a light selection bg.
-                    let right_sel_override =
-                        if right_is_selected && ui::palette::is_light_bg(right_pill_color) {
-                            Some(Color::Black)
-                        } else {
-                            None
-                        };
-                    let right_apply_sel = |style: Style| match right_sel_override {
-                        Some(fg) => style.fg(fg),
-                        None => style,
+                    let row = ListRow {
+                        entry: entry_cache,
+                        tree_prefix: app.right.tree_row_prefixes.get(idx).map_or("", |s| s),
+                        note: app
+                            .notes
+                            .right_by_name
+                            .get(&entry_cache.raw_name)
+                            .filter(|_| !app.hide_notes)
+                            .map_or("", |s| s),
+                        selected: idx == app.right.selected_index,
+                        marked: app.right.marked_indices.contains(&idx),
                     };
-                    let tree_prefix = app
-                        .right
-                        .tree_row_prefixes
-                        .get(idx)
-                        .map(|s| s.as_str())
-                        .unwrap_or("");
-                    let icon_prefix_width = if app.show_icons && !entry_cache.icon_glyph.is_empty()
-                    {
-                        2usize
-                    } else {
-                        0usize
-                    };
-                    let prefix_width = UnicodeWidthStr::width(tree_prefix);
-                    let marker = if app.no_color {
-                        format!(
-                            "{}{} ",
-                            if right_is_selected { '>' } else { ' ' },
-                            if right_is_marked { '*' } else { ' ' }
-                        )
-                    } else {
-                        String::new()
-                    };
-                    let name_and_note_width = right_effective_name_width
-                        .saturating_sub(marker.len())
-                        .max(1);
-                    let available_name_width = name_and_note_width
-                        .saturating_sub(prefix_width + icon_prefix_width)
-                        .max(1);
-                    let right_note_text = app
-                        .notes
-                        .right_by_name
-                        .get(&entry_cache.raw_name)
-                        .filter(|_| !app.hide_notes)
-                        .map(|s| s.as_str())
-                        .unwrap_or("");
-                    let name = truncate_display_width(&entry_cache.raw_name, available_name_width);
-                    let right_row_fill = right_apply_sel(Style::default().bg(right_pill_color));
-                    let mut spans = Vec::new();
-                    if right_is_selected {
-                        if app.nerd_font_active {
-                            spans.push(Span::styled(
-                                "",
-                                Style::default()
-                                    .fg(right_pill_color)
-                                    .bg(active_theme.bg_panel),
-                            ));
-                        } else {
-                            spans.push(Span::styled(" ", Style::default().bg(right_pill_color)));
-                        }
-                    } else {
-                        spans.push(Span::raw(" "));
-                    }
-                    if !marker.is_empty() {
-                        let style = if right_is_selected {
-                            right_row_fill
-                        } else {
-                            Style::default()
-                        };
-                        spans.push(Span::styled(marker, style));
-                    }
-                    if !tree_prefix.is_empty() {
-                        let style = if right_is_selected {
-                            tree_style.patch(right_row_fill)
-                        } else {
-                            tree_style
-                        };
-                        spans.push(Span::styled(tree_prefix.to_string(), style));
-                    }
-                    if app.show_icons && !entry_cache.icon_glyph.is_empty() {
-                        let style = if right_is_selected {
-                            entry_cache.icon_style.patch(right_row_fill)
-                        } else {
-                            entry_cache.icon_style
-                        };
-                        spans.push(Span::styled(format!("{} ", entry_cache.icon_glyph), style));
-                    }
-                    let name_style = if right_is_selected {
-                        entry_cache.name_style.patch(right_row_fill)
-                    } else {
-                        entry_cache.name_style
-                    };
-                    let mut rendered_right_note = String::new();
-                    if !right_note_text.is_empty() {
-                        let used = prefix_width
-                            + icon_prefix_width
-                            + UnicodeWidthStr::width(name.as_str());
-                        let sep = "  ";
-                        let sep_len = sep.chars().count();
-                        if used + sep_len < name_and_note_width {
-                            let remaining = name_and_note_width - used - sep_len;
-                            let clipped = truncate_display_width(right_note_text, remaining);
-                            if !clipped.is_empty() {
-                                rendered_right_note = format!("{}{}", sep, clipped);
-                            }
-                        }
-                    }
-                    spans.push(Span::styled(name, name_style));
-                    if !rendered_right_note.is_empty() {
-                        let right_note_style = if right_is_selected {
-                            note_style.patch(right_row_fill)
-                        } else {
-                            note_style
-                        };
-                        spans.push(Span::styled(rendered_right_note, right_note_style));
-                    }
-                    let used_inner: usize = spans
-                        .iter()
-                        .skip(1)
-                        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-                        .sum();
-                    if right_effective_name_width > used_inner {
-                        spans.push(Span::styled(
-                            " ".repeat(right_effective_name_width - used_inner),
-                            if right_is_selected {
-                                right_row_fill
-                            } else {
-                                Style::default()
-                            },
-                        ));
-                    }
-                    if right_is_selected {
-                        if app.nerd_font_active {
-                            spans.push(Span::styled(
-                                "",
-                                Style::default()
-                                    .fg(right_pill_color)
-                                    .bg(active_theme.bg_panel),
-                            ));
-                        } else {
-                            spans.push(Span::styled(" ", Style::default().bg(right_pill_color)));
-                        }
-                    } else {
-                        spans.push(Span::raw(" "));
-                    }
-                    let name_cell = Cell::from(Line::from(spans));
-                    let mut cells = vec![name_cell];
-                    let right_size_style =
-                        right_apply_sel(Style::default().fg(ui::list_temperature::size_color_for(
-                            entry_cache.size_bytes,
-                            right_size_min_max,
-                        )));
-                    let right_date_style =
-                        right_apply_sel(Style::default().fg(ui::list_temperature::date_color_for(
-                            entry_cache.modified_unix,
-                            right_date_rank_by_ts,
-                        )));
+                    let on_light = look.on_light(&row);
+                    let mut cells = vec![Cell::from(look.name_cell(&row, right_name_width))];
+                    let size_color = ui::list_temperature::size_color_for(
+                        entry_cache.size_bytes,
+                        right_size_min_max,
+                        on_light,
+                    );
+                    let date_color = ui::list_temperature::date_color_for(
+                        entry_cache.modified_unix,
+                        right_date_rank_by_ts,
+                        on_light,
+                    );
                     push_metric_cells(
                         &mut cells,
                         entry_cache,
                         &MetricColumns {
-                            size: right_show_size.then_some((right_size_width, right_size_style)),
+                            size: right_show_size
+                                .then_some((right_size_width, look.text(&row, size_color))),
                             pct: right_show_pct.then_some((right_pct_width, right_total_for_pct)),
-                            date: right_show_date.then_some(right_date_style),
+                            date: right_show_date.then_some((look.text(&row, date_color), today)),
                         },
                     );
-                    Row::new(cells).style(if right_is_selected {
-                        right_selection_style
-                    } else if right_is_marked {
-                        Style::default().bg(active_theme.search_match_bg)
-                    } else {
-                        Style::default()
-                    })
+                    Row::new(cells).style(look.row_style(&row))
                 })
                 .collect();
 
@@ -652,32 +502,7 @@ pub(crate) fn render_scrollbar_and_preview(
                 right_window,
             );
 
-            if let Some(sel) = app.right.table_state.selected() {
-                let offset = app.right.table_state.offset();
-                if sel >= offset {
-                    let row_in_view = sel - offset;
-                    if row_in_view < right_table_render_area.height as usize {
-                        let cap_area = Rect::new(
-                            right_table_render_area.x + right_table_render_area.width,
-                            right_table_render_area.y + row_in_view as u16,
-                            1,
-                            1,
-                        )
-                        .intersection(f.area());
-                        let cap_span = if app.nerd_font_active {
-                            Span::styled(
-                                "",
-                                Style::default()
-                                    .fg(right_pill_color)
-                                    .bg(active_theme.bg_panel),
-                            )
-                        } else {
-                            Span::styled(" ", Style::default().bg(right_pill_color))
-                        };
-                        f.render_widget(Paragraph::new(cap_span), cap_area);
-                    }
-                }
-            }
+            look.render_cursor_end(f, right_table_render_area, &app.right.table_state);
 
             // Render right panel scrollbar
             let right_needs_scroll = app.right.entries.len() > right_body_area.height as usize;

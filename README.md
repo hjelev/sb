@@ -43,7 +43,7 @@ A terminal file manager (TUI) written in Rust using `ratatui` + `crossterm`.
 - **In-TUI Git workflow** — diff preview → status review → commit → push → optional tag, all without leaving the file manager (`G`)
 - **AI commit messages** — draft a commit message from the diff with one keypress (Groq or GitHub Models), then edit before committing (`Ctrl+G` in the commit prompt)
 - **AI folder organization** — propose grouping the current folder's files into new or existing subfolders, review the plan, then confirm before anything moves (`Ctrl+O`)
-- **Custom shortcuts** — rebind any of the 42 browsing commands from the built-in Shortcuts panel; changes persist in the config and the help screen and footer pills update to match
+- **Custom shortcuts** — rebind any of the 44 browsing commands from the built-in Shortcuts panel; changes persist in the config and the help screen and footer pills update to match
 - **Inline path filters** — type `^prefix`, `suffix$`, or `~contains` directly in the path bar to live-filter the listing (`Tab`)
 - **Integration manager with one-key install** — see which optional tools are missing and install them via Homebrew without leaving the TUI (`I`)
 - **Age encryption** — protect or decrypt `.age` files in-place with a single keypress (`p`)
@@ -183,7 +183,7 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `Ctrl+e`: edit system clipboard text in `$EDITOR`
 - `v`: paste. If a name is taken, a dialog offers to overwrite, skip or rename, also for all conflicts at once. What is overwritten goes to the trash, except on remotes and in archives, where it is deleted.
 - `m`: move (cut+paste behavior) from internal clipboard
-- `d`: delete (with confirmation; `t` in the dialog moves to the trash instead)
+- `d`: delete, after asking: `Enter` or `t` moves to the trash, `y` deletes forever. Remotes and archives have no trash; there, only `y` or the `Delete forever` button deletes.
 - `x`: toggle executable bit on selected file(s)
 - `p`: protect/unprotect file with `age` (`.age`)
 - `F2` or `r`: rename (or bulk rename with `vidir` when multiple are marked)
@@ -211,6 +211,7 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `Tab` / `Shift+Tab` in Help/Search/Bookmarks/Remote Mounts/Sorting/Integrations: cycle tabs forward/backward
 - `s`: toggle folder size calculation in listing (also shows each folder's newest modification time from anywhere inside it)
 - `Ctrl+s`: open sort mode menu
+- `<` / `>`: move the border between the panels in the split views
 - `+`: expand selected/marked non-empty folder(s) by one tree level
 - `-`: contract selected/marked folder(s) by one tree level
 - quick `++`: expand selected/marked non-empty folder(s) to max depth
@@ -240,6 +241,7 @@ Rules:
 - A key already used by another command is rejected with a warning naming the conflicting command — rebind that one first if you want to swap keys.
 - Changes apply immediately and persist as `shortcut_<id> = <combo>` lines in `~/.config/sb/config` (e.g. `shortcut_rename = u`, `shortcut_sort_menu = ctrl+t`). You can edit these lines by hand; invalid, reserved, or conflicting entries fall back to defaults on load.
 - The help screen and the footer shortcut pills always reflect the active bindings.
+- The footer only shows the shortcuts that suit the moment: for the selected, marked or copied items, or for the open dialog. They can be clicked.
 
 </details>
 
@@ -466,6 +468,7 @@ These samples are built into the binary and copied into `~/.config/sb/plugins/` 
 - `TERMINAL_ICONS=0`: hide all file icons (Nerd Font glyphs and emoji)
 - `EDITOR`: editor command used by `e`/`F4`, `E`, `Ctrl+e`, and `t`
 - `SB_TITLE_ICON`: glyph shown before the terminal tab/window title (default: `📂`; empty for none)
+- `COLORFGBG`: set by some terminals (e.g. Konsole, iTerm2, rxvt) to tell their colors; sb uses it to pick colors for a light background. If yours is light but doesn't set it, choose so in Themes (`Terminal background`)
 - `SB_TERM_TITLE=0`: don't set the terminal tab/window title
 - `SB_BOOKMARK_0` ... `SB_BOOKMARK_9`: bookmark directories
 - `SB_SEARCH_CONTENT_MAX_FILES`: built-in Search content-mode max files scanned (default: `20000`)
@@ -480,6 +483,8 @@ Persistent config (`~/.config/sb/config`, `key = value`) also supports:
 - `ai_provider = groq`: AI commit message provider (`groq` or `github`; default `groq`)
 - `ai_model = ...`: model for AI commit messages (leave empty to use the provider default)
 - `ai_api_key = ...`: API key for AI commit messages (overrides the provider environment variable; usually set via the Settings panel)
+- `preview_split`, `dual_split`: width of the left panel in the split views, in percent (20 to 80; usually set with `<` and `>`)
+- `background = light|dark`: background of the terminal, if it doesn't tell (usually set in Themes)
 - `shortcut_<id> = <combo>`: custom key binding for a browsing command (e.g. `shortcut_rename = u`, `shortcut_sort_menu = ctrl+t`; usually set via the Shortcuts panel)
 - Nerd Fonts and file name colors can be toggled live from the Themes menu (the choice is persisted here alongside the active theme and view mode)
 

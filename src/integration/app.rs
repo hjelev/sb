@@ -92,7 +92,6 @@ impl App {
         self.integration.install_key = Some(row.key);
         self.integration.install_package = Some(package.to_string());
         self.integration.install_brew_path = Self::brew_command_path();
-        self.confirm_integration_install_button_focus = 0;
         self.mode = AppMode::ConfirmIntegrationInstall;
         self.set_status("confirm integration install");
     }

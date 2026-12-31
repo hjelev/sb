@@ -2,6 +2,13 @@ use std::collections::HashMap;
 
 use ratatui::style::Color;
 
+/// The color `t` (0 to 1) of the way from `from` to `to`.
+pub(crate) fn blend(from: [u8; 3], to: [u8; 3], t: f64) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |i: usize| (from[i] as f64 + (to[i] as f64 - from[i] as f64) * t).round() as u8;
+    Color::Rgb(mix(0), mix(1), mix(2))
+}
+
 pub(crate) fn size_min_max_from_sizes<I>(sizes: I) -> Option<(u64, u64)>
 where
     I: IntoIterator<Item = Option<u64>>,
@@ -15,13 +22,19 @@ where
     min_size.map(|min| (min, max_size))
 }
 
-pub(crate) fn size_color_for(entry_bytes: Option<u64>, min_max: Option<(u64, u64)>) -> Color {
+/// Green for the smallest size of the list, up to white for the largest; black
+/// on a `light` background.
+pub(crate) fn size_color_for(
+    entry_bytes: Option<u64>,
+    min_max: Option<(u64, u64)>,
+    light: bool,
+) -> Color {
     let shade_color = |t: f64| {
-        let t = t.clamp(0.0, 1.0);
-        let r = (255.0 * t).round() as u8;
-        let g = 255u8;
-        let b = (255.0 * t).round() as u8;
-        Color::Rgb(r, g, b)
+        if light {
+            blend([0, 130, 0], [20, 20, 20], t)
+        } else {
+            blend([0, 255, 0], [255, 255, 255], t)
+        }
     };
 
     match (min_max, entry_bytes) {
@@ -57,19 +70,18 @@ where
     }
 }
 
-pub(crate) fn date_color_for(modified_unix: Option<u64>, rank_map: &HashMap<u64, f64>) -> Color {
-    let fade_color = |age_t: f64| {
-        let age_t = age_t.clamp(0.0, 1.0);
-        let base = (116.0, 178.0, 205.0);
-        let white = (255.0, 255.0, 255.0);
-        let r = (white.0 + (base.0 - white.0) * age_t).round() as u8;
-        let g = (white.1 + (base.1 - white.1) * age_t).round() as u8;
-        let b = (white.2 + (base.2 - white.2) * age_t).round() as u8;
-        Color::Rgb(r, g, b)
+/// White for the newest item of the list, fading to blue for the oldest; from
+/// black on a `light` background.
+pub(crate) fn date_color_for(
+    modified_unix: Option<u64>,
+    rank_map: &HashMap<u64, f64>,
+    light: bool,
+) -> Color {
+    let rank = modified_unix.and_then(|ts| rank_map.get(&ts).copied());
+    let (old, new) = if light {
+        ([60, 115, 145], [20, 20, 20])
+    } else {
+        ([116, 178, 205], [255, 255, 255])
     };
-
-    modified_unix
-        .and_then(|ts| rank_map.get(&ts).copied())
-        .map(|rank_t| fade_color(1.0 - rank_t))
-        .unwrap_or(Color::Rgb(116, 178, 205))
+    blend(old, new, rank.unwrap_or(0.0))
 }
