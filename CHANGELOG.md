@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-31
+
 ### Added
 
 - Plugins: `sb.pick(title, items)` lets the user choose from a list, which typing filters.
@@ -484,7 +486,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard-driven file manager with no runtime config files
 - CI setup with `cargo-dist`
 
-[Unreleased]: https://github.com/hjelev/sb/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/hjelev/sb/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/hjelev/sb/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/hjelev/sb/compare/v0.14.3...v0.15.0
 [0.14.3]: https://github.com/hjelev/sb/compare/v0.14.2...v0.14.3
 [0.14.2]: https://github.com/hjelev/sb/compare/v0.14.1...v0.14.2

@@ -910,13 +910,13 @@ fn plain_fonts_get_plain_symbols() {
 #[test]
 fn folders_stay_bold_without_colors() {
     let dir = dir_with(&["file"]);
-    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    std::fs::create_dir(dir.path().join("subdir")).unwrap();
     let mut app = app_in(dir.path());
     app.no_color = true;
     for cursor in [0, 1] {
         app.left.move_cursor_to(cursor);
         let (buf, _) = draw(&mut app, SCREEN);
-        let cell = &buf[find(&buf, "folder").unwrap()];
+        let cell = &buf[find(&buf, "subdir").unwrap()];
         assert!(cell.modifier.contains(Modifier::BOLD));
         // Any color would end up as a reset of the bold in the terminal.
         assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
@@ -991,7 +991,7 @@ fn the_footer_shows_the_keys_of_the_dialog_and_they_can_be_clicked() {
 #[test]
 fn headers_show_the_sort_order_and_stand_above_their_columns() {
     use crate::SortMode;
-    let dir = dir_with(&["aa", "bb"]);
+    let dir = dir_with(&["first", "second"]);
     let mut app = app_in(dir.path());
     for width in [30, 60, 80, 100, 160] {
         for (mode, label) in [
@@ -1011,7 +1011,7 @@ fn headers_show_the_sort_order_and_stand_above_their_columns() {
             assert_eq!(line.contains(label), shown, "{width}: {line}");
             assert_eq!(
                 find(&buf, "Name").unwrap(),
-                (find(&buf, "aa").unwrap().0, 1)
+                (find(&buf, "first").unwrap().0, 1)
             );
             if width >= 50 {
                 // The files are from today.
