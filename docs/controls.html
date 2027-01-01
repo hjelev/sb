@@ -3,13 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Controls — Shell Buddy</title>
-  <meta name="description" content="Keyboard controls for Shell Buddy (sb): navigation, file operations, and power tools. Press h in-app for the full help overlay." />
-  <meta property="og:title" content="Shell Buddy — Controls" />
-  <meta property="og:description" content="Navigation, file operations and power tools." />
+  <title>Keyboard shortcuts — Shell Buddy</title>
+  <meta name="description" content="Every keyboard shortcut and mouse action of Shell Buddy (sb): file list, panels, dialogs and viewers, with search and an interactive keyboard." />
+  <meta property="og:title" content="Shell Buddy — Keyboard shortcuts" />
+  <meta property="og:description" content="Every key in the file list, panels, dialogs and viewers." />
   <meta property="og:image" content="images/screenshot-1.png" />
   <meta property="og:type" content="website" />
-  <meta name="theme-color" content="#0e1316" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0e1316" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f7f8f6" media="(prefers-color-scheme: light)" />
   <link rel="icon" type="image/png" href="images/favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -27,7 +29,7 @@
       <a href="index.html">Home</a>
       <a href="screenshots.html">Screenshots</a>
       <a href="install.html">Install</a>
-      <a href="controls.html" class="active" aria-current="page">Controls</a>
+      <a href="controls.html" class="active" aria-current="page">Shortcuts</a>
       <a class="nav__gh" href="https://github.com/hjelev/sb" target="_blank" rel="noopener"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
     </nav>
     <button class="nav__toggle" aria-label="Menu" aria-expanded="false" aria-controls="mobileNav">
@@ -39,61 +41,459 @@
       <a href="index.html">Home</a>
       <a href="screenshots.html">Screenshots</a>
       <a href="install.html">Install</a>
-      <a href="controls.html" class="active" aria-current="page">Controls</a>
+      <a href="controls.html" class="active" aria-current="page">Shortcuts</a>
       <a href="https://github.com/hjelev/sb" target="_blank" rel="noopener">GitHub ↗</a>
   </nav>
 
   <main>
     <header class="page-head">
-      <h1>Keyboard first, all the way down</h1>
-      <p>The most-used keys. Press <kbd>h</kbd> in sb for the full help overlay.</p>
+      <h1>Every shortcut in sb</h1>
+      <p>Look up a key, or what you want to do. Capital letters mean <kbd>Shift</kbd>, except after <kbd>Ctrl</kbd>.</p>
     </header>
 
-    <section class="section section--tight" id="controls">
-      <div class="keymap">
-        <div class="keymap__col">
-          <h3>Navigation</h3>
-          <ul>
-            <li><span><kbd>Enter</kbd><kbd>→</kbd></span><span>Open entry or preview file</span></li>
-            <li><span><kbd>←</kbd><kbd>Bksp</kbd></span><span>Parent directory, or leave a mount</span></li>
-            <li><span><kbd>Space</kbd></span><span>Mark or unmark entry</span></li>
-            <li><span><kbd>*</kbd></span><span>Toggle all marks</span></li>
-            <li><span><kbd>`</kbd></span><span>Switch view mode</span></li>
-            <li><span><kbd>~</kbd></span><span>Go to home</span></li>
-            <li><span><kbd>.</kbd></span><span>Show or hide hidden files</span></li>
-            <li><span><kbd>/</kbd></span><span>Filter the folder</span></li>
-            <li><span><kbd>0</kbd>–<kbd>9</kbd></span><span>Jump to bookmark</span></li>
-          </ul>
+    <!-- Built by script.js from the "File list" rows below -->
+    <div class="board" id="board" hidden></div>
+
+    <div class="keys-layout">
+      <nav class="toc" aria-label="Shortcuts by topic">
+        <ul>
+          <li><a href="#list">File list</a>
+            <ul>
+              <li><a href="#move">Moving around</a></li>
+              <li><a href="#view">View</a></li>
+              <li><a href="#mark">Marks, notes and clipboard</a></li>
+              <li><a href="#files">Files and folders</a></li>
+              <li><a href="#find">Search and panels</a></li>
+              <li><a href="#git">Git, shell and AI</a></li>
+            </ul>
+          </li>
+          <li><a href="#panels">Panes and panels</a>
+            <ul>
+              <li><a href="#preview">Preview pane</a></li>
+              <li><a href="#filter">Folder filter</a></li>
+              <li><a href="#path">Path bar</a></li>
+              <li><a href="#search">Search panel</a></li>
+              <li><a href="#limits">Search limits</a></li>
+              <li><a href="#tabs">Every panel</a></li>
+              <li><a href="#help">Help</a></li>
+              <li><a href="#bookmarks">Bookmarks</a></li>
+              <li><a href="#remotes">Remote mounts</a></li>
+              <li><a href="#themes">Themes and sorting</a></li>
+              <li><a href="#settings">Settings</a></li>
+              <li><a href="#plugins">Plugins</a></li>
+              <li><a href="#integrations">Integrations</a></li>
+              <li><a href="#rebind">Shortcuts</a></li>
+            </ul>
+          </li>
+          <li><a href="#dialogs">Prompts and dialogs</a></li>
+          <li><a href="#viewers">Viewers</a></li>
+          <li><a href="#mouse">Mouse</a></li>
+          <li><a href="#change">Change a shortcut</a></li>
+        </ul>
+      </nav>
+
+      <div class="keys-main">
+        <div class="keysearch" role="search" hidden>
+          <label for="keyq">Search shortcuts</label>
+          <input id="keyq" type="search" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="rename, Ctrl+S, F2" />
+          <output for="keyq" id="keycount"></output>
         </div>
-        <div class="keymap__col">
-          <h3>File operations</h3>
-          <ul>
-            <li><span><kbd>c</kbd></span><span>Copy to clipboard</span></li>
-            <li><span><kbd>v</kbd></span><span>Paste</span></li>
-            <li><span><kbd>m</kbd></span><span>Move (cut and paste)</span></li>
-            <li><span><kbd>d</kbd></span><span>Delete, with confirmation</span></li>
-            <li><span><kbd>r</kbd><kbd>F2</kbd></span><span>Rename, or bulk rename</span></li>
-            <li><span><kbd>n</kbd></span><span>New file or folder</span></li>
-            <li><span><kbd>x</kbd></span><span>Toggle executable bit</span></li>
-            <li><span><kbd>p</kbd></span><span>Encrypt or decrypt with age</span></li>
-          </ul>
-        </div>
-        <div class="keymap__col">
-          <h3>Power tools</h3>
-          <ul>
-            <li><span><kbd>G</kbd></span><span>Git commit workflow</span></li>
-            <li><span><kbd>Ctrl+G</kbd></span><span>AI commit message, in the commit prompt</span></li>
-            <li><span><kbd>f</kbd></span><span>Search overlay</span></li>
-            <li><span><kbd>g</kbd></span><span>Content search with rg</span></li>
-            <li><span><kbd>Z</kbd></span><span>Create or extract an archive</span></li>
-            <li><span><kbd>S</kbd></span><span>SSH and rclone remotes</span></li>
-            <li><span><kbd>I</kbd></span><span>Integrations panel</span></li>
-            <li><span><kbd>;</kbd></span><span>Run a shell command</span></li>
-            <li><span><kbd>Ctrl+Z</kbd></span><span>Drop to a shell here</span></li>
-          </ul>
-        </div>
+        <p class="keys-empty" id="keysEmpty" hidden>No shortcut matches. Try what you want to do, like “copy”, or a key, like “F2”.</p>
+
+        <section class="keypart" id="list">
+          <h2>File list</h2>
+          <p class="keypart__lead">The <kbd class="re">filled</kbd> keys can be changed in sb, the <kbd>outlined</kbd> ones are fixed.</p>
+          <section class="keygroup" id="move">
+            <h3>Moving around</h3>
+            <ul>
+              <li data-keys="↑ ↓"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd></span><span class="does">Move the cursor</span></li>
+              <li data-keys="PgUp PgDn"><span class="keys"><kbd>PgUp</kbd><kbd>PgDn</kbd></span><span class="does">Jump by one page</span></li>
+              <li data-keys="Home End"><span class="keys"><kbd>Home</kbd><kbd>End</kbd></span><span class="does">Jump to the first or last item</span></li>
+              <li data-keys="Enter →"><span class="keys"><kbd>Enter</kbd><kbd>→</kbd></span><span class="does">Open the folder or file. In the right-hand panel, <kbd>→</kbd> opens folders only</span></li>
+              <li data-keys="← Backspace"><span class="keys"><kbd>←</kbd><kbd>Backspace</kbd></span><span class="does">Go to the parent folder, or leave an archive or remote</span></li>
+              <li data-keys="~"><span class="keys"><kbd class="re">~</kbd></span><span class="does">Go to your home folder</span></li>
+              <li data-keys="0 1 2 3 4 5 6 7 8 9"><span class="keys"><kbd>0</kbd><span class="to">–</span><kbd>9</kbd></span><span class="does">Jump to a bookmark</span></li>
+              <li data-keys="Tab"><span class="keys"><kbd>Tab</kbd></span><span class="does">Edit the path. In the split views, switch to the other pane instead</span></li>
+              <li data-keys="/"><span class="keys"><kbd class="re">/</kbd></span><span class="does">Filter the folder by name or regex. Not available with dual panels</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="view">
+            <h3>View</h3>
+            <ul>
+              <li data-keys="`"><span class="keys"><kbd class="re">`</kbd></span><span class="does">Switch between list, preview and dual panels</span></li>
+              <li data-keys="&lt;"><span class="keys"><kbd class="re">&lt;</kbd></span><span class="does">Split views: move the border left</span></li>
+              <li data-keys="&gt;"><span class="keys"><kbd class="re">&gt;</kbd></span><span class="does">Split views: move the border right</span></li>
+              <li data-keys="W"><span class="keys"><kbd class="re">W</kbd></span><span class="does">Preview: wrap long lines</span></li>
+              <li data-keys="."><span class="keys"><kbd class="re">.</kbd></span><span class="does">Show or hide hidden files</span></li>
+              <li data-keys="s"><span class="keys"><kbd class="re">s</kbd></span><span class="does">Calculate folder sizes, on or off</span></li>
+              <li data-keys="Ctrl+S"><span class="keys"><kbd class="re">Ctrl+S</kbd></span><span class="does">Choose how to sort</span></li>
+              <li data-keys="+"><span class="keys"><kbd class="re">+</kbd></span><span class="does">Expand the selected or marked folders by one level. Twice quickly: all levels</span></li>
+              <li data-keys="-"><span class="keys"><kbd class="re">-</kbd></span><span class="does">Collapse them by one level. Twice quickly: collapse the whole tree</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="mark">
+            <h3>Marks, notes and clipboard</h3>
+            <ul>
+              <li data-keys="Space Insert"><span class="keys"><kbd>Space</kbd><kbd>Insert</kbd></span><span class="does">Mark or unmark the item and move down</span></li>
+              <li data-keys="*"><span class="keys"><kbd class="re">*</kbd></span><span class="does">Mark everything, or clear all marks</span></li>
+              <li data-keys="Ctrl+N"><span class="keys"><kbd class="re">Ctrl+N</kbd></span><span class="does">Add or edit a note</span></li>
+              <li data-keys="Ctrl+C"><span class="keys"><kbd class="re">Ctrl+C</kbd></span><span class="does">Copy full paths to the system clipboard</span></li>
+              <li data-keys="Ctrl+E"><span class="keys"><kbd class="re">Ctrl+E</kbd></span><span class="does">Edit the system clipboard in <code>$EDITOR</code></span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="files">
+            <h3>Files and folders</h3>
+            <ul>
+              <li data-keys="n"><span class="keys"><kbd class="re">n</kbd></span><span class="does">New file, or a folder if the name starts with <code>/</code></span></li>
+              <li data-keys="c F5"><span class="keys"><kbd class="re">c</kbd><kbd>F5</kbd></span><span class="does">Copy. With dual panels, straight to the other panel</span></li>
+              <li data-keys="v"><span class="keys"><kbd class="re">v</kbd></span><span class="does">Paste what you copied</span></li>
+              <li data-keys="m"><span class="keys"><kbd class="re">m</kbd></span><span class="does">Move what you copied here. With dual panels, move to the other panel</span></li>
+              <li data-keys="r F2"><span class="keys"><kbd class="re">r</kbd><kbd>F2</kbd></span><span class="does">Rename. With several items marked, bulk rename in <code>vidir</code></span></li>
+              <li data-keys="e F4"><span class="keys"><kbd class="re">e</kbd><kbd>F4</kbd></span><span class="does">Edit the file, or rename the folder</span></li>
+              <li data-keys="d Delete"><span class="keys"><kbd class="re">d</kbd><kbd>Delete</kbd></span><span class="does">Delete, after asking: to the trash or for good</span></li>
+              <li data-keys="l"><span class="keys"><kbd class="re">l</kbd></span><span class="does">View the file in the pager</span></li>
+              <li data-keys="o"><span class="keys"><kbd class="re">o</kbd></span><span class="does">Open with the default desktop app</span></li>
+              <li data-keys="x"><span class="keys"><kbd class="re">x</kbd></span><span class="does">Toggle the executable flag</span></li>
+              <li data-keys="Z"><span class="keys"><kbd class="re">Z</kbd></span><span class="does">Create or extract an archive</span></li>
+              <li data-keys="p"><span class="keys"><kbd class="re">p</kbd></span><span class="does">Encrypt or decrypt with <code>age</code></span></li>
+              <li data-keys="C"><span class="keys"><kbd class="re">C</kbd></span><span class="does">Compare the marked file with the one under the cursor, in <code>delta</code></span></li>
+              <li data-keys="w"><span class="keys"><kbd class="re">w</kbd></span><span class="does">Download a URL into this folder</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="find">
+            <h3>Search and panels</h3>
+            <ul>
+              <li data-keys="f"><span class="keys"><kbd class="re">f</kbd></span><span class="does">Find files by name, with <code>fzf</code> or the built-in search</span></li>
+              <li data-keys="g"><span class="keys"><kbd class="re">g</kbd></span><span class="does">Search inside files, with <code>rg</code> or the built-in search</span></li>
+              <li data-keys="b"><span class="keys"><kbd class="re">b</kbd></span><span class="does">Bookmarks</span></li>
+              <li data-keys="S"><span class="keys"><kbd class="re">S</kbd></span><span class="does">SSH, rclone and other mounts</span></li>
+              <li data-keys="T"><span class="keys"><kbd class="re">T</kbd></span><span class="does">Themes</span></li>
+              <li data-keys="P"><span class="keys"><kbd class="re">P</kbd></span><span class="does">Plugins</span></li>
+              <li data-keys="I"><span class="keys"><kbd class="re">I</kbd></span><span class="does">Integrations</span></li>
+              <li data-keys="h F1"><span class="keys"><kbd class="re">h</kbd><kbd>F1</kbd></span><span class="does">Help, or whichever panel you closed last</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="git">
+            <h3>Git, shell and AI</h3>
+            <ul>
+              <li data-keys="G"><span class="keys"><kbd class="re">G</kbd></span><span class="does">Commit and push, after showing the diff</span></li>
+              <li data-keys="H"><span class="keys"><kbd class="re">H</kbd></span><span class="does">Git log as a graph</span></li>
+              <li data-keys="Ctrl+G"><span class="keys"><kbd>Ctrl+G</kbd></span><span class="does">Run the <code>git-commit</code> plugin, if installed</span></li>
+              <li data-keys="Ctrl+O"><span class="keys"><kbd class="re">Ctrl+O</kbd></span><span class="does">Let AI propose how to organize the folder</span></li>
+              <li data-keys=";"><span class="keys"><kbd class="re">;</kbd></span><span class="does">Run a shell command. Start with <code>:</code> to run a plugin</span></li>
+              <li data-keys="Ctrl+Z"><span class="keys"><kbd class="re">Ctrl+Z</kbd></span><span class="does">Drop to a shell in this folder</span></li>
+              <li data-keys="i"><span class="keys"><kbd class="re">i</kbd></span><span class="does">Split the terminal: shell and preview</span></li>
+              <li data-keys="E"><span class="keys"><kbd class="re">E</kbd></span><span class="does">Split the terminal: shell and editor</span></li>
+              <li data-keys="t"><span class="keys"><kbd class="re">t</kbd></span><span class="does">Open <code>~/.todo</code> in <code>$EDITOR</code></span></li>
+              <li data-keys="q Esc"><span class="keys"><kbd class="re">q</kbd><kbd>Esc</kbd></span><span class="does">Quit. <kbd>Esc</kbd> clears the folder filter first, if there is one</span></li>
+            </ul>
+          </section>
+        </section>
+        <section class="keypart" id="panels">
+          <h2>Panes and panels</h2>
+          <p class="keypart__lead">These keys work only while the pane or panel has the focus.</p>
+          <section class="keygroup" id="preview">
+            <h3>Preview pane</h3>
+            <p>Press <kbd>Tab</kbd> in preview mode to focus the pane.</p>
+            <ul>
+              <li data-keys="↑ ↓"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd></span><span class="does">Scroll by a line</span></li>
+              <li data-keys="PgUp PgDn"><span class="keys"><kbd>PgUp</kbd><kbd>PgDn</kbd></span><span class="does">Scroll by a page</span></li>
+              <li data-keys="Home End"><span class="keys"><kbd>Home</kbd><kbd>End</kbd></span><span class="does">Go to the top or bottom</span></li>
+              <li data-keys="← →"><span class="keys"><kbd>←</kbd><kbd>→</kbd></span><span class="does">Scroll sideways</span></li>
+              <li data-keys="Shift+← Shift+→"><span class="keys"><kbd>Shift+←</kbd><kbd>Shift+→</kbd></span><span class="does">Scroll sideways without focusing the pane</span></li>
+              <li data-keys="Tab"><span class="keys"><kbd>Tab</kbd></span><span class="does">Back to the list</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="filter">
+            <h3>Folder filter</h3>
+            <p>Opened with <kbd>/</kbd>. The list narrows as you type.</p>
+            <ul>
+              <li data-keys="↓ Enter"><span class="keys"><kbd>↓</kbd><kbd>Enter</kbd></span><span class="does">Go to the filtered list</span></li>
+              <li data-keys="↑"><span class="keys"><kbd>↑</kbd></span><span class="does">From the first item, back to the filter</span></li>
+              <li data-keys="Esc"><span class="keys"><kbd>Esc</kbd></span><span class="does">Clear the filter</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="path">
+            <h3>Path bar</h3>
+            <p>Opened with <kbd>Tab</kbd>. End the path with <code>^prefix</code>, <code>suffix$</code> or <code>~contains</code> to filter the folder.</p>
+            <ul>
+              <li data-keys="Enter Tab"><span class="keys"><kbd>Enter</kbd><kbd>Tab</kbd></span><span class="does">Go to the path</span></li>
+              <li data-keys="Esc"><span class="keys"><kbd>Esc</kbd></span><span class="does">Cancel, and clear the path filter</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="search">
+            <h3>Search panel</h3>
+            <p>Opened with <kbd>f</kbd> or <kbd>g</kbd> if <code>fzf</code> or <code>rg</code> is missing, or from the tabs of any panel. Type <code>re:pattern</code> or <code>/pattern/i</code> for a regex.</p>
+            <ul>
+              <li data-keys="↑ ↓"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd></span><span class="does">Choose a result</span></li>
+              <li data-keys="PgUp PgDn"><span class="keys"><kbd>PgUp</kbd><kbd>PgDn</kbd></span><span class="does">Move by 10 results</span></li>
+              <li data-keys="Enter"><span class="keys"><kbd>Enter</kbd></span><span class="does">Go to the file</span></li>
+              <li data-keys="Ctrl+T"><span class="keys"><kbd>Ctrl+T</kbd></span><span class="does">Switch between file names and contents</span></li>
+              <li data-keys="Ctrl+L"><span class="keys"><kbd>Ctrl+L</kbd></span><span class="does">Content search: change the limits</span></li>
+              <li data-keys="Esc"><span class="keys"><kbd>Esc</kbd></span><span class="does">Close</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="limits">
+            <h3>Search limits</h3>
+            <p>Opened with <kbd>Ctrl+L</kbd> in a content search.</p>
+            <ul>
+              <li data-keys="↑ ↓"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd></span><span class="does">Choose a limit</span></li>
+              <li data-keys="← → - +"><span class="keys"><kbd>←</kbd><kbd>→</kbd><kbd>-</kbd><kbd>+</kbd></span><span class="does">Lower or raise it</span></li>
+              <li data-keys="Shift+← Shift+→"><span class="keys"><kbd>Shift+←</kbd><kbd>Shift+→</kbd></span><span class="does">The same in steps ten times as large</span></li>
+              <li data-keys="r"><span class="keys"><kbd>r</kbd></span><span class="does">Reset to the defaults</span></li>
+              <li data-keys="Enter Esc"><span class="keys"><kbd>Enter</kbd><kbd>Esc</kbd></span><span class="does">Close the limits</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="tabs">
+            <h3>Every panel</h3>
+            <p>Search, Bookmarks, Remote Mounts, View, Settings, Extensions, Shortcuts and Help are tabs of one window.</p>
+            <ul>
+              <li data-keys="Tab Shift+Tab"><span class="keys"><kbd>Tab</kbd><kbd>Shift+Tab</kbd></span><span class="does">Next or previous tab</span></li>
+              <li data-keys="← →"><span class="keys"><kbd>←</kbd><kbd>→</kbd></span><span class="does">Switch between Themes and Sorting, or Plugins and Integrations</span></li>
+              <li data-keys="↑ ↓"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd></span><span class="does">Move the selection</span></li>
+              <li data-keys="Esc F1"><span class="keys"><kbd>Esc</kbd><kbd>F1</kbd></span><span class="does">Close</span></li>
+              <li data-keys="q"><span class="keys"><kbd>q</kbd></span><span class="does">Close, except in Search and Settings, where you type</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="help">
+            <h3>Help</h3>
+            <ul>
+              <li data-keys="↑ ↓ PgUp PgDn"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>PgUp</kbd><kbd>PgDn</kbd></span><span class="does">Scroll</span></li>
+              <li data-keys="Home End"><span class="keys"><kbd>Home</kbd><kbd>End</kbd></span><span class="does">Go to the top or bottom</span></li>
+              <li data-keys="c"><span class="keys"><kbd>c</kbd></span><span class="does">Edit sb's config file</span></li>
+              <li data-keys="h"><span class="keys"><kbd>h</kbd></span><span class="does">Close</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="bookmarks">
+            <h3>Bookmarks</h3>
+            <ul>
+              <li data-keys="Enter →"><span class="keys"><kbd>Enter</kbd><kbd>→</kbd></span><span class="does">Go to the bookmark, or set an empty one</span></li>
+              <li data-keys="0 9"><span class="keys"><kbd>0</kbd><span class="to">–</span><kbd>9</kbd></span><span class="does">Go to that bookmark</span></li>
+              <li data-keys="d"><span class="keys"><kbd>d</kbd></span><span class="does">Delete the bookmark</span></li>
+              <li data-keys="b"><span class="keys"><kbd>b</kbd></span><span class="does">Close</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="remotes">
+            <h3>Remote mounts</h3>
+            <ul>
+              <li data-keys="Enter →"><span class="keys"><kbd>Enter</kbd><kbd>→</kbd></span><span class="does">Connect and open</span></li>
+              <li data-keys="s"><span class="keys"><kbd>s</kbd></span><span class="does">Open an SSH shell on the host</span></li>
+              <li data-keys="u Delete"><span class="keys"><kbd>u</kbd><kbd>Delete</kbd></span><span class="does">Unmount, or stop connecting</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="themes">
+            <h3>Themes and sorting</h3>
+            <ul>
+              <li data-keys="Enter"><span class="keys"><kbd>Enter</kbd></span><span class="does">Apply the theme or sort order</span></li>
+              <li data-keys="Space"><span class="keys"><kbd>Space</kbd></span><span class="does">Themes: apply the theme or change the setting</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="settings">
+            <h3>Settings</h3>
+            <p>Provider, model and key for the AI features.</p>
+            <ul>
+              <li data-keys="← →"><span class="keys"><kbd>←</kbd><kbd>→</kbd></span><span class="does">Change the provider</span></li>
+              <li data-keys="Enter Space"><span class="keys"><kbd>Enter</kbd><kbd>Space</kbd></span><span class="does">Change the provider, or switch automatic commit messages on or off</span></li>
+              <li data-keys="Backspace"><span class="keys"><kbd>Backspace</kbd></span><span class="does">Delete the last character of the model or key</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="plugins">
+            <h3>Plugins</h3>
+            <ul>
+              <li data-keys="Enter"><span class="keys"><kbd>Enter</kbd></span><span class="does">Run the plugin or command</span></li>
+              <li data-keys="Space"><span class="keys"><kbd>Space</kbd></span><span class="does">Enable or disable the plugin</span></li>
+              <li data-keys="b"><span class="keys"><kbd>b</kbd></span><span class="does">Bind a key</span></li>
+              <li data-keys="Backspace Delete"><span class="keys"><kbd>Backspace</kbd><kbd>Delete</kbd></span><span class="does">Remove the key</span></li>
+              <li data-keys="r"><span class="keys"><kbd>r</kbd></span><span class="does">Reload all plugins</span></li>
+              <li data-keys="Home End"><span class="keys"><kbd>Home</kbd><kbd>End</kbd></span><span class="does">Jump to the first or last one</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="integrations">
+            <h3>Integrations</h3>
+            <ul>
+              <li data-keys="Space"><span class="keys"><kbd>Space</kbd></span><span class="does">Enable or disable the tool</span></li>
+              <li data-keys="Enter"><span class="keys"><kbd>Enter</kbd></span><span class="does">Install a missing tool with Homebrew</span></li>
+              <li data-keys="/"><span class="keys"><kbd>/</kbd></span><span class="does">Search the list; <kbd>Esc</kbd> ends the search</span></li>
+              <li data-keys="I"><span class="keys"><kbd>I</kbd></span><span class="does">Close</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="rebind">
+            <h3>Shortcuts</h3>
+            <ul>
+              <li data-keys="Enter Space"><span class="keys"><kbd>Enter</kbd><kbd>Space</kbd></span><span class="does">Change the key: press the new one next, or <kbd>Esc</kbd> to cancel</span></li>
+              <li data-keys="Backspace Delete"><span class="keys"><kbd>Backspace</kbd><kbd>Delete</kbd></span><span class="does">Reset to the default key</span></li>
+              <li data-keys="PgUp PgDn"><span class="keys"><kbd>PgUp</kbd><kbd>PgDn</kbd></span><span class="does">Move by 10 rows</span></li>
+              <li data-keys="Home End"><span class="keys"><kbd>Home</kbd><kbd>End</kbd></span><span class="does">Jump to the first or last one</span></li>
+            </ul>
+          </section>
+        </section>
+        <section class="keypart" id="dialogs">
+          <h2>Prompts and dialogs</h2>
+          <p class="keypart__lead">The footer always shows the main keys of the open dialog.</p>
+          <section class="keygroup" id="typing">
+            <h3>Any text prompt</h3>
+            <ul>
+              <li data-keys="Enter"><span class="keys"><kbd>Enter</kbd></span><span class="does">Confirm</span></li>
+              <li data-keys="Esc"><span class="keys"><kbd>Esc</kbd></span><span class="does">Cancel</span></li>
+              <li data-keys="← → Home End"><span class="keys"><kbd>←</kbd><kbd>→</kbd><kbd>Home</kbd><kbd>End</kbd></span><span class="does">Move the cursor</span></li>
+              <li data-keys="Backspace Delete"><span class="keys"><kbd>Backspace</kbd><kbd>Delete</kbd></span><span class="does">Delete a character</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="prompts">
+            <h3>Special prompts</h3>
+            <ul>
+              <li data-keys="Ctrl+G"><span class="keys"><kbd>Ctrl+G</kbd></span><span class="does">Commit message: write it with AI, or try again</span></li>
+              <li data-keys="Shift+Enter Alt+Enter"><span class="keys"><kbd>Shift+Enter</kbd><kbd>Alt+Enter</kbd></span><span class="does">New file: add a line, to create several at once</span></li>
+              <li data-keys="Ctrl+V"><span class="keys"><kbd>Ctrl+V</kbd></span><span class="does">Download: paste from the system clipboard</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="commit">
+            <h3>Committing</h3>
+            <ul>
+              <li data-keys="y Enter"><span class="keys"><kbd>y</kbd><kbd>Enter</kbd></span><span class="does">After the diff: go on to the commit message</span></li>
+              <li data-keys="Enter"><span class="keys"><kbd>Enter</kbd></span><span class="does">In the commit message: commit and push. Add <code>--amend</code> to amend instead</span></li>
+              <li data-keys="t"><span class="keys"><kbd>t</kbd></span><span class="does">After the push: create and push a tag</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="buttons">
+            <h3>Any dialog with buttons</h3>
+            <ul>
+              <li data-keys="← → Tab Shift+Tab"><span class="keys"><kbd>←</kbd><kbd>→</kbd><kbd>Tab</kbd><kbd>Shift+Tab</kbd></span><span class="does">Choose a button</span></li>
+              <li data-keys="Enter"><span class="keys"><kbd>Enter</kbd></span><span class="does">Press it</span></li>
+              <li data-keys="y"><span class="keys"><kbd>y</kbd></span><span class="does">Yes: extract, install, overwrite, move, delete</span></li>
+              <li data-keys="Esc"><span class="keys"><kbd>Esc</kbd></span><span class="does">Cancel</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="delete">
+            <h3>Delete</h3>
+            <ul>
+              <li data-keys="t"><span class="keys"><kbd>t</kbd></span><span class="does">Move to the trash</span></li>
+              <li data-keys="y"><span class="keys"><kbd>y</kbd></span><span class="does">Delete forever</span></li>
+              <li data-keys="n Esc"><span class="keys"><kbd>n</kbd><kbd>Esc</kbd></span><span class="does">Cancel</span></li>
+              <li data-keys="↑ ↓ PgUp PgDn"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>PgUp</kbd><kbd>PgDn</kbd></span><span class="does">Scroll the list of items</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="conflict">
+            <h3>Name already taken</h3>
+            <p>When pasting or moving.</p>
+            <ul>
+              <li data-keys="o"><span class="keys"><kbd>o</kbd></span><span class="does">Overwrite</span></li>
+              <li data-keys="s"><span class="keys"><kbd>s</kbd></span><span class="does">Skip</span></li>
+              <li data-keys="r"><span class="keys"><kbd>r</kbd></span><span class="does">Rename</span></li>
+              <li data-keys="O"><span class="keys"><kbd>O</kbd></span><span class="does">Overwrite all</span></li>
+              <li data-keys="S"><span class="keys"><kbd>S</kbd></span><span class="does">Skip all</span></li>
+              <li data-keys="Esc"><span class="keys"><kbd>Esc</kbd></span><span class="does">Stop</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="quit">
+            <h3>Quit while jobs are running</h3>
+            <ul>
+              <li data-keys="y"><span class="keys"><kbd>y</kbd></span><span class="does">Stop them and quit</span></li>
+              <li data-keys="s"><span class="keys"><kbd>s</kbd></span><span class="does">Stop them, but stay in sb</span></li>
+              <li data-keys="n Esc"><span class="keys"><kbd>n</kbd><kbd>Esc</kbd></span><span class="does">Keep going</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="organize">
+            <h3>AI organize</h3>
+            <ul>
+              <li data-keys="y"><span class="keys"><kbd>y</kbd></span><span class="does">Move the files as proposed</span></li>
+              <li data-keys="n Esc"><span class="keys"><kbd>n</kbd><kbd>Esc</kbd></span><span class="does">Cancel; nothing is moved</span></li>
+              <li data-keys="↑ ↓ PgUp PgDn"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>PgUp</kbd><kbd>PgDn</kbd></span><span class="does">Scroll the plan</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="menu">
+            <h3>Item menu</h3>
+            <p>Click the selected item to open it. The key shown next to an action works, too.</p>
+            <ul>
+              <li data-keys="↑ ↓ Tab Shift+Tab"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>Tab</kbd><kbd>Shift+Tab</kbd></span><span class="does">Choose an action</span></li>
+              <li data-keys="Home End"><span class="keys"><kbd>Home</kbd><kbd>End</kbd></span><span class="does">Jump to the first or last one</span></li>
+              <li data-keys="Enter"><span class="keys"><kbd>Enter</kbd></span><span class="does">Run it</span></li>
+              <li data-keys="Esc ←"><span class="keys"><kbd>Esc</kbd><kbd>←</kbd></span><span class="does">Close</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="pick">
+            <h3>Plugin dialogs</h3>
+            <ul>
+              <li data-keys="y n"><span class="keys"><kbd>y</kbd><kbd>n</kbd></span><span class="does">Answer a yes-or-no question</span></li>
+              <li data-keys="↑ ↓ Tab Shift+Tab"><span class="keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>Tab</kbd><kbd>Shift+Tab</kbd></span><span class="does">Choose from a list; type to filter it</span></li>
+              <li data-keys="PgUp PgDn"><span class="keys"><kbd>PgUp</kbd><kbd>PgDn</kbd></span><span class="does">Move by 10 items</span></li>
+              <li data-keys="Enter"><span class="keys"><kbd>Enter</kbd></span><span class="does">Confirm</span></li>
+              <li data-keys="Esc"><span class="keys"><kbd>Esc</kbd></span><span class="does">Cancel</span></li>
+            </ul>
+          </section>
+        </section>
+        <section class="keypart" id="viewers">
+          <h2>Viewers</h2>
+          <p class="keypart__lead">Files that sb opens full screen itself. Others open in a tool with its own keys, such as <code>less</code>.</p>
+          <section class="keygroup" id="images">
+            <h3>Images</h3>
+            <ul>
+              <li data-keys="← →"><span class="keys"><kbd>←</kbd><kbd>→</kbd></span><span class="does">Previous or next image in the folder</span></li>
+              <li data-keys="q Esc Enter"><span class="keys"><kbd>q</kbd><kbd>Esc</kbd><kbd>Enter</kbd></span><span class="does">Close</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="sqlite">
+            <h3>SQLite databases</h3>
+            <ul>
+              <li data-keys="← →"><span class="keys"><kbd>←</kbd><kbd>→</kbd></span><span class="does">Previous or next table</span></li>
+              <li data-keys="Home End"><span class="keys"><kbd>Home</kbd><kbd>End</kbd></span><span class="does">First or last table</span></li>
+              <li data-keys="q Esc"><span class="keys"><kbd>q</kbd><kbd>Esc</kbd></span><span class="does">Close</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="audio">
+            <h3>Audio</h3>
+            <ul>
+              <li data-keys="q Esc ←"><span class="keys"><kbd>q</kbd><kbd>Esc</kbd><kbd>←</kbd></span><span class="does">Stop playing</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="uploads">
+            <h3>Waiting for uploads on quit</h3>
+            <ul>
+              <li data-keys="q Esc"><span class="keys"><kbd>q</kbd><kbd>Esc</kbd></span><span class="does">Quit now; rclone goes on when you open the remote again</span></li>
+            </ul>
+          </section>
+        </section>
+        <section class="keypart" id="mouse">
+          <h2>Mouse</h2>
+          <p class="keypart__lead">Optional, but everything on the screen is clickable.</p>
+          <section class="keygroup" id="mouse-list">
+            <h3>File list</h3>
+            <ul>
+              <li data-keys="Click"><span class="keys"><kbd>Click</kbd></span><span class="does">Select the item. Click it again for a menu of actions</span></li>
+              <li data-keys="Double-click"><span class="keys"><kbd>Double-click</kbd></span><span class="does">Open the item</span></li>
+              <li data-keys="Right-click"><span class="keys"><kbd>Right-click</kbd></span><span class="does">Go to the parent folder</span></li>
+              <li data-keys="Ctrl+click"><span class="keys"><kbd>Ctrl+click</kbd></span><span class="does">Mark or unmark the item</span></li>
+              <li data-keys="Shift+click Alt+click"><span class="keys"><kbd>Shift+click</kbd><kbd>Alt+click</kbd></span><span class="does">Mark everything up to the item. Many terminals keep <kbd>Shift</kbd> for selecting text; use <kbd>Alt</kbd> there</span></li>
+            </ul>
+          </section>
+          <section class="keygroup" id="mouse-else">
+            <h3>Everywhere else</h3>
+            <ul>
+              <li data-keys="Wheel"><span class="keys"><kbd>Wheel</kbd></span><span class="does">Scroll the pane under the pointer</span></li>
+              <li data-keys="Shift+wheel"><span class="keys"><kbd>Shift+wheel</kbd></span><span class="does">Scroll the preview sideways</span></li>
+              <li data-keys="Drag"><span class="keys"><kbd>Drag</kbd></span><span class="does">Move the scrollbar</span></li>
+              <li data-keys="Click"><span class="keys"><kbd>Click</kbd></span><span class="does">Use the keys in the footer, tabs, buttons and panel rows</span></li>
+              <li data-keys="Right-click"><span class="keys"><kbd>Right-click</kbd></span><span class="does">Download prompt: paste from the system clipboard</span></li>
+            </ul>
+          </section>
+        </section>
+
+        <section class="keypart" id="change">
+          <h2>Change a shortcut</h2>
+          <p class="keypart__lead">All 46 <kbd class="re">filled</kbd> keys can be changed. Help, the footer and the menus then show your keys.</p>
+          <ol class="steps">
+            <li>Press <kbd>h</kbd>, then <kbd>Tab</kbd> until you reach Shortcuts.</li>
+            <li>Select a command and press <kbd>Enter</kbd>.</li>
+            <li>Press the new key. If another command uses it, sb tells you which.</li>
+          </ol>
+          <p>You can also edit <code>~/.config/sb/config</code>. Each changed key is a line of its own:</p>
+          <div class="code-block">
+            <pre><code>shortcut_rename = u
+shortcut_sort_menu = ctrl+t</code></pre>
+          </div>
+        </section>
       </div>
-    </section>
+    </div>
   </main>
 
   <footer class="footer">
