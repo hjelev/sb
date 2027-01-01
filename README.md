@@ -42,7 +42,12 @@ nix run github:hjelev/sb
 
 # eget: prebuilt binary from GitHub Releases (on ARMv7 add --asset armv7)
 eget hjelev/sb --to ~/.local/bin
+
+# mise
+mise use -g github:hjelev/sb
 ```
+
+Other GitHub release installers, such as [ubi](https://github.com/houseabsolute/ubi), [dra](https://github.com/devmatteini/dra), [bin](https://github.com/marcosnils/bin) and [stew](https://github.com/marwanhawari/stew), work too.
 
 Prebuilt binaries and an installer script are in [GitHub Releases](https://github.com/hjelev/sb/releases). To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
