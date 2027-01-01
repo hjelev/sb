@@ -489,6 +489,7 @@ html:has(.keys-layout) { scroll-padding-top: 9rem; }
 .docs-main .keypart__lead strong { color: var(--text); font-weight: 600; }
 .docs-main .keypart__lead a { text-decoration: underline; text-underline-offset: .2em; }
 .docs-main .code-block { margin-top: 1.2rem; }
+.docs-main .gallery { margin-top: 1.6rem; }
 .tool-list { list-style: none; margin: 1rem 0; padding: 0; }
 .tool-list li {
   display: grid; grid-template-columns: 8.5rem minmax(0, 1fr) 12.5rem; gap: .2rem 1.2rem; align-items: baseline;
