@@ -21,6 +21,8 @@ install-updater = false
 tap = "hjelev/homebrew-tap"
 # Name of the generated Homebrew formula (binary is `sb`, package is `shell-buddy`)
 formula = "sb"
+# Extra jobs that build release files (.github/workflows/build-deb.yml)
+global-artifacts-jobs = ["./build-deb"]
 # Publish jobs to run in CI
 publish-jobs = ["homebrew", "./publish-crates-io"]
 # Don't run the release CI on pull requests, only on tag pushes

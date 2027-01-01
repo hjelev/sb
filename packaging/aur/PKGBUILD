@@ -1,0 +1,27 @@
+# Maintainer: Hristo Jelev <jeleff@gmail.com>
+# pkgver and the checksums are set by update.sh.
+
+pkgname=shell-buddy-bin
+pkgver=0.15.4
+pkgrel=1
+pkgdesc="Keyboard-driven terminal file manager with previews, Git and Lua plugins"
+arch=('x86_64' 'aarch64' 'armv7h')
+url="https://github.com/hjelev/sb"
+license=('MIT')
+depends=('glibc' 'libgcc' 'less')
+provides=("${pkgname%-bin}=${pkgver}")
+conflicts=("${pkgname%-bin}")
+options=('!debug' '!strip')
+_dl="${url}/releases/download/v${pkgver}"
+source_x86_64=("${pkgname}-${pkgver}-x86_64.tar.xz::${_dl}/shell-buddy-x86_64-unknown-linux-gnu.tar.xz")
+source_aarch64=("${pkgname}-${pkgver}-aarch64.tar.xz::${_dl}/shell-buddy-aarch64-unknown-linux-gnu.tar.xz")
+source_armv7h=("${pkgname}-${pkgver}-armv7h.tar.xz::${_dl}/shell-buddy-armv7-unknown-linux-gnueabihf.tar.xz")
+sha256sums_x86_64=('017a270d42ac085738ec92910608029617479ac3180e33d105cc6b6e87d5cfc2')
+sha256sums_aarch64=('4db553b5246be48112376da4f5ca685da2b42f4ee111298bf5d70d343da70b53')
+sha256sums_armv7h=('9b564aa7e9e1e95b2d18dfa6fa2758d8978c99377d2e87cf5f9b77d510236af5')
+
+package() {
+  cd shell-buddy-*/
+  install -Dm755 sb "${pkgdir}/usr/bin/sb"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

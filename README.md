@@ -26,8 +26,19 @@
 ## Install
 
 ```bash
-cargo install shell-buddy      # from crates.io
-brew install hjelev/tap/sb     # Homebrew, macOS and Linux
+# Cargo: compile it, or download the prebuilt binary
+cargo install shell-buddy
+cargo binstall shell-buddy
+
+# Homebrew (macOS, Linux)
+brew install hjelev/tap/sb
+
+# Debian 12+, Ubuntu 22.04+, Raspberry Pi OS (32-bit: Debian 13+ and ARMv7)
+curl -LO "https://github.com/hjelev/sb/releases/latest/download/shell-buddy-$(dpkg --print-architecture).deb"
+sudo apt install ./shell-buddy-*.deb
+
+# Nix (flake): run without installing
+nix run github:hjelev/sb
 ```
 
 Prebuilt binaries and an installer script are in [GitHub Releases](https://github.com/hjelev/sb/releases). To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md).

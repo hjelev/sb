@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `.deb` packages for Debian, Ubuntu and Raspberry Pi OS (amd64, arm64, armhf) in every release
+- Nix flake: `nix run github:hjelev/sb`
+
 ## [0.15.4] - 2027-01-01
 
 ### Added

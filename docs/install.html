@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Install — Shell Buddy</title>
-  <meta name="description" content="Install Shell Buddy (sb) via cargo, Homebrew, prebuilt releases or from source, and set up shell integration." />
+  <meta name="description" content="Install Shell Buddy (sb) via cargo, Homebrew, apt, Nix, prebuilt releases or from source, and set up shell integration." />
   <meta property="og:title" content="Shell Buddy — Install" />
-  <meta property="og:description" content="Install via cargo, Homebrew, releases or from source." />
+  <meta property="og:description" content="Install via cargo, Homebrew, apt, Nix, releases or from source." />
   <meta property="og:image" content="images/screenshot-1.png" />
   <meta property="og:type" content="website" />
   <meta name="color-scheme" content="dark light" />
@@ -65,10 +65,33 @@
           </div>
         </div>
         <div class="method">
+          <h3>cargo-binstall<small>prebuilt binary through Cargo</small></h3>
+          <div class="code-block">
+            <code><span class="prompt">$</span>cargo binstall shell-buddy</code>
+            <button class="copy-btn" data-copy="cargo binstall shell-buddy">copy</button>
+          </div>
+        </div>
+        <div class="method">
           <h3>Homebrew<small>macOS and Linux</small></h3>
           <div class="code-block">
             <code><span class="prompt">$</span>brew install hjelev/tap/sb</code>
             <button class="copy-btn" data-copy="brew install hjelev/tap/sb">copy</button>
+          </div>
+        </div>
+        <div class="method">
+          <h3>Debian and Ubuntu<small>Debian 12+, Ubuntu 22.04+, Raspberry Pi OS (32-bit: Debian 13+ and ARMv7)</small></h3>
+          <div class="code-block">
+            <pre><code><span class="prompt">$</span>curl -LO "https://github.com/hjelev/sb/releases/latest/download/shell-buddy-$(dpkg --print-architecture).deb"
+<span class="prompt">$</span>sudo apt install ./shell-buddy-*.deb</code></pre>
+            <button class="copy-btn" data-copy="curl -LO &quot;https://github.com/hjelev/sb/releases/latest/download/shell-buddy-$(dpkg --print-architecture).deb&quot;
+sudo apt install ./shell-buddy-*.deb">copy</button>
+          </div>
+        </div>
+        <div class="method">
+          <h3>Nix<small>run the flake without installing</small></h3>
+          <div class="code-block">
+            <code><span class="prompt">$</span>nix run github:hjelev/sb</code>
+            <button class="copy-btn" data-copy="nix run github:hjelev/sb">copy</button>
           </div>
         </div>
         <div class="method">

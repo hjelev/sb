@@ -39,4 +39,18 @@ cargo test
 - `src/util/`: shared formatting helpers
 - `Cargo.toml`: dependencies and release profile settings
 - `docs/`: the website ([sb.masoko.net](https://sb.masoko.net)) and the documentation pages
+- `packaging/`: `.deb` build script and the AUR package
+- `flake.nix`: Nix package and development shell (`nix develop`)
 - `examples/plugins/`: sample plugins, built into the binary
+
+## Updating the AUR package
+
+After a release is published, from a clone of `ssh://aur@aur.archlinux.org/shell-buddy-bin.git`:
+
+```bash
+/path/to/sb/packaging/aur/update.sh 0.15.4   # the released version
+cp /path/to/sb/packaging/aur/PKGBUILD .
+makepkg --printsrcinfo > .SRCINFO
+git add PKGBUILD .SRCINFO
+git commit -m "Update to 0.15.4" && git push
+```
