@@ -1,6 +1,6 @@
 [package]
 name = "shell-buddy"
-version = "0.15.3"
+version = "0.15.4"
 edition = "2024"
 # let-chains and slice::as_chunks
 rust-version = "1.88"

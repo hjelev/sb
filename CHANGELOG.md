@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.4] - 2027-01-01
+
 ### Added
 - The Integrations panel can install tools with apt (on Debian, Ubuntu and derivatives) and, if they are published on crates.io, with Cargo. If several package managers have the tool, the install dialog lets you choose
 
@@ -524,7 +526,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard-driven file manager with no runtime config files
 - CI setup with `cargo-dist`
 
-[Unreleased]: https://github.com/hjelev/sb/compare/v0.15.3...HEAD
+[Unreleased]: https://github.com/hjelev/sb/compare/v0.15.4...HEAD
+[0.15.4]: https://github.com/hjelev/sb/compare/v0.15.3...v0.15.4
 [0.15.3]: https://github.com/hjelev/sb/compare/v0.15.2...v0.15.3
 [0.15.2]: https://github.com/hjelev/sb/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/hjelev/sb/compare/v0.15.0...v0.15.1
