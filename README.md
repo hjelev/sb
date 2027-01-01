@@ -13,7 +13,7 @@
 </p>
 
 
-![Shell Buddy in preview mode](docs/images/screenshot-1.png)
+![Shell Buddy demo: previews, search, two panels, tree view, Git and themes](docs/images/demo.gif)
 
 <details>
   <summary>Show screenshots</summary>

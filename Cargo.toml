@@ -9,6 +9,8 @@ repository = "https://github.com/hjelev/sb"
 keywords = ["terminal", "file-manager", "tui", "preview", "images"]
 categories = ["command-line-utilities", "filesystem"]
 license = "MIT"
+# Only for the README and the website. favicon.png has to stay: it is built in.
+exclude = ["docs/images/demo.gif", "docs/images/screenshot-*.png"]
 
 [dependencies]
 ratatui = "0.29"
