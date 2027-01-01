@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lua plugins — Shell Buddy</title>
+  <meta name="description" content="Extend Shell Buddy (sb) with Lua: use the included plugins, write your own commands, previews and hooks, and look up the sb API." />
+  <meta property="og:title" content="Shell Buddy — Lua plugins" />
+  <meta property="og:description" content="Commands, previews and event hooks in Lua." />
+  <meta property="og:image" content="images/screenshot-1.png" />
+  <meta property="og:type" content="website" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0e1316" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f7f8f6" media="(prefers-color-scheme: light)" />
+  <link rel="icon" type="image/png" href="images/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script defer src="https://m.masoko.net/core-util" data-website-id="f03cc21a-8b0b-4889-b126-84c312a94e0c"></script>
+</head>
+<body>
+  <header class="nav">
+    <a class="nav__brand" href="index.html" aria-label="Shell Buddy home">
+      <img src="images/favicon.png" alt="" />
+      <span class="nav__brand-name"><span class="brand-shell">Shell</span> <span class="brand-buddy">Buddy</span></span>
+    </a>
+    <nav class="nav__links" aria-label="Main">
+      <a href="index.html">Home</a>
+      <a href="screenshots.html">Screenshots</a>
+      <a href="install.html">Install</a>
+      <a href="integrations.html">Integrations</a>
+      <a href="plugins.html" class="active" aria-current="page">Plugins</a>
+      <a href="controls.html">Shortcuts</a>
+      <a class="nav__gh" href="https://github.com/hjelev/sb" target="_blank" rel="noopener"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
+    </nav>
+    <button class="nav__toggle" aria-label="Menu" aria-expanded="false" aria-controls="mobileNav">
+      <span></span><span></span><span></span>
+    </button>
+  </header>
+  <div class="nav__backdrop" id="navBackdrop" hidden></div>
+  <nav class="nav__drawer" id="mobileNav" aria-hidden="true" aria-label="Mobile">
+      <a href="index.html">Home</a>
+      <a href="screenshots.html">Screenshots</a>
+      <a href="install.html">Install</a>
+      <a href="integrations.html">Integrations</a>
+      <a href="plugins.html" class="active" aria-current="page">Plugins</a>
+      <a href="controls.html">Shortcuts</a>
+      <a href="https://github.com/hjelev/sb" target="_blank" rel="noopener">GitHub ↗</a>
+  </nav>
+
+  <main>
+    <header class="page-head">
+      <h1>Lua plugins</h1>
+      <p>Add your own commands, previews and event hooks. A plugin is one Lua file; there is nothing to compile.</p>
+    </header>
+
+    <div class="keys-layout">
+      <nav class="toc" aria-label="Plugins by topic">
+        <ul>
+          <li><a href="#use">Use plugins</a></li>
+          <li><a href="#included">Included plugins</a></li>
+          <li><a href="#write">Write your own</a></li>
+          <li><a href="#parts">What a plugin can have</a></li>
+          <li><a href="#api">The sb API</a></li>
+          <li><a href="#settings">Settings</a></li>
+          <li><a href="#reference">Full reference</a></li>
+        </ul>
+      </nav>
+
+      <div class="docs-main">
+        <section class="keypart" id="use">
+          <h2>Use plugins</h2>
+          <ol class="steps">
+            <li>Put the file into <code>~/.config/sb/plugins/</code>, as <code>name.lua</code> or <code>name/main.lua</code>.</li>
+            <li>Press <kbd>P</kbd> to open the Plugins panel, then <kbd>r</kbd> to load it.</li>
+            <li>Press <kbd>Enter</kbd> to run it, <kbd>b</kbd> to give it a key, or <kbd>Space</kbd> to turn it on or off.</li>
+          </ol>
+          <p class="keypart__lead">You can also press <kbd>;</kbd> and type <code>:name</code>, or <code>:name/command</code> with arguments after it.</p>
+          <p class="keypart__lead"><strong>Plugins run with all your user permissions.</strong> Install only the ones you trust.</p>
+        </section>
+
+        <section class="keypart" id="included">
+          <h2>Included plugins</h2>
+          <p class="keypart__lead">sb copies these samples into your plugins folder when it first starts. Updates never overwrite a file you changed.</p>
+          <ul class="tool-list tool-list--wide">
+            <li><code><a href="https://github.com/hjelev/sb/blob/master/examples/plugins/git-commit.lua" target="_blank" rel="noopener">git-commit</a></code><span>Commit and push with an AI-drafted message. <kbd>Ctrl+G</kbd> runs it</span></li>
+            <li><code><a href="https://github.com/hjelev/sb/blob/master/examples/plugins/duh.lua" target="_blank" rel="noopener">duh</a></code><span>Size of the selected item, calculated in the background</span></li>
+            <li><code><a href="https://github.com/hjelev/sb/blob/master/examples/plugins/touch-notify.lua" target="_blank" rel="noopener">touch-notify</a></code><span>Creates a file named after the current time</span></li>
+            <li><code><a href="https://github.com/hjelev/sb/blob/master/examples/plugins/linecount.lua" target="_blank" rel="noopener">linecount</a></code><span>Previews <code>.txt</code> and <code>.log</code> files with a line count. Off at first</span></li>
+            <li><code><a href="https://github.com/hjelev/sb/blob/master/examples/plugins/cdlog.lua" target="_blank" rel="noopener">cdlog</a></code><span>Logs every folder you visit. Off at first</span></li>
+          </ul>
+        </section>
+
+        <section class="keypart" id="write">
+          <h2>Write your own</h2>
+          <p class="keypart__lead">This one lets you pick a Git branch and switches to it. Save it as <code>~/.config/sb/plugins/branch.lua</code>.</p>
+          <div class="code-block">
+            <pre><code>local M = {}
+
+M.description = "Switch Git branches"
+
+function M.entry(ctx)
+    local r = sb.exec({ "git", "branch", "--format=%(refname:short)" })
+    local branches = {}
+    for name in r.stdout:gmatch("[^\n]+") do branches[#branches + 1] = name end
+    if #branches == 0 then return sb.notify("no branches") end
+    local branch = sb.pick("Switch to", branches)
+    if branch and sb.confirm("Switch to " .. branch .. "?") then
+        sb.exec({ "git", "switch", branch })
+        sb.refresh()
+    end
+end
+
+return M</code></pre>
+            <button class="copy-btn" data-copy="local M = {}
+
+M.description = &quot;Switch Git branches&quot;
+
+function M.entry(ctx)
+    local r = sb.exec({ &quot;git&quot;, &quot;branch&quot;, &quot;--format=%(refname:short)&quot; })
+    local branches = {}
+    for name in r.stdout:gmatch(&quot;[^\n]+&quot;) do branches[#branches + 1] = name end
+    if #branches == 0 then return sb.notify(&quot;no branches&quot;) end
+    local branch = sb.pick(&quot;Switch to&quot;, branches)
+    if branch and sb.confirm(&quot;Switch to &quot; .. branch .. &quot;?&quot;) then
+        sb.exec({ &quot;git&quot;, &quot;switch&quot;, branch })
+        sb.refresh()
+    end
+end
+
+return M
+">copy</button>
+          </div>
+        </section>
+
+        <section class="keypart" id="parts">
+          <h2>What a plugin can have</h2>
+          <p class="keypart__lead">All of it is optional. <code>ctx</code> tells the plugin about the current folder, the selected item and the marked files.</p>
+          <ul class="tool-list tool-list--wide">
+            <li><code>M.entry(ctx)</code><span>The command that runs with <code>:name</code> or its key</span></li>
+            <li><code>M.commands</code><span>More commands, each with a name and description</span></li>
+            <li><code>M.preview, M.peek(ctx)</code><span>File types to preview, and the function that returns the lines</span></li>
+            <li><code>M.setup()</code><span>Runs once when the plugin loads</span></li>
+            <li><code>M.on_start(ctx)</code><span>sb started, or the plugins were reloaded</span></li>
+            <li><code>M.on_cd(ctx)</code><span>You changed the folder</span></li>
+            <li><code>M.on_select(ctx)</code><span>The cursor rests on an item</span></li>
+            <li><code>M.on_quit(ctx)</code><span>sb is about to quit</span></li>
+          </ul>
+        </section>
+
+        <section class="keypart" id="api">
+          <h2>The sb API</h2>
+          <ul class="tool-list tool-list--wide">
+            <li><code>sb.notify</code><span>Show a message in the status line</span></li>
+            <li><code>sb.cd, sb.refresh</code><span>Change the folder, or reload it</span></li>
+            <li><code>sb.select, sb.mark, sb.clear_marks</code><span>Move the cursor and mark items</span></li>
+            <li><code>sb.clipboard_set</code><span>Fill the clipboard that <kbd>v</kbd> and <kbd>m</kbd> use</span></li>
+            <li><code>sb.edit, sb.view</code><span>Open a file in the editor or the pager</span></li>
+            <li><code>sb.run</code><span>Run a command in the terminal</span></li>
+            <li><code>sb.exec</code><span>Run a command and wait for its output, while sb stays usable</span></li>
+            <li><code>sb.spawn</code><span>Run a command in the background, with a callback</span></li>
+            <li><code>sb.confirm, sb.input, sb.pick</code><span>Ask for a yes or no, a line of text, or a choice from a list</span></li>
+            <li><code>sb.confirm_shell</code><span>Show a command’s output, then ask a question</span></li>
+            <li><code>sb.setting</code><span>Read a setting of the plugin</span></li>
+            <li><code>sb.stat, sb.quote</code><span>File details, and quoting for shell commands</span></li>
+            <li><code>sb.json_encode, sb.json_decode</code><span>Convert to and from JSON</span></li>
+            <li><code>sb.version, sb.plugin_dir, sb.data_dir</code><span>Version of sb, and the plugin’s own folders</span></li>
+          </ul>
+          <p class="keypart__lead">Functions that wait, like <code>sb.exec</code> and <code>sb.pick</code>, work only in commands. In hooks, use <code>sb.spawn</code>.</p>
+        </section>
+
+        <section class="keypart" id="settings">
+          <h2>Settings</h2>
+          <p class="keypart__lead">Users set options in <code>~/.config/sb/config</code>. The plugin reads this one with <code>sb.setting("limit", 20)</code>, where 20 is the default.</p>
+          <div class="code-block">
+            <pre><code>plugin_opt_name/limit = 50</code></pre>
+            <button class="copy-btn" data-copy="plugin_opt_name/limit = 50">copy</button>
+          </div>
+        </section>
+
+        <section class="keypart" id="reference">
+          <h2>Full reference</h2>
+          <p class="keypart__lead">Arguments, return values, completion in your editor and the finer rules are in the <a href="https://github.com/hjelev/sb/blob/master/docs/plugins.md" target="_blank" rel="noopener">plugin reference on GitHub</a>.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <a class="footer__brand" href="index.html">
+      <img src="images/favicon.png" alt="" />
+      <span class="footer__brand-name"><span class="brand-shell">Shell</span> <span class="brand-buddy">Buddy</span></span>
+    </a>
+    <ul class="footer__links">
+      <li><a href="https://github.com/hjelev/sb" target="_blank" rel="noopener">GitHub</a></li>
+      <li><a href="https://crates.io/crates/shell-buddy" target="_blank" rel="noopener">crates.io</a></li>
+      <li><a href="https://github.com/hjelev/sb/releases" target="_blank" rel="noopener">Releases</a></li>
+      <li><a href="https://github.com/hjelev/sb/blob/master/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+      <li><a href="https://github.com/hjelev/sb/blob/master/LICENSE" target="_blank" rel="noopener">License</a></li>
+    </ul>
+  </footer>
+
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <button class="lightbox__close" aria-label="Close">&times;</button>
+    <img src="" alt="" />
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>

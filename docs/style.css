@@ -154,7 +154,7 @@ body.nav-open .nav__drawer { transform: translateX(0); }
 body.nav-open .nav__backdrop { opacity: 1; pointer-events: auto; }
 body.nav-open { overflow: hidden; }
 
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   .nav__links { display: none; }
   .nav__toggle { display: flex; }
 }
@@ -481,19 +481,26 @@ html:has(.keys-layout) { scroll-padding-top: 9rem; }
   .keygroup li { grid-template-columns: 1fr; }
 }
 
-/* ---------- TOOLS ---------- */
-.tools { display: grid; gap: 2rem 3rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
-.tools h3 { font-size: 1rem; margin-bottom: .6rem; color: var(--muted); font-weight: 600; }
-.tools ul {
-  list-style: none; margin: 0; padding: 0;
-  display: flex; flex-wrap: wrap; gap: .4rem;
+/* ---------- INTEGRATIONS AND PLUGINS PAGES ---------- */
+.docs-main { min-width: 0; }
+.docs-main > .keypart:first-child { margin-top: 0; }
+.docs-main .keypart__lead { max-width: 68ch; }
+.docs-main .keypart__lead + .keypart__lead { margin-top: .8rem; }
+.docs-main .keypart__lead strong { color: var(--text); font-weight: 600; }
+.docs-main .keypart__lead a { text-decoration: underline; text-underline-offset: .2em; }
+.docs-main .code-block { margin-top: 1.2rem; }
+.tool-list { list-style: none; margin: 1rem 0; padding: 0; }
+.tool-list li {
+  display: grid; grid-template-columns: 8.5rem minmax(0, 1fr) 12.5rem; gap: .2rem 1.2rem; align-items: baseline;
+  padding: .5rem .7rem; margin: 0 -.7rem; border-radius: 6px;
 }
-.tools li {
-  font-family: var(--mono); font-size: .85rem;
-  border: 1px solid var(--line); border-radius: 6px;
-  padding: .2rem .6rem;
+.tool-list--wide li { grid-template-columns: 15rem minmax(0, 1fr); }
+.tool-list li:hover { background: var(--ink-2); }
+.tool-list li > code { font-weight: 500; overflow-wrap: anywhere; }
+.tool-list small { color: var(--muted); font-size: .88rem; }
+@media (max-width: 700px) {
+  .tool-list li, .tool-list--wide li { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
 }
-.tools .tools--req li { border-color: var(--shell); color: var(--shell); }
 
 /* ---------- CTA ---------- */
 .cta {

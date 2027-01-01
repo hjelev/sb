@@ -267,8 +267,10 @@ if (keyq) {
 
   board.hidden = false;
   draw();
+}
 
-  // Mark the section being read in the index
+// Mark the section being read in the index
+if (document.querySelector('.toc')) {
   const links = new Map(
     [...document.querySelectorAll('.toc a')].map((a) => [a.getAttribute('href').slice(1), a])
   );
