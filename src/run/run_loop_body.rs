@@ -157,7 +157,7 @@ pub(crate) fn run_tui_body(
                             );
                         }
                         crate::integration::probe::TerminalImageProtocol::Iterm2Inline => {
-                            let _ = App::emit_iterm2_pane(png, fit);
+                            let _ = App::emit_iterm2_pane(png, iw, ih, fit);
                         }
                         crate::integration::probe::TerminalImageProtocol::Sixel => {
                             if let Some((rgb, rw, rh)) = ui::panels::help_logo_rgb_for_sixel(
@@ -207,6 +207,17 @@ pub(crate) fn run_tui_body(
             app.help.logo_native_last_area = None;
         }
 
+        // Drawing erases the pane as it is now: if it was elsewhere or larger
+        // before, take the old image away first.
+        if let PaneImageStep::Draw { area, .. } = &image_step
+            && native_protocol != crate::integration::probe::TerminalImageProtocol::Kitty
+            && app.preview.native_last_key.is_some()
+            && app.preview.native_last_area != Some(*area)
+        {
+            let last_area = app.preview.native_last_area;
+            erase_image(terminal, app, preview_under_cells.take(), last_area)?;
+        }
+
         if let PaneImageStep::Draw { area, fit, key } = image_step
             && let Some(png) = app.preview.image_png.as_ref()
             && let Some((rgb, iw, ih)) = app.preview.image_rgb.as_ref()
@@ -225,7 +236,7 @@ pub(crate) fn run_tui_body(
                 crate::integration::probe::TerminalImageProtocol::Iterm2Inline => {
                     // Use the full preview pane bounds so clearing removes
                     // remnants from previously larger images.
-                    let _ = App::emit_iterm2_pane(png, area);
+                    let _ = App::emit_iterm2_pane(png, *iw, *ih, area);
                 }
                 crate::integration::probe::TerminalImageProtocol::Sixel => {
                     // Pass the full pane area: emit_sixel_pane handles its

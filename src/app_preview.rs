@@ -95,24 +95,12 @@ impl App {
         }
     }
 
+    /// The image on the screen stays tracked in `native_last_key`: the event
+    /// loop removes it after the next frame, which has the cells to put there.
     fn clear_preview_state(&mut self) {
         self.remember_preview_scroll();
         self.preview.start_at = None;
         self.discard_pane_video();
-        if self.preview.native_last_key.is_some() {
-            match Self::terminal_image_protocol().0 {
-                crate::integration::probe::TerminalImageProtocol::Kitty => {
-                    let _ = Self::clear_kitty_pane_image(crate::app_images::KITTY_IMAGE_ID_PREVIEW);
-                }
-                crate::integration::probe::TerminalImageProtocol::Iterm2Inline
-                | crate::integration::probe::TerminalImageProtocol::Sixel => {
-                    if let Some(area) = self.preview.native_area {
-                        let _ = Self::clear_preview_pane_area(area);
-                    }
-                }
-                _ => {}
-            }
-        }
         self.preview.target_path = None;
         self.preview.lines.clear();
         self.preview.line_kinds.clear();
@@ -120,7 +108,6 @@ impl App {
         self.preview.pending = false;
         self.cancel_preview_job();
         self.preview.native_area = None;
-        self.preview.native_last_key = None;
         self.preview.image_rgb = None;
         self.preview.image_png = None;
         self.preview.pane_focus = PreviewPaneFocus::Folder;

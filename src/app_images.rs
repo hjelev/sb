@@ -599,20 +599,57 @@ impl App {
         out.flush()
     }
 
-    pub(crate) fn emit_iterm2_pane(png_data: &[u8], pane: Rect) -> io::Result<()> {
+    /// Pixel size of a terminal cell, or a common one if the terminal doesn't tell.
+    fn cell_pixel_size() -> (u32, u32) {
+        match crossterm::terminal::window_size() {
+            Ok(ws) if ws.columns > 0 && ws.rows > 0 && ws.width > 0 && ws.height > 0 => (
+                (ws.width as u32 / ws.columns as u32).max(1),
+                (ws.height as u32 / ws.rows as u32).max(1),
+            ),
+            _ => (8, 16),
+        }
+    }
+
+    /// Widest the image can be, in columns, without getting taller than the
+    /// pane; 0 if it is too tall even for one column.
+    fn columns_fitting_height(
+        (img_w, img_h): (u32, u32),
+        pane: Rect,
+        (cell_w, cell_h): (u32, u32),
+    ) -> u16 {
+        let pane_px_h = pane.height as u64 * cell_h as u64;
+        let columns = pane_px_h * img_w as u64 / (img_h as u64 * cell_w as u64).max(1);
+        columns.min(pane.width as u64) as u16
+    }
+
+    pub(crate) fn emit_iterm2_pane(
+        png_data: &[u8],
+        img_w: u32,
+        img_h: u32,
+        pane: Rect,
+    ) -> io::Result<()> {
         use crossterm::cursor::MoveTo;
         use crossterm::execute;
 
         // Clear stale image from previous file before drawing the new one.
         Self::clear_preview_pane_area(pane)?;
 
+        // WezTerm ignores the height when it is to preserve the aspect ratio,
+        // and draws tall images over what is below the pane, where nothing
+        // erases them: ask for a width that makes the height fit.
+        let columns = Self::columns_fitting_height((img_w, img_h), pane, Self::cell_pixel_size());
+        let preserve = u8::from(columns > 0);
+
         let payload = BASE64_STANDARD.encode(png_data);
         let mut out = io::stdout();
         execute!(out, MoveTo(pane.x, pane.y))?;
         write!(
             out,
-            "\x1b]1337;File=inline=1;preserveAspectRatio=1;width={};height={};doNotMoveCursor=1:{}\x07",
-            pane.width, pane.height, payload
+            "\x1b]1337;File=inline=1;preserveAspectRatio={};width={};height={};doNotMoveCursor=1:{}\x07",
+            preserve,
+            columns.max(1),
+            pane.height,
+            payload
         )?;
         out.flush()
     }
@@ -625,7 +662,6 @@ impl App {
     ) -> io::Result<()> {
         use crossterm::cursor::MoveTo;
         use crossterm::execute;
-        use crossterm::terminal::window_size;
         use image::RgbImage;
 
         if rgb_data.is_empty() || img_w == 0 || img_h == 0 || pane.width == 0 || pane.height == 0 {
@@ -637,14 +673,7 @@ impl App {
         };
 
         // Resolve actual terminal pixel cell size from the OS.
-        let (cell_px_w, cell_px_h) = match window_size() {
-            Ok(ws) if ws.columns > 0 && ws.rows > 0 && ws.width > 0 && ws.height > 0 => {
-                let cw = (ws.width as u32 / ws.columns as u32).max(1);
-                let ch = (ws.height as u32 / ws.rows as u32).max(1);
-                (cw, ch)
-            }
-            _ => (8, 16),
-        };
+        let (cell_px_w, cell_px_h) = Self::cell_pixel_size();
 
         // Clear the pane area so previous Sixel frames do not bleed through.
         Self::clear_preview_pane_area(pane)?;
@@ -1057,5 +1086,30 @@ printf '%s\n' "${paths[$idx]}" > "$out_file"
                 Ok(false) | Err(_) => break,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_images_never_get_taller_than_the_pane() {
+        let pane = Rect::new(27, 2, 52, 17);
+        for cell in [(10, 22), (8, 16), (9, 15)] {
+            for size in [(1024, 1024), (768, 1376), (1376, 768), (300, 2000)] {
+                let columns = App::columns_fitting_height(size, pane, cell);
+                assert!((1..=pane.width).contains(&columns));
+                // The height a terminal derives from the width.
+                let height = columns as u32 * cell.0 * size.1 / size.0;
+                assert!(height <= pane.height as u32 * cell.1, "{size:?} {cell:?}");
+            }
+        }
+        // Wide images still fill the pane, and absurdly tall ones don't fit.
+        assert_eq!(
+            App::columns_fitting_height((1000, 100), pane, (10, 22)),
+            pane.width
+        );
+        assert_eq!(App::columns_fitting_height((1, 2000), pane, (10, 22)), 0);
     }
 }
