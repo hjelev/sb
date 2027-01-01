@@ -313,6 +313,7 @@ impl App {
             && (self.preview.pending
                 || !self.preview.lines.is_empty()
                 || self.preview.image_rgb.is_some())
+            && !self.preview_image_outgrown()
         {
             // The selection has rested here long enough: start the build.
             if self
@@ -384,6 +385,10 @@ impl App {
         if self.has_moves_to_continue() {
             return Duration::from_millis(1);
         }
+        // A build is running: show its result as soon as it is there.
+        if self.preview.pending && self.preview.rx.is_some() {
+            return idle.min(Duration::from_millis(15));
+        }
         match self.preview.start_at {
             Some(at) => at
                 .saturating_duration_since(std::time::Instant::now())
@@ -392,27 +397,47 @@ impl App {
         }
     }
 
+    /// Approximate inner cell size of the preview pane, for tools that render
+    /// to a fixed geometry (timg) and for scaling images.
+    fn preview_pane_cells(&self) -> Option<(u16, u16)> {
+        let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+        let area = ratatui::layout::Rect::new(0, 0, cols, rows);
+        let (_, preview) = self.preview_pane_frame_areas(area)?;
+        Some((
+            preview.width.saturating_sub(2).max(10),
+            preview.height.saturating_sub(2).max(5),
+        ))
+    }
+
+    /// The image was scaled down for a smaller pane than there is now.
+    fn preview_image_outgrown(&self) -> bool {
+        let (built_w, built_h) = self.preview.image_max_px;
+        self.preview.image_rgb.as_ref().is_some_and(|(_, w, h)| {
+            // Clearly smaller than it was allowed to be: that is its full size.
+            // Scaling to fit rounds down by a pixel or two.
+            (*w + 2 >= built_w || *h + 2 >= built_h)
+                && self.preview_pane_cells().is_some_and(|(cols, rows)| {
+                    let (now_w, now_h) = Self::pane_image_max_px(cols, rows);
+                    now_w > built_w || now_h > built_h
+                })
+        })
+    }
+
     /// Spawn the background build for the current request (`request_id`,
     /// already set up by `request_preview_for_selected`).
     fn start_preview_job(&mut self, path: PathBuf) {
         let request_id = self.preview.request_id;
-        // Approximate the preview pane's inner cell size for tools that render
-        // to a fixed geometry (timg); falls back to the 67% split of the
-        // terminal when the pane layout is unavailable (e.g. overlay active).
-        let (pane_cols, pane_rows) = {
+        // Falls back to the 67% split of the terminal when the pane layout is
+        // unavailable (e.g. overlay active).
+        let (pane_cols, pane_rows) = self.preview_pane_cells().unwrap_or_else(|| {
             let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-            let area = ratatui::layout::Rect::new(0, 0, cols, rows);
-            match self.preview_pane_frame_areas(area) {
-                Some((_, preview)) => (
-                    preview.width.saturating_sub(2).max(10),
-                    preview.height.saturating_sub(2).max(5),
-                ),
-                None => (
-                    (cols.saturating_mul(2) / 3).max(10),
-                    rows.saturating_sub(4).max(5),
-                ),
-            }
-        };
+            (
+                (cols.saturating_mul(2) / 3).max(10),
+                rows.saturating_sub(4).max(5),
+            )
+        });
+        let image_max_px = Self::pane_image_max_px(pane_cols, pane_rows);
+        self.preview.image_max_px = image_max_px;
         let opts = crate::PreviewBuildOptions {
             use_bat: self.integration_active("bat"),
             use_file: Self::integration_availability_and_detail("file").0,
@@ -439,6 +464,7 @@ impl App {
             use_rar_list: self.integration_active("rar"),
             pane_cols,
             pane_rows,
+            image_max_px,
             // The folder-size scan doesn't follow symlinks; the preview does.
             known_dir_bytes: if self.size.folder_size_enabled && !path.is_symlink() {
                 self.size
@@ -680,6 +706,7 @@ impl App {
             use_rar_list,
             pane_cols,
             pane_rows,
+            image_max_px,
             known_dir_bytes,
             sort_mode,
             show_hidden,
@@ -899,7 +926,9 @@ impl App {
         // Without resvg (or when it rejects the file) timg/chafa may still
         // rasterize the SVG; failing that, it is shown as XML text below.
         if App::is_svg_file(&path) {
-            if use_resvg && let Some(rgb) = App::decode_svg_to_rgb_scaled(&path, cancel) {
+            if use_resvg
+                && let Some(rgb) = App::decode_svg_to_rgb_scaled(&path, image_max_px, cancel)
+            {
                 return Self::media_preview_ready(request_id, path, Vec::new(), Some(rgb));
             }
             if let Some(lines) = block_art(&path) {
@@ -908,7 +937,7 @@ impl App {
         }
 
         if App::is_image_file(&path) {
-            let image_rgb = App::decode_image_to_rgb_scaled(&path);
+            let image_rgb = App::decode_image_to_rgb_scaled(&path, image_max_px);
             let lines = if image_rgb.is_some() {
                 Vec::new()
             } else {

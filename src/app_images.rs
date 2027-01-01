@@ -154,10 +154,11 @@ impl App {
 
     pub(crate) fn decode_svg_to_rgb_scaled(
         path: &PathBuf,
+        max_px: (u32, u32),
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Option<(Vec<u8>, u32, u32)> {
         let png_path = Self::svg_to_temp_png(path, Some(cancel))?;
-        Self::decode_image_to_rgb_scaled(&png_path)
+        Self::decode_image_to_rgb_scaled(&png_path, max_px)
     }
 
     /// Compute a centered, aspect-preserving cell rectangle for native image protocols.
@@ -250,7 +251,9 @@ impl App {
                 let image_rows = th.saturating_sub(1).max(1);
                 let render_path = Self::renderable_image_path(&images[idx])?;
 
-                if let Some((rgb, iw, ih)) = Self::decode_image_to_rgb_scaled(&render_path) {
+                if let Some((rgb, iw, ih)) =
+                    Self::decode_image_to_rgb_scaled(&render_path, Self::MAX_IMAGE_PX)
+                {
                     Self::draw_halfblock_terminal(&rgb, iw, ih, tw, image_rows)?;
                 } else {
                     execute!(
@@ -393,17 +396,19 @@ impl App {
     // Decode helpers (called from preview worker thread)
     // -------------------------------------------------------------------------
 
-    /// Decode an image file to raw RGB bytes, scaled to fit within 400×200 px.
+    /// Largest image kept in memory when the size it is shown at isn't known.
+    pub(crate) const MAX_IMAGE_PX: (u32, u32) = (2048, 2048);
+
+    /// Decode an image file to raw RGB bytes, scaled down to fit `max_px`.
     /// Returns `(rgb_bytes, width, height)` or `None` on decode failure.
-    pub(crate) fn decode_image_to_rgb_scaled(path: &PathBuf) -> Option<(Vec<u8>, u32, u32)> {
+    pub(crate) fn decode_image_to_rgb_scaled(
+        path: &PathBuf,
+        (max_w, max_h): (u32, u32),
+    ) -> Option<(Vec<u8>, u32, u32)> {
         let reader = ImageReader::open(path).ok()?;
         let img = reader.decode().ok()?;
         let (w, h) = img.dimensions();
 
-        // Cap at 2048×2048 only to bound memory usage; halfblock_lines handles
-        // the final downsample to terminal cell dimensions at render time.
-        let max_w = 2048u32;
-        let max_h = 2048u32;
         let (new_w, new_h) = if w <= max_w && h <= max_h {
             (w, h)
         } else {
@@ -417,7 +422,9 @@ impl App {
         let resized = if new_w == w && new_h == h {
             img.to_rgb8()
         } else {
-            img.resize(new_w, new_h, FilterType::Lanczos3).to_rgb8()
+            // Averages all pixels when scaling down, in half the time of
+            // Lanczos3.
+            img.resize(new_w, new_h, FilterType::Triangle).to_rgb8()
         };
         let (rw, rh) = (resized.width(), resized.height());
         Some((resized.into_raw(), rw, rh))
@@ -599,14 +606,31 @@ impl App {
         out.flush()
     }
 
-    /// Pixel size of a terminal cell, or a common one if the terminal doesn't tell.
-    fn cell_pixel_size() -> (u32, u32) {
-        match crossterm::terminal::window_size() {
-            Ok(ws) if ws.columns > 0 && ws.rows > 0 && ws.width > 0 && ws.height > 0 => (
+    /// Pixel size of a terminal cell, if the terminal tells.
+    fn known_cell_pixel_size() -> Option<(u32, u32)> {
+        let ws = crossterm::terminal::window_size().ok()?;
+        (ws.columns > 0 && ws.rows > 0 && ws.width > 0 && ws.height > 0).then(|| {
+            (
                 (ws.width as u32 / ws.columns as u32).max(1),
                 (ws.height as u32 / ws.rows as u32).max(1),
+            )
+        })
+    }
+
+    /// Pixel size of a terminal cell, or a common one if the terminal doesn't tell.
+    fn cell_pixel_size() -> (u32, u32) {
+        Self::known_cell_pixel_size().unwrap_or((8, 16))
+    }
+
+    /// Pixels an image needs to look sharp in a pane of that many cells.
+    pub(crate) fn pane_image_max_px(cols: u16, rows: u16) -> (u32, u32) {
+        let (max_w, max_h) = Self::MAX_IMAGE_PX;
+        match Self::known_cell_pixel_size() {
+            Some((cell_w, cell_h)) => (
+                (cols as u32 * cell_w).clamp(1, max_w),
+                (rows as u32 * cell_h).clamp(1, max_h),
             ),
-            _ => (8, 16),
+            None => (max_w, max_h),
         }
     }
 

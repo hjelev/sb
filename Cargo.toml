@@ -48,6 +48,32 @@ codegen-units = 1   # Reduces parallel builds to allow better optimization
 panic = 'abort'     # Removes stack unwinding code (saves space)
 strip = true        # Automatically removes debug symbols (the biggest saver!)
 
+# Unoptimized, these take seconds for a single image in `cargo run`.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.base64]
+opt-level = 3
+[profile.dev.package.icy_sixel]
+opt-level = 3
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"

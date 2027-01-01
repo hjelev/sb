@@ -34,6 +34,8 @@ pub(crate) struct PreviewBuildOptions {
     pub(crate) use_rar_list: bool,
     pub(crate) pane_cols: u16,
     pub(crate) pane_rows: u16,
+    /// Images are scaled down to this, see `App::pane_image_max_px`.
+    pub(crate) image_max_px: (u32, u32),
     /// Recursive size of the previewed folder, when the folder-size scan has
     /// already computed it; spares the preview worker a second full walk.
     pub(crate) known_dir_bytes: Option<u64>,

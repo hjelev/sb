@@ -381,6 +381,8 @@ struct PreviewState {
     /// Where that image is on the screen.
     native_last_area: Option<Rect>,
     image_rgb: Option<(Vec<u8>, u32, u32)>,
+    /// What `image_rgb` was scaled down to fit.
+    image_max_px: (u32, u32),
     image_png: Option<Vec<u8>>,
     pane_focus: PreviewPaneFocus,
 }
