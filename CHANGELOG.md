@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Split shell + preview (`i`) shows images with `chafa`, `viu` or `timg`; before, the preview pane closed at once for images and other binary files
+
 ## [0.15.3] - 2027-01-01
 
 ### Changed

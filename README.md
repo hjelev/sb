@@ -204,7 +204,7 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `g`: content search (`rg`, optional `fzf` handoff; falls back to built-in Search content mode when `rg` is missing)
 - `;`: open command prompt, run shell command, then wait for keypress before returning to TUI
 - `S`: SSH/rclone remote picker
-- `i`: split shell (left) + `less` preview (right 30%)
+- `i`: split shell (left) + preview (right 30%): `less`, or `chafa`/`viu`/`timg` for images
 - `I`: integrations panel
 - `b`: bookmarks panel
 - `T`: themes panel

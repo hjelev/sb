@@ -31,6 +31,49 @@ impl App {
         }
     }
 
+    /// Command line that draws a still image as block characters, which show in
+    /// any multiplexer pane (pixel protocols need passthrough support).
+    fn split_image_viewer(&self) -> Option<&'static str> {
+        [
+            ("chafa", "chafa --format symbols --animate off"),
+            ("viu", "viu -b -s"),
+            ("timg", "timg -pq --frames=1"),
+        ]
+        .into_iter()
+        .find(|(tool, _)| self.integration_active(tool))
+        .map(|(_, viewer)| viewer)
+    }
+
+    /// Shell command that shows `file` with `viewer` until q, Esc or Enter is
+    /// pressed. The image is drawn again when the pane changes size, which
+    /// also happens when the multiplexer attaches to the new session.
+    fn split_image_command(viewer: &str, file: &str) -> String {
+        let script = r#"
+while true; do
+  size=$(stty size)
+  clear
+  __VIEWER__ -- "$1"
+  # Drop replies to queries the viewer sent to the terminal.
+  while IFS= read -rsn1 -t 0.05 _; do :; done
+  while [[ "$(stty size)" == "$size" ]]; do
+    if IFS= read -rsn1 -t 0.5 key; then
+      case "$key" in
+        q|""|$'\x1b') exit 0 ;;
+      esac
+    elif (( $? <= 128 )); then
+      exit 0 # the terminal is gone
+    fi
+  done
+done
+"#
+        .replace("__VIEWER__", viewer);
+        format!(
+            "bash -c {} -- {}",
+            Self::shell_single_quote(&script),
+            Self::shell_single_quote(file)
+        )
+    }
+
     pub(crate) fn open_split_shell_with_less(&mut self) -> io::Result<()> {
         let Some(mux) = self.split_shell_multiplexer() else {
             self.status_tool_not_found("tmux/zellij");
@@ -55,7 +98,17 @@ impl App {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let session_name = format!("sbrs_i_{}_{}", std::process::id(), stamp % 1_000_000_000);
-        let right_cmd = format!("less -R -- {}", Self::shell_single_quote(&selected_file));
+        let right_cmd = if Self::is_image_file(&selected_path) {
+            let Some(viewer) = self.split_image_viewer() else {
+                self.status_tool_not_found("chafa/viu/timg");
+                return Ok(());
+            };
+            Self::split_image_command(viewer, &selected_file)
+        } else {
+            // -f: less would otherwise ask before showing a binary file, and
+            // quit when the multiplexer resizes the pane during the question.
+            format!("less -R -f -- {}", Self::shell_single_quote(&selected_file))
+        };
 
         self.exec_split(mux, &session_name, &shell, &current_dir, &right_cmd)
     }
@@ -565,5 +618,24 @@ impl App {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_image_command_passes_the_file_and_ends_without_a_terminal() {
+        let file = "/tmp/it's a \"$HOME\" b.png";
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(App::split_image_command("printf '%s|'", file))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let shown = String::from_utf8_lossy(&out.stdout);
+        assert!(shown.contains(&format!("{file}|")), "{shown:?}");
     }
 }
