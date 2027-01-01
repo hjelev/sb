@@ -39,6 +39,9 @@ sudo apt install ./shell-buddy-*.deb
 
 # Nix (flake): run without installing
 nix run github:hjelev/sb
+
+# eget: prebuilt binary from GitHub Releases (on ARMv7 add --asset armv7)
+eget hjelev/sb --to ~/.local/bin
 ```
 
 Prebuilt binaries and an installer script are in [GitHub Releases](https://github.com/hjelev/sb/releases). To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
