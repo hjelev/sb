@@ -147,6 +147,9 @@ fn dialog_keys(app: &App) -> &'static [(&'static str, &'static str)] {
         ConfirmDeleteBookmark => &[("y", "Delete"), ("Esc", "Cancel")],
         ConfirmExtract => &[("y", "Extract"), ("Esc", "Cancel")],
         ConfirmDownloadOverwrite => &[("y", "Overwrite"), ("Esc", "Cancel")],
+        ConfirmIntegrationInstall if app.integration.installers.len() > 1 => {
+            &[("b", "Homebrew"), ("c", "Cargo"), ("Esc", "Cancel")]
+        }
         ConfirmIntegrationInstall => &[("y", "Install"), ("Esc", "Cancel")],
         ConfirmQuit => &[
             ("y", "Stop and quit"),

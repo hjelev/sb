@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The Integrations panel can install tools that are published on crates.io with Cargo. If Homebrew is available too, the install dialog lets you choose
+
+### Changed
+- `Ctrl+C` stops an install started from the Integrations panel without closing sb
+
 ### Fixed
 - Split shell + preview (`i`) shows images with `chafa`, `viu` or `timg`; before, the preview pane closed at once for images and other binary files
 

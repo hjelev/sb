@@ -279,6 +279,27 @@ pub fn integration_brew_package(key: &str) -> Option<&'static str> {
     brew_package(key, cfg!(target_os = "macos"))
 }
 
+/// The crate on crates.io that has the tool. Crates named `age` and `timg`
+/// exist too, but are a library and another program.
+pub fn integration_crate(key: &str) -> Option<&'static str> {
+    match key {
+        "asciinema" => Some("asciinema"),
+        "bat" => Some("bat"),
+        "csvlens" => Some("csvlens"),
+        "delta" => Some("git-delta"),
+        "doxx" => Some("doxx"),
+        "hexyl" => Some("hexyl"),
+        "jnv" => Some("jnv"),
+        "mmdflux" => Some("mmdflux"),
+        "resvg" => Some("resvg"),
+        "rg" => Some("ripgrep"),
+        "viu" => Some("viu"),
+        "xleak" => Some("xleak"),
+        "zellij" => Some("zellij"),
+        _ => None,
+    }
+}
+
 /// Tools that need the macFUSE kernel extension on macOS.
 pub fn needs_macfuse(key: &str) -> bool {
     matches!(key, "archivemount" | "fuse-zip" | "sshfs")
@@ -359,5 +380,22 @@ mod tests {
         assert_eq!(brew_package("rar", false), None);
         assert_eq!(brew_package("bat", true), brew_package("bat", false));
         assert!(!needs_macfuse("bat"));
+    }
+
+    #[test]
+    fn tools_with_a_crate_are_in_the_catalog_and_in_homebrew() {
+        let with_crate: Vec<_> = integration_catalog()
+            .into_iter()
+            .filter(|spec| integration_crate(spec.key).is_some())
+            .collect();
+        assert_eq!(with_crate.len(), 13);
+        // The setup guidance and its dialog count on a Homebrew package.
+        for spec in with_crate {
+            assert!(brew_package(spec.key, true).is_some(), "{}", spec.key);
+            assert!(brew_package(spec.key, false).is_some(), "{}", spec.key);
+        }
+        for key in ["age", "timg"] {
+            assert_eq!(integration_crate(key), None);
+        }
     }
 }

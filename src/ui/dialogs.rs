@@ -1,4 +1,5 @@
 use crate::OrganizeMove;
+use crate::integration::installer::{Installer, PackageManager};
 use crate::ui::palette::{fg_on, no_color};
 use crate::ui::panels::{clear_for_dialog, round_ends};
 use crate::ui::theme::ThemeSpec;
@@ -6,7 +7,7 @@ use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Borders, Paragraph},
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Columns a button takes.
 pub(crate) fn button_width(label: &str) -> u16 {
@@ -62,29 +63,30 @@ pub(crate) fn dialog_button_spans(
     }
 }
 
-pub fn confirm_integration_install_msg_lines(
-    key: &str,
-    package: &str,
-    brew_display: &str,
-    brew_missing: bool,
-) -> Vec<String> {
-    let brew_command = Path::new(brew_display)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(brew_display);
-
-    let mut msg_lines: Vec<String> = vec![
-        format!("Integration: {}", key),
-        format!("Package:     {}", package),
-        format!("Command:     {} install {}", brew_command, package),
-    ];
-
-    if brew_missing {
-        msg_lines.push(String::new());
-        msg_lines
-            .push("Homebrew is not installed; setup guidance will be shown first.".to_string());
+pub fn confirm_integration_install_msg_lines(key: &str, installers: &[Installer]) -> Vec<String> {
+    let mut msg_lines = vec![format!("Integration: {key}")];
+    match installers {
+        [] => {
+            msg_lines.push(String::new());
+            msg_lines
+                .push("Homebrew is not installed; setup guidance will be shown first.".to_string());
+        }
+        [only] => {
+            msg_lines.push(format!("Package:     {}", only.package));
+            msg_lines.push(format!("Command:     {}", only.command_line()));
+        }
+        several => msg_lines.extend(several.iter().map(|installer| {
+            let label = format!("{}:", installer.manager.label());
+            format!("{label:<12} {}", installer.command_line())
+        })),
     }
-
+    if installers
+        .iter()
+        .any(|i| i.manager == PackageManager::Cargo)
+    {
+        msg_lines.push(String::new());
+        msg_lines.push("Cargo builds from source, which can take minutes.".to_string());
+    }
     msg_lines
 }
 

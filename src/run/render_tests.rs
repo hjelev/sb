@@ -1153,6 +1153,44 @@ fn the_border_between_the_panels_can_be_moved_and_clicks_follow() {
 }
 
 #[test]
+fn the_install_dialog_offers_each_package_manager_there_is() {
+    use crate::integration::installer::{Installer, PackageManager::*};
+    use crossterm::event::KeyEvent;
+    let dir = dir_with(&["aa"]);
+    let mut app = app_in(dir.path());
+    let installer = |manager| Installer {
+        manager,
+        program: String::new(),
+        package: "git-delta",
+    };
+    let brew = "brew install git-delta";
+    let cargo = "cargo install --locked git-delta";
+    for (managers, shown, keys) in [
+        (vec![Homebrew, Cargo], vec![brew, cargo], vec!['b', 'c']),
+        (vec![Homebrew], vec![brew], vec!['y']),
+        (vec![Cargo], vec![cargo], vec!['y']),
+        (vec![], vec!["Homebrew is not installed"], vec!['y']),
+    ] {
+        app.integration.install_key = Some("delta".to_string());
+        app.integration.installers = managers.into_iter().map(installer).collect();
+        app.mode = AppMode::ConfirmIntegrationInstall;
+        let (buf, _) = draw(&mut app, SCREEN);
+        let screen: String = (0..SCREEN.height).map(|y| row_text(&buf, y)).collect();
+        for command in [brew, cargo] {
+            assert_eq!(screen.contains(command), shown.contains(&command));
+        }
+        assert!(shown.iter().all(|text| screen.contains(text)), "{screen}");
+        for (i, key) in keys.iter().enumerate() {
+            for _ in 0..i {
+                app.dialog_button_key(KeyEvent::from(KeyCode::Tab));
+            }
+            let pressed = app.dialog_button_key(KeyEvent::from(KeyCode::Enter));
+            assert_eq!(pressed.map(|k| k.code), Some(KeyCode::Char(*key)));
+        }
+    }
+}
+
+#[test]
 fn dialogs_with_buttons_work_the_same() {
     use crossterm::event::KeyEvent;
     let dir = dir_with(&["aa"]);

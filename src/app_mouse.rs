@@ -282,27 +282,12 @@ impl App {
     }
 
     pub(crate) fn confirm_integration_install_msg_lines(&self) -> Vec<String> {
-        let key = self
-            .integration
-            .install_key
-            .clone()
-            .unwrap_or_else(|| "(unknown)".to_string());
-        let package = self
-            .integration
-            .install_package
-            .clone()
-            .unwrap_or_else(|| "(unknown)".to_string());
-        let brew_display = self
-            .integration
-            .install_brew_path
-            .clone()
-            .unwrap_or_else(|| "brew (not found)".to_string());
-
         ui::dialogs::confirm_integration_install_msg_lines(
-            &key,
-            &package,
-            &brew_display,
-            self.integration.install_brew_path.is_none(),
+            self.integration
+                .install_key
+                .as_deref()
+                .unwrap_or("(unknown)"),
+            &self.integration.installers,
         )
     }
 

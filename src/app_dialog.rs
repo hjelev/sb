@@ -51,6 +51,16 @@ impl App {
                 (const { &[danger("Overwrite", 'y'), escape("Cancel")] }, 0)
             }
             AppMode::ConfirmExtract => (const { &[button("Extract", 'y'), escape("Cancel")] }, 0),
+            AppMode::ConfirmIntegrationInstall if self.integration.installers.len() > 1 => (
+                const {
+                    &[
+                        button("Homebrew", 'b'),
+                        button("Cargo", 'c'),
+                        escape("Cancel"),
+                    ]
+                },
+                0,
+            ),
             AppMode::ConfirmIntegrationInstall => {
                 (const { &[button("Install", 'y'), escape("Cancel")] }, 0)
             }

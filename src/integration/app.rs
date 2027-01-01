@@ -1,56 +1,34 @@
 use std::{
     io::{self, Write},
-    path::PathBuf,
     process::Command,
 };
 
+use crate::util::command::status_ignoring_sigint;
 use crate::util::tui::{self, ResumeMode};
 use crate::{App, AppMode, ArchiveKind, integration};
 
-use super::{catalog, probe, rows::IntegrationRow};
+use super::{
+    catalog,
+    installer::{self, PackageManager},
+    probe,
+    rows::IntegrationRow,
+};
+
+fn wait_for_enter() {
+    println!("\nPress Enter to return to shell buddy...");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+}
 
 impl App {
     pub(crate) fn integration_catalog() -> Vec<catalog::IntegrationSpec> {
         catalog::integration_catalog()
     }
 
-    pub(crate) fn integration_brew_package(key: &str) -> Option<&'static str> {
-        catalog::integration_brew_package(key)
-    }
-
-    pub(crate) fn brew_command_path() -> Option<String> {
-        let (found, path) = Self::integration_probe("brew");
-        if found {
-            return Some(path);
-        }
-
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        #[cfg(target_os = "macos")]
-        {
-            candidates.push(PathBuf::from("/opt/homebrew/bin/brew"));
-            candidates.push(PathBuf::from("/usr/local/bin/brew"));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            candidates.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin/brew"));
-            if let Ok(home) = std::env::var("HOME") {
-                candidates.push(PathBuf::from(home).join(".linuxbrew/bin/brew"));
-            }
-        }
-
-        for candidate in candidates {
-            if candidate.exists() {
-                return Some(candidate.to_string_lossy().into_owned());
-            }
-        }
-
-        None
-    }
-
     pub(crate) fn clear_integration_install_prompt(&mut self) {
         self.integration.install_key = None;
-        self.integration.install_package = None;
-        self.integration.install_brew_path = None;
+        self.integration.installers.clear();
     }
 
     pub(crate) fn begin_integration_install_prompt_for_selected(&mut self) {
@@ -84,19 +62,18 @@ impl App {
             return;
         }
 
-        let Some(package) = Self::integration_brew_package(&row.key) else {
-            self.set_status(format!("no brew package mapping for {}", row.label));
+        if catalog::integration_brew_package(&row.key).is_none() {
+            self.set_status(format!("no package known for {}", row.label));
             return;
-        };
+        }
 
+        self.integration.installers = installer::installers(&row.key);
         self.integration.install_key = Some(row.key);
-        self.integration.install_package = Some(package.to_string());
-        self.integration.install_brew_path = Self::brew_command_path();
         self.mode = AppMode::ConfirmIntegrationInstall;
         self.set_status("confirm integration install");
     }
 
-    pub(crate) fn show_brew_setup_guidance(&mut self) -> io::Result<()> {
+    fn show_installer_setup_guidance(&mut self, key: &str) -> io::Result<()> {
         let _tui = tui::suspend(ResumeMode::Cleared)?;
 
         println!("Homebrew was not found on this system.");
@@ -107,69 +84,57 @@ impl App {
         );
         println!();
         println!("After install, verify with: brew --version");
-        println!();
-        println!("Press Enter to return to shell buddy...");
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        let _ = io::stdin().read_line(&mut line);
-
-        drop(_tui);
+        if catalog::integration_crate(key).is_some() {
+            println!();
+            println!("'{key}' can also be installed with Cargo, which comes with Rust:");
+            println!("  https://rustup.rs");
+        }
+        wait_for_enter();
         Ok(())
     }
 
-    pub(crate) fn confirm_integration_install(&mut self) -> io::Result<()> {
+    /// Install the pending integration with `manager`, or with the preferred
+    /// package manager if `None`.
+    pub(crate) fn confirm_integration_install(
+        &mut self,
+        manager: Option<PackageManager>,
+    ) -> io::Result<()> {
         let Some(key) = self.integration.install_key.clone() else {
             self.mode = AppMode::Integrations;
             self.set_status("no pending integration install");
             return Ok(());
         };
-        let Some(package) = self.integration.install_package.clone() else {
-            self.mode = AppMode::Integrations;
-            self.set_status("no pending integration package");
-            return Ok(());
-        };
 
-        let brew_path = self
+        let installer = self
             .integration
-            .install_brew_path
-            .clone()
-            .or_else(Self::brew_command_path);
-
-        if brew_path.is_none() {
-            self.show_brew_setup_guidance()?;
+            .installers
+            .iter()
+            .find(|i| manager.is_none_or(|manager| i.manager == manager))
+            .cloned();
+        let Some(installer) = installer else {
+            self.show_installer_setup_guidance(&key)?;
             self.mode = AppMode::Integrations;
             self.clear_integration_install_prompt();
             self.refresh_integration_rows_cache();
             self.set_status("brew not found; setup instructions shown");
             return Ok(());
-        }
-
-        let brew = brew_path.unwrap_or_default();
+        };
+        let command = installer.manager.command();
 
         let _tui = tui::suspend(ResumeMode::Cleared)?;
 
-        println!("Installing integration '{}' with Homebrew", key);
-
-        let mut install_steps: Vec<Vec<String>> = Vec::new();
-        if cfg!(target_os = "macos") && catalog::needs_macfuse(&key) {
-            install_steps.push(vec![
-                "install".to_string(),
-                "--cask".to_string(),
-                "macfuse".to_string(),
-            ]);
-        }
-        if key == "mmdflux" {
-            install_steps.push(vec!["tap".to_string(), "kevinswiber/mmdflux".to_string()]);
-        }
-        install_steps.push(vec!["install".to_string(), package.clone()]);
+        println!(
+            "Installing integration '{}' with {}",
+            key,
+            installer.manager.label()
+        );
 
         let mut failed_step: Option<String> = None;
-        for step in install_steps {
+        for step in installer.steps(&key) {
             let pretty = step.join(" ");
-            println!("$ {} {}", brew, pretty);
-            let status = Command::new(&brew)
-                .args(step.iter().map(|s| s.as_str()))
-                .status();
+            println!("$ {} {}", installer.program, pretty);
+            // Ctrl+C stops the install, which may be a long build, but not sb.
+            let status = status_ignoring_sigint(Command::new(&installer.program).args(&step));
 
             match &status {
                 Ok(s) => {
@@ -184,31 +149,34 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    println!("\n[failed to execute brew: {}]", e);
+                    println!("\n[failed to execute {}: {}]", command, e);
                     failed_step = Some(pretty);
                     break;
                 }
             }
         }
 
-        println!("\nPress Enter to return to shell buddy...");
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        let _ = io::stdin().read_line(&mut line);
-
+        wait_for_enter();
         drop(_tui);
 
+        probe::invalidate_probe_cache();
         match failed_step {
             None => {
                 self.set_integration_enabled(&key, true);
-                self.set_status(format!("installed {} with brew", package));
+                let package = installer.package;
+                if Self::integration_availability_and_detail(&key).0 {
+                    self.set_status(format!("installed {package} with {command}"));
+                } else {
+                    self.set_status(format!(
+                        "installed {package} with {command}, but {key} is not in your PATH"
+                    ));
+                }
             }
             Some(step) => {
-                self.set_status(format!("brew install failed: {}", step));
+                self.set_status(format!("{command} {step} failed"));
             }
         }
 
-        probe::invalidate_probe_cache();
         self.refresh_integration_rows_cache();
         self.mode = AppMode::Integrations;
         self.clear_integration_install_prompt();

@@ -225,7 +225,7 @@ struct DbPreviewState {
 }
 
 /// Integrations panel state: selected row, per-tool enable/disable overrides,
-/// the cached row list, the search box, and the pending brew-install prompt.
+/// the cached row list, the search box, and the pending install prompt.
 /// Grouped out of `App`.
 #[derive(Default)]
 struct IntegrationUiState {
@@ -235,8 +235,8 @@ struct IntegrationUiState {
     search_active: bool,
     search_query: String,
     install_key: Option<String>,
-    install_package: Option<String>,
-    install_brew_path: Option<String>,
+    /// The package managers to choose from; none if the system has none.
+    installers: Vec<integration::installer::Installer>,
 }
 
 /// Delete-confirmation overlay state: the captured targets, scroll position, and
@@ -555,7 +555,7 @@ struct App {
     /// Bookmarks overlay selection/edit state plus the cached bookmark slots.
     bookmarks: BookmarkUiState,
     /// Integrations panel: selection, enable/disable overrides, cached rows, the
-    /// search box, and the pending brew-install prompt.
+    /// search box, and the pending install prompt.
     integration: IntegrationUiState,
     /// Delete-confirmation overlay: captured targets, scroll, and button focus.
     confirm_delete: ConfirmDeleteState,
