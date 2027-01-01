@@ -11,6 +11,7 @@ use crate::{App, AppMode, ui};
 /// Between two buttons.
 const GAP: u16 = 2;
 
+#[derive(Clone, Copy)]
 pub(crate) struct DialogButton {
     label: &'static str,
     /// What pressing the button stands for.
@@ -45,22 +46,24 @@ const fn escape(label: &'static str) -> DialogButton {
 
 impl App {
     /// The buttons of the open dialog, and which has the focus at first.
-    fn dialog_buttons(&self) -> (&'static [DialogButton], usize) {
+    fn dialog_buttons(&self) -> (Vec<DialogButton>, usize) {
+        let choices = self.installer_choices();
+        if !choices.is_empty() {
+            let managers = choices
+                .iter()
+                .flat_map(|&(key, label)| key.chars().map(move |key| button(label, key)));
+            return (managers.chain([escape("Cancel")]).collect(), 0);
+        }
+        let (buttons, first) = self.fixed_dialog_buttons();
+        (buttons.to_vec(), first)
+    }
+
+    fn fixed_dialog_buttons(&self) -> (&'static [DialogButton], usize) {
         match self.mode {
             AppMode::ConfirmDownloadOverwrite => {
                 (const { &[danger("Overwrite", 'y'), escape("Cancel")] }, 0)
             }
             AppMode::ConfirmExtract => (const { &[button("Extract", 'y'), escape("Cancel")] }, 0),
-            AppMode::ConfirmIntegrationInstall if self.integration.installers.len() > 1 => (
-                const {
-                    &[
-                        button("Homebrew", 'b'),
-                        button("Cargo", 'c'),
-                        escape("Cancel"),
-                    ]
-                },
-                0,
-            ),
             AppMode::ConfirmIntegrationInstall => {
                 (const { &[button("Install", 'y'), escape("Cancel")] }, 0)
             }
@@ -143,7 +146,7 @@ impl App {
         let (buttons, first) = self.dialog_buttons();
         let focus = self.dialog_focus.unwrap_or(first);
         let mut index = 0;
-        for (y, row) in (area.y..area.bottom()).zip(button_rows(buttons, area.width)) {
+        for (y, row) in (area.y..area.bottom()).zip(button_rows(&buttons, area.width)) {
             let mut x = area.x + area.width.saturating_sub(row_width(row)) / 2;
             for button in row {
                 let width = button_width(button.label);
@@ -182,7 +185,7 @@ impl App {
         let text_width = lines.iter().map(Line::width).max().unwrap_or(0);
         let width = u16::try_from(text_width)
             .unwrap_or(u16::MAX)
-            .max(row_width(buttons))
+            .max(row_width(&buttons))
             .saturating_add(FRAME)
             .max(MIN_WIDTH)
             .min(screen.width.saturating_sub(2).max(1));
@@ -196,7 +199,7 @@ impl App {
                 w => w.div_ceil(inner_width as usize) + 1,
             })
             .sum();
-        let button_rows = button_rows(buttons, inner_width).len() as u16;
+        let button_rows = button_rows(&buttons, inner_width).len() as u16;
         let height = u16::try_from(text_rows)
             .unwrap_or(u16::MAX)
             .saturating_add(button_rows + 3)

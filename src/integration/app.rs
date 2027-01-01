@@ -62,15 +62,30 @@ impl App {
             return;
         }
 
-        if catalog::integration_brew_package(&row.key).is_none() {
+        let installers = installer::installers(&row.key);
+        // Without any, the dialog leads to how to set up Homebrew.
+        if installers.is_empty() && catalog::integration_brew_package(&row.key).is_none() {
             self.set_status(format!("no package known for {}", row.label));
             return;
         }
 
-        self.integration.installers = installer::installers(&row.key);
+        self.integration.installers = installers;
         self.integration.install_key = Some(row.key);
         self.mode = AppMode::ConfirmIntegrationInstall;
         self.set_status("confirm integration install");
+    }
+
+    /// The keys and names of the package managers the open install dialog lets
+    /// the user choose from; none if there is no choice.
+    pub(crate) fn installer_choices(&self) -> Vec<(&'static str, &'static str)> {
+        let installers = &self.integration.installers;
+        if self.mode != AppMode::ConfirmIntegrationInstall || installers.len() < 2 {
+            return Vec::new();
+        }
+        installers
+            .iter()
+            .map(|i| (i.manager.key(), i.manager.label()))
+            .collect()
     }
 
     fn show_installer_setup_guidance(&mut self, key: &str) -> io::Result<()> {
@@ -132,9 +147,13 @@ impl App {
         let mut failed_step: Option<String> = None;
         for step in installer.steps(&key) {
             let pretty = step.join(" ");
-            println!("$ {} {}", installer.program, pretty);
+            println!("$ {} {}", installer.runner.join(" "), pretty);
             // Ctrl+C stops the install, which may be a long build, but not sb.
-            let status = status_ignoring_sigint(Command::new(&installer.program).args(&step));
+            let status = status_ignoring_sigint(
+                Command::new(&installer.runner[0])
+                    .args(&installer.runner[1..])
+                    .args(&step),
+            );
 
             match &status {
                 Ok(s) => {

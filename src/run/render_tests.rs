@@ -1160,13 +1160,20 @@ fn the_install_dialog_offers_each_package_manager_there_is() {
     let mut app = app_in(dir.path());
     let installer = |manager| Installer {
         manager,
-        program: String::new(),
+        runner: vec![format!("/usr/bin/{}", manager.command())],
         package: "git-delta",
     };
     let brew = "brew install git-delta";
+    let apt = "apt-get install git-delta";
     let cargo = "cargo install --locked git-delta";
     for (managers, shown, keys) in [
-        (vec![Homebrew, Cargo], vec![brew, cargo], vec!['b', 'c']),
+        (
+            vec![Homebrew, Apt, Cargo],
+            vec![brew, apt, cargo],
+            vec!['b', 'a', 'c'],
+        ),
+        (vec![Apt, Cargo], vec![apt, cargo], vec!['a', 'c']),
+        (vec![Apt], vec![apt], vec!['y']),
         (vec![Homebrew], vec![brew], vec!['y']),
         (vec![Cargo], vec![cargo], vec!['y']),
         (vec![], vec!["Homebrew is not installed"], vec!['y']),
@@ -1176,7 +1183,7 @@ fn the_install_dialog_offers_each_package_manager_there_is() {
         app.mode = AppMode::ConfirmIntegrationInstall;
         let (buf, _) = draw(&mut app, SCREEN);
         let screen: String = (0..SCREEN.height).map(|y| row_text(&buf, y)).collect();
-        for command in [brew, cargo] {
+        for command in [brew, apt, cargo] {
             assert_eq!(screen.contains(command), shown.contains(&command));
         }
         assert!(shown.iter().all(|text| screen.contains(text)), "{screen}");

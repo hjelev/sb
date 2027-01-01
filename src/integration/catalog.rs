@@ -279,6 +279,49 @@ pub fn integration_brew_package(key: &str) -> Option<&'static str> {
     brew_package(key, cfg!(target_os = "macos"))
 }
 
+/// The Debian and Ubuntu package that has the tool. Not all releases have all
+/// of them.
+pub fn integration_apt_package(key: &str) -> Option<&'static str> {
+    match key {
+        "7z" => Some("7zip"),
+        "age" => Some("age"),
+        "archivemount" => Some("archivemount"),
+        "asciinema" => Some("asciinema"),
+        "bat" => Some("bat"),
+        "chafa" => Some("chafa"),
+        "curl" => Some("curl"),
+        "delta" => Some("git-delta"),
+        "doxx" => Some("doxx"),
+        "fuse-zip" => Some("fuse-zip"),
+        "fzf" => Some("fzf"),
+        "git" => Some("git"),
+        "glow" => Some("glow"),
+        "hexedit" => Some("hexedit"),
+        "hexyl" => Some("hexyl"),
+        "links" => Some("links"),
+        "pdftotext" => Some("poppler-utils"),
+        "rar" => Some("unrar"),
+        "rclone" => Some("rclone"),
+        "resvg" => Some("resvg"),
+        "rg" => Some("ripgrep"),
+        "sox" => Some("sox"),
+        "sqlite3" => Some("sqlite3"),
+        "sshfs" => Some("sshfs"),
+        "tar" => Some("tar"),
+        "timg" => Some("timg"),
+        "tmux" => Some("tmux"),
+        "vidir" => Some("moreutils"),
+        "wget" => Some("wget"),
+        "wl-copy" => Some("wl-clipboard"),
+        "xclip" => Some("xclip"),
+        "xleak" => Some("xleak"),
+        "xsel" => Some("xsel"),
+        "zellij" => Some("zellij"),
+        "zip" => Some("zip"),
+        _ => None,
+    }
+}
+
 /// The crate on crates.io that has the tool. Crates named `age` and `timg`
 /// exist too, but are a library and another program.
 pub fn integration_crate(key: &str) -> Option<&'static str> {
@@ -389,6 +432,8 @@ mod tests {
             .filter(|spec| integration_crate(spec.key).is_some())
             .collect();
         assert_eq!(with_crate.len(), 13);
+        let apt = |spec: &&IntegrationSpec| integration_apt_package(spec.key).is_some();
+        assert_eq!(integration_catalog().iter().filter(apt).count(), 35);
         // The setup guidance and its dialog count on a Homebrew package.
         for spec in with_crate {
             assert!(brew_package(spec.key, true).is_some(), "{}", spec.key);

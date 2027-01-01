@@ -40,7 +40,13 @@ pub(crate) fn footer_shortcuts(app: &App, width: usize) -> Vec<FooterShortcut> {
         needed <= width
     };
     if app.mode != AppMode::Browsing {
-        let keys = dialog_keys(app).iter().filter_map(|&(key, label)| {
+        let mut keys = app.installer_choices();
+        if keys.is_empty() {
+            keys = dialog_keys(app).to_vec();
+        } else {
+            keys.push(("Esc", "Cancel"));
+        }
+        let keys = keys.into_iter().filter_map(|(key, label)| {
             Some(FooterShortcut {
                 event: ui::panels::footer_key_label_to_event(key)?,
                 key: key.to_string(),
@@ -147,9 +153,6 @@ fn dialog_keys(app: &App) -> &'static [(&'static str, &'static str)] {
         ConfirmDeleteBookmark => &[("y", "Delete"), ("Esc", "Cancel")],
         ConfirmExtract => &[("y", "Extract"), ("Esc", "Cancel")],
         ConfirmDownloadOverwrite => &[("y", "Overwrite"), ("Esc", "Cancel")],
-        ConfirmIntegrationInstall if app.integration.installers.len() > 1 => {
-            &[("b", "Homebrew"), ("c", "Cargo"), ("Esc", "Cancel")]
-        }
         ConfirmIntegrationInstall => &[("y", "Install"), ("Esc", "Cancel")],
         ConfirmQuit => &[
             ("y", "Stop and quit"),

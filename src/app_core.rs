@@ -1,6 +1,5 @@
 //! Core `App` methods (navigation, entries, input, confirm dialogs, bookmarks).
 //! Extracted from main.rs to keep the entry-point file navigable.
-use crate::integration::installer::PackageManager;
 use crate::ui::dialogs::DeleteChoice;
 use crate::*;
 
@@ -931,17 +930,18 @@ impl App {
                 self.confirm_integration_install(None)?;
                 Ok(true)
             }
-            KeyCode::Char(c @ ('b' | 'c')) if self.integration.installers.len() > 1 => {
-                let manager = match c {
-                    'b' => PackageManager::Homebrew,
-                    _ => PackageManager::Cargo,
-                };
-                self.confirm_integration_install(Some(manager))?;
-                Ok(true)
-            }
             KeyCode::Char('n') | KeyCode::Esc => {
                 self.cancel_integration_install_prompt();
                 Ok(false)
+            }
+            KeyCode::Char(c) => {
+                let mut installers = self.integration.installers.iter();
+                let chosen = installers.find(|i| i.manager.key().starts_with(c));
+                let Some(manager) = chosen.map(|i| i.manager) else {
+                    return Ok(false);
+                };
+                self.confirm_integration_install(Some(manager))?;
+                Ok(true)
             }
             _ => Ok(false),
         }

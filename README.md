@@ -45,7 +45,7 @@ A terminal file manager (TUI) written in Rust using `ratatui` + `crossterm`.
 - **AI folder organization** — propose grouping the current folder's files into new or existing subfolders, review the plan, then confirm before anything moves (`Ctrl+O`)
 - **Custom shortcuts** — rebind any of the 44 browsing commands from the built-in Shortcuts panel; changes persist in the config and the help screen and footer pills update to match
 - **Inline path filters** — type `^prefix`, `suffix$`, or `~contains` directly in the path bar to live-filter the listing (`Tab`)
-- **Integration manager with one-key install** — see which optional tools are missing and install them via Homebrew or Cargo without leaving the TUI (`I`)
+- **Integration manager with one-key install** — see which optional tools are missing and install them via Homebrew, apt or Cargo without leaving the TUI (`I`)
 - **Age encryption** — protect or decrypt `.age` files in-place with a single keypress (`p`)
 - **Per-file notes** — attach notes to any file, stored in a hidden `.sb` file per directory (`Ctrl+n`)
 - **tmux-aware splits** — `i` opens a shell + preview pane; `E` opens a shell + editor pane (falls back to `zellij` when tmux isn't installed)
@@ -340,7 +340,7 @@ Required behavior:
 
 Optional integrations (auto-detected, toggle in `I` panel):
 
-- In the Integrations panel, pressing `Enter` on a missing integration asks for confirmation and installs it with Homebrew (macOS and Linux) or, for tools published on crates.io, with Cargo. If both are available, you choose.
+- In the Integrations panel, pressing `Enter` on a missing integration asks for confirmation and installs it with Homebrew (macOS and Linux), apt (Debian, Ubuntu and derivatives; asks for your password through `sudo`) or, for tools published on crates.io, Cargo. If several have the tool, you choose.
 - Cargo can install `asciinema`, `bat`, `csvlens`, `delta`, `doxx`, `hexyl`, `jnv`, `mmdflux`, `resvg`, `rg`, `viu`, `xleak` and `zellij`. It builds them from source, which can take minutes.
 - Press `/` inside the Integrations panel to search/filter the integration list.
 

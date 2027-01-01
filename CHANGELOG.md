@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- The Integrations panel can install tools that are published on crates.io with Cargo. If Homebrew is available too, the install dialog lets you choose
+- The Integrations panel can install tools with apt (on Debian, Ubuntu and derivatives) and, if they are published on crates.io, with Cargo. If several package managers have the tool, the install dialog lets you choose
 
 ### Changed
 - `Ctrl+C` stops an install started from the Integrations panel without closing sb
