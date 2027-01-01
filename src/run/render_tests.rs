@@ -65,7 +65,17 @@ fn row_text(buf: &Buffer, y: u16) -> String {
 
 /// Column and row where `text` starts.
 fn find(buf: &Buffer, text: &str) -> Option<(u16, u16)> {
-    (0..buf.area.height).find_map(|y| {
+    find_below(buf, 0, text)
+}
+
+/// Like [`find`], for the names of files: skips the header, where the path of
+/// the test's folder is. Its random name may contain any short text.
+fn find_entry(buf: &Buffer, name: &str) -> Option<(u16, u16)> {
+    find_below(buf, 2, name)
+}
+
+fn find_below(buf: &Buffer, first_row: u16, text: &str) -> Option<(u16, u16)> {
+    (first_row..buf.area.height).find_map(|y| {
         let row = row_text(buf, y);
         let at = row.find(text)?;
         Some((UnicodeWidthStr::width(&row[..at]) as u16, y))
@@ -199,11 +209,17 @@ fn dragging_the_scrollbar_reaches_both_ends_of_the_list() {
         click(app, (column, first_row));
         mouse(app, MouseEventKind::Drag(MouseButton::Left), column, 23);
         let (bottom, _) = draw(app, SCREEN);
-        assert!(find(&bottom, "f099").is_some(), "the last file is shown");
+        assert!(
+            find_entry(&bottom, "f099").is_some(),
+            "the last file is shown"
+        );
         assert_eq!(bottom[(column, last_row)].symbol(), "┃");
         mouse(app, MouseEventKind::Drag(MouseButton::Left), column, 0);
         let (top, _) = draw(app, SCREEN);
-        assert!(find(&top, "f000").is_some(), "the first file is shown");
+        assert!(
+            find_entry(&top, "f000").is_some(),
+            "the first file is shown"
+        );
         assert_eq!(top[(column, first_row)].symbol(), "┃");
         mouse(app, MouseEventKind::Up(MouseButton::Left), column, 0);
     };
@@ -350,7 +366,7 @@ fn marks_are_visible_in_both_panels_without_colors() {
     app.right.marked_indices.insert(1);
     app.right.selected_index = 2;
     let (buf, _) = draw(&mut app, SCREEN);
-    let row_of = |name: &str| row_text(&buf, find(&buf, name).unwrap().1);
+    let row_of = |name: &str| row_text(&buf, find_entry(&buf, name).unwrap().1);
     assert_eq!(row_of("bb").matches(" * ").count(), 2);
     assert_eq!(row_of("cc").matches(">  ").count(), 1);
     assert_eq!(row_of("aa").matches('*').count(), 0);
@@ -552,7 +568,7 @@ fn ctrl_clicks_mark_single_items() {
     let dir = dir_with(&["a1", "b1", "c1", "d1"]);
     let mut app = app_in(dir.path());
     let (buf, _) = draw(&mut app, SCREEN);
-    let at = |name: &str| find(&buf, name).unwrap();
+    let at = |name: &str| find_entry(&buf, name).unwrap();
     let ctrl = KeyModifiers::CONTROL;
 
     // The cursor starts on the first item, which nobody selected.
@@ -583,7 +599,7 @@ fn shift_clicks_mark_everything_up_to_the_item() {
     let dir = dir_with(&["a1", "b1", "c1", "d1", "e1"]);
     let mut app = app_in(dir.path());
     let (buf, _) = draw(&mut app, SCREEN);
-    let at = |name: &str| find(&buf, name).unwrap();
+    let at = |name: &str| find_entry(&buf, name).unwrap();
     for modifiers in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
         app.left.marked_indices.clear();
         wait_after_click(&mut app);
@@ -614,7 +630,7 @@ fn clicking_the_selected_item_opens_a_menu_of_actions() {
     let dir = dir_with(&["aa.txt", "bb.txt"]);
     let mut app = app_in(dir.path());
     let (buf, _) = draw(&mut app, SCREEN);
-    let at = find(&buf, "bb.txt").unwrap();
+    let at = find_entry(&buf, "bb.txt").unwrap();
     assert_eq!(click(&mut app, at), None);
     assert!(app.mode == AppMode::Browsing, "it only selects");
     assert_eq!(app.left.selected_index, 1);
@@ -663,7 +679,7 @@ fn double_clicks_open_the_item_whether_or_not_it_was_selected() {
     let mut app = app_in(dir.path());
     let (buf, _) = draw(&mut app, SCREEN);
     for name in ["aa.txt", "bb.txt"] {
-        let at = find(&buf, name).unwrap();
+        let at = find_entry(&buf, name).unwrap();
         wait_after_click(&mut app);
         assert_eq!(click(&mut app, at), None);
         draw(&mut app, SCREEN);
@@ -738,12 +754,12 @@ fn shortened_names_say_so_in_every_layout() {
                 let screen = Rect::new(0, 0, width, 24);
                 app.view_mode = ViewMode::Normal;
                 let (buf, _) = draw(&mut app, screen);
-                let row = row_text(&buf, find(&buf, "longlong").unwrap().1);
+                let row = row_text(&buf, find_entry(&buf, "longlong").unwrap().1);
                 assert_eq!(row.matches('…').count(), 1, "{width}: {row}");
 
                 app.view_mode = ViewMode::DualPanel;
                 let (buf, _) = draw(&mut app, screen);
-                let row = row_text(&buf, find(&buf, "long").unwrap().1);
+                let row = row_text(&buf, find_entry(&buf, "long").unwrap().1);
                 assert_eq!(row.matches('…').count(), 2, "{width}: {row}");
             }
         }
@@ -756,9 +772,9 @@ fn the_name_under_the_cursor_takes_the_whole_row_if_it_is_long() {
     let mut app = app_in(dir.path());
     app.left.move_cursor_to(2);
     let (buf, _) = draw(&mut app, Rect::new(0, 0, 180, 24));
-    assert!(find(&buf, &long).is_some());
+    assert!(find_entry(&buf, &long).is_some());
     let (buf, _) = draw(&mut app, SCREEN);
-    let row = row_text(&buf, find(&buf, "long").unwrap().1);
+    let row = row_text(&buf, find_entry(&buf, "long").unwrap().1);
     assert!(row.trim_end().ends_with('…'), "{row}");
 }
 
@@ -774,7 +790,7 @@ fn marked_rows_stand_out_also_under_the_cursor() {
         let spec = *ui::theme::theme_spec(app.active_theme);
         let (buf, _) = draw(&mut app, SCREEN);
         // The cursor is on the first row of both panels.
-        let y = find(&buf, "aa").unwrap().1;
+        let y = find_entry(&buf, "aa").unwrap().1;
         for x in [1, 41] {
             let edges: Vec<&str> = (y..y + 3).map(|y| buf[(x, y)].symbol()).collect();
             assert_eq!(edges, ["▌", "▌", " "], "{theme}");
@@ -916,7 +932,7 @@ fn folders_stay_bold_without_colors() {
     for cursor in [0, 1] {
         app.left.move_cursor_to(cursor);
         let (buf, _) = draw(&mut app, SCREEN);
-        let cell = &buf[find(&buf, "subdir").unwrap()];
+        let cell = &buf[find_entry(&buf, "subdir").unwrap()];
         assert!(cell.modifier.contains(Modifier::BOLD));
         // Any color would end up as a reset of the bold in the terminal.
         assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
@@ -1011,7 +1027,7 @@ fn headers_show_the_sort_order_and_stand_above_their_columns() {
             assert_eq!(line.contains(label), shown, "{width}: {line}");
             assert_eq!(
                 find(&buf, "Name").unwrap(),
-                (find(&buf, "first").unwrap().0, 1)
+                (find_entry(&buf, "first").unwrap().0, 1)
             );
             if width >= 50 {
                 // The files are from today.
