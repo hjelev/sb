@@ -96,21 +96,21 @@ cargo install --path .">copy</button>
         </div>
         <div class="code-block">
           <pre><code>sb() {
-    "$HOME/.cargo/bin/sb" "$@"
+    command sb "$@"
     sb_last_path="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/sb/last_path"
     if [ -f "$sb_last_path" ]
     then
         cd "$(cat "$sb_last_path")"
-        rm -i -f "$sb_last_path"
+        rm -f "$sb_last_path"
     fi
 }</code></pre>
           <button class="copy-btn" data-copy='sb() {
-    "$HOME/.cargo/bin/sb" "$@"
+    command sb "$@"
     sb_last_path="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/sb/last_path"
     if [ -f "$sb_last_path" ]
     then
         cd "$(cat "$sb_last_path")"
-        rm -i -f "$sb_last_path"
+        rm -f "$sb_last_path"
     fi
 }'>copy</button>
         </div>

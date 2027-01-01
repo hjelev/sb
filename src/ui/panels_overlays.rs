@@ -1191,7 +1191,7 @@ pub fn render_plugins_overlay(
             Style::default().fg(spec.text_dim),
         )));
         lines.push(Line::from(Span::styled(
-            " <name>.lua or <name>/main.lua (see README).",
+            " <name>.lua or <name>/main.lua (see docs/plugins.md).",
             Style::default().fg(spec.text_dim),
         )));
     }
