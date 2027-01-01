@@ -251,11 +251,11 @@ body.nav-open { overflow: hidden; }
 .section--tight { padding-top: clamp(2rem, 4vw, 3rem); }
 .section--alt {
   max-width: none;
+  padding-inline: max(var(--gutter), calc((100% - var(--maxw)) / 2 + var(--gutter)));
   background: var(--ink-2);
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
-.section--alt > * { max-width: calc(var(--maxw) - 2 * var(--gutter)); margin-left: auto; margin-right: auto; }
 .section__head { max-width: 640px; margin: 0 0 2.4rem; }
 .section__head h2 { margin-bottom: .7rem; }
 .section__head p { color: var(--muted); margin: 0; }
@@ -411,8 +411,8 @@ kbd {
   background: none; border: 1px solid var(--line); border-radius: 7px;
 }
 .cap--word { font-size: .72rem; }
-.cap:disabled { opacity: .6; }
-.cap.has { color: var(--text); border-color: var(--key-line); cursor: pointer; }
+.cap:disabled { opacity: .45; }
+.cap.has { color: var(--text); border: 2px solid var(--muted); font-weight: 700; cursor: pointer; }
 .cap.re { background: var(--key-bg); border-color: transparent; color: var(--key-fg); font-weight: 700; }
 .cap.has:hover { border-color: var(--cursor); }
 .cap.is-down, .cap[aria-pressed="true"] { background: var(--cursor); border-color: var(--cursor); color: var(--cursor-t); }

@@ -176,7 +176,7 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - mouse double left-click: open clicked entry (same behavior as `Right`)
 - mouse right-click: go to parent / leave mounted view (same behavior as `Left`)
 - `Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End`: navigation
-- `Space`: mark/unmark current entry
+- `Space` / `Insert`: mark/unmark current entry
 - `*`: toggle all marks
 - `c` or `F5`: copy to internal clipboard
 - `Ctrl+c`: copy selected full path(s) to system clipboard
@@ -188,6 +188,7 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `p`: protect/unprotect file with `age` (`.age`)
 - `F2` or `r`: rename (or bulk rename with `vidir` when multiple are marked)
 - `e` or `F4`: open in `$EDITOR` (or `hexedit` for binary if available)
+- `l`: view file in the pager (`less`, or `hexyl` for binary files)
 - `E`: split tmux (or zellij) session with shell on the left and `$EDITOR` on the right (`Ctrl+e` is clipboard edit)
 - `n`: new file or folder (folder starts with `/`)
 - `Ctrl+n`: add/edit note for selected item(s)
@@ -195,6 +196,9 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `Z`: archive create/extract flow
 - `C`: compare marked file vs cursor file with `delta`
 - `G`: Git commit workflow with diff preview, `git status`, commit/push, and optional post-push tag creation
+- `H`: Git log as a graph
+- `Ctrl+g`: run the `git-commit` plugin, if installed
+- `Ctrl+o`: let AI propose how to organize the current folder
 - `o`: open with system GUI opener (`open` on macOS, `xdg-open`/`gio open` elsewhere)
 - `f`: open Search overlay (filename search; uses built-in search if `fzf` is missing)
 - `g`: content search (`rg`, optional `fzf` handoff; falls back to built-in Search content mode when `rg` is missing)
@@ -204,13 +208,17 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `I`: integrations panel
 - `b`: bookmarks panel
 - `T`: themes panel
+- `P`: plugins panel
 - `w`: download a URL into the current folder
 - `Ctrl+z`: drop to interactive shell in current directory
 - `/` (in browsing): quick-filter the current folder listing (not available in dual panel mode)
-- `Tab` (in browsing): edit current path inline; supports `/path/^prefix`, `/path/suffix$`, and `/path/~contains` filters
+- `Tab` (in the full list): edit current path inline; supports `/path/^prefix`, `/path/suffix$`, and `/path/~contains` filters
 - `Tab` / `Shift+Tab` in Help/Search/Bookmarks/Remote Mounts/Sorting/Integrations: cycle tabs forward/backward
 - `s`: toggle folder size calculation in listing (also shows each folder's newest modification time from anywhere inside it)
 - `Ctrl+s`: open sort mode menu
+- `Tab` (in preview mode): switch between the list and the preview; in dual panel mode: switch panels
+- arrows / `PageUp` / `PageDown` / `Home` / `End` (in the focused preview): scroll it; `Shift+Left` / `Shift+Right` scroll it sideways from the list, too
+- `W`: wrap long lines in the preview
 - `<` / `>`: move the border between the panels in the split views
 - `+`: expand selected/marked non-empty folder(s) by one tree level
 - `-`: contract selected/marked folder(s) by one tree level
@@ -219,7 +227,7 @@ The keys below are the defaults — most browsing commands can be rebound from t
 - `0-9`: jump to bookmark (`SB_BOOKMARK_0..9`)
 - `.`: toggle hidden files
 - `~`: jump to home
-- `h`: help overlay
+- `h` / `F1`: help overlay (reopens the panel closed last)
 
 </details>
 

@@ -172,7 +172,7 @@ if (keyq) {
 
   const board = document.getElementById('board');
   board.innerHTML = `
-    <p class="board__says" aria-live="polite">Press a key on your keyboard, or click one here, to see what it does in the file list. Shift and Ctrl show more.</p>
+    <p class="board__says" aria-live="polite">Click a key, or press it on your keyboard, to see what it does in the file list. Shift and Ctrl show more.</p>
     <div class="board__keys" role="group" aria-label="Keyboard, US layout"></div>`;
   const says = board.querySelector('.board__says');
   const caps = board.querySelector('.board__keys');
@@ -232,16 +232,37 @@ if (keyq) {
     );
     draw();
   };
-  // Typing on the real keyboard works as well. Only keys that print a
-  // character: the others, and Ctrl, belong to the browser.
+  // Typing on the real keyboard works as well. Arrows, Space and the like
+  // keep scrolling the page until you use this keyboard: by clicking it or by
+  // pressing a letter. Ctrl and the function keys always belong to the browser.
+  const NAMES = {
+    ' ': 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
+    PageUp: 'PgUp', PageDown: 'PgDn', Escape: 'Esc',
+  };
+  let trying = false;
+  const boardInView = () => {
+    const r = board.getBoundingClientRect();
+    return r.height > 0 && r.bottom > 200 && r.top < innerHeight - 100;
+  };
+  addEventListener('pointerdown', (e) => { trying = board.contains(e.target); });
+  addEventListener('wheel', () => { trying = false; }, { passive: true });
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.key === ' ' || [...e.key].length !== 1) return;
-    if (e.target.closest('input, textarea') || document.body.classList.contains('nav-open')) return;
-    if (!byKey.has(e.key) || !board.getClientRects().length) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || document.body.classList.contains('nav-open')) return;
+    if (e.target.closest('input, textarea') || !boardInView()) return;
+    const printed = e.key !== ' ' && [...e.key].length === 1;
+    // Tab moves the focus, and Enter and Space press what has it.
+    if (e.key === 'Tab') trying = false;
+    if (!trying && (e.key === 'Enter' || e.key === ' ') && e.target.closest('a, button')) return;
+    const name = NAMES[e.key] || e.key;
+    const key = e.shiftKey && !printed ? `Shift+${name}` : name;
+    if (!byKey.has(key)) return;
+    if (printed) trying = true;
     // Firefox opens its quick find with "/".
-    if (e.key === '/') e.preventDefault();
-    layer = LAYOUT.flat().some((cap) => cap[1] === e.key) ? 'Shift' : '';
-    press(e.key);
+    if (e.key === '/' || (trying && !/^F\d/.test(key))) e.preventDefault();
+    layer = key.startsWith('Shift+') || LAYOUT.flat().some((cap) => cap[1] === key) ? 'Shift' : '';
+    // The last clicked key would still look chosen.
+    if (trying) document.activeElement.blur();
+    press(key);
   });
 
   board.hidden = false;
