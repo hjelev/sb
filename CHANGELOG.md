@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.5] - 2027-01-02
+
 ### Added
 - `.deb` packages for Debian, Ubuntu and Raspberry Pi OS (amd64, arm64, armhf) in every release
 - Nix flake: `nix run github:hjelev/sb`
@@ -530,7 +532,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard-driven file manager with no runtime config files
 - CI setup with `cargo-dist`
 
-[Unreleased]: https://github.com/hjelev/sb/compare/v0.15.4...HEAD
+[Unreleased]: https://github.com/hjelev/sb/compare/v0.15.5...HEAD
+[0.15.5]: https://github.com/hjelev/sb/compare/v0.15.4...v0.15.5
 [0.15.4]: https://github.com/hjelev/sb/compare/v0.15.3...v0.15.4
 [0.15.3]: https://github.com/hjelev/sb/compare/v0.15.2...v0.15.3
 [0.15.2]: https://github.com/hjelev/sb/compare/v0.15.1...v0.15.2
