@@ -5,9 +5,7 @@ pub(crate) fn handle_ssh_picker_key(
     key: KeyEvent,
 ) -> io::Result<KeyDispatchOutcome> {
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => {
-            app.mode = AppMode::Browsing;
-        }
+        KeyCode::Esc | KeyCode::Char('q') => app.close_tabbed_overlay(),
         KeyCode::BackTab => app.cycle_panel_tab(false),
         KeyCode::Tab => app.cycle_panel_tab(true),
         KeyCode::Up => {
@@ -65,8 +63,13 @@ pub(crate) fn handle_ssh_picker_key(
                 match entry {
                     entry @ (RemoteEntry::Ssh(_) | RemoteEntry::Rclone { .. }) => {
                         let alias = entry.alias();
+                        let done = if app.is_remote_connecting(&entry) {
+                            "stopped connecting to"
+                        } else {
+                            "unmounted"
+                        };
                         match app.unmount_remote(&entry) {
-                            Ok(()) => app.set_status(format!("unmounted {alias}")),
+                            Ok(()) => app.set_status(format!("{done} {alias}")),
                             Err(e) => app.set_status(format!("unmount failed for {alias}: {e}")),
                         }
                     }

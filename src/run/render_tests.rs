@@ -1213,3 +1213,243 @@ fn dialogs_with_buttons_work_the_same() {
         }
     }
 }
+
+#[test]
+fn search_rows_show_the_file_name_and_the_match() {
+    let dir = dir_with(&[]);
+    let mut app = app_in(dir.path());
+    app.panel_tab = 1;
+    app.mode = AppMode::InternalSearch;
+    let folders = "projects/webapp/src/components/navigation/sidebar/internal/deeply/nested/";
+    let line = format!("{}needle{}", "a ".repeat(100), " b".repeat(100));
+    app.search.results = vec![
+        crate::InternalSearchResult::Filename {
+            rel_path: format!("{folders}main-controller.rs").into(),
+            match_ranges: vec![(folders.len(), folders.len() + 4)],
+        },
+        crate::InternalSearchResult::Content {
+            rel_path: format!("{folders}other-controller.rs").into(),
+            line_number: 12,
+            line_text: line,
+            match_ranges: vec![(200, 206)],
+        },
+    ];
+    for selected in 0..2 {
+        app.search.selected = selected;
+        let (buf, _) = draw(&mut app, SCREEN);
+        for text in ["/nested/", "main-controller.rs", ".rs:12: ", "needle"] {
+            assert!(find(&buf, text).is_some(), "{text}");
+        }
+    }
+}
+
+#[test]
+fn the_footer_of_every_panel_shows_how_to_close_it() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.remote.entries = ssh_hosts(2);
+    app.refresh_integration_rows_cache();
+    for nerd_font in [false, true] {
+        app.nerd_font_active = nerd_font;
+        for (mode, tab) in [
+            (AppMode::InternalSearch, 1),
+            (AppMode::Bookmarks, 2),
+            (AppMode::SshPicker, 3),
+            (AppMode::SortMenu, 4),
+            (AppMode::Themes, 4),
+            (AppMode::Settings, 5),
+            (AppMode::Integrations, 6),
+            (AppMode::Plugins, 6),
+            (AppMode::Shortcuts, 8),
+            (AppMode::Help, 9),
+        ] {
+            app.mode = mode;
+            app.panel_tab = tab;
+            for width in [50, 80, 120] {
+                let (buf, _) = draw(&mut app, Rect::new(0, 0, width, 24));
+                assert!(find(&buf, "close").is_some(), "tab {tab} at {width}");
+                let escape = |zone: &&(KeyEvent, u16, u16, u16)| zone.0.code == KeyCode::Esc;
+                let zone = app.footer_shortcut_zones.iter().find(escape).unwrap();
+                let text: String = (zone.1..zone.2)
+                    .map(|x| buf[(x, zone.3)].symbol())
+                    .collect();
+                assert!(text.contains("Esc") && text.contains("close"), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_failed_mount_is_explained_in_the_picker() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.panel_tab = 3;
+    app.mode = AppMode::SshPicker;
+    for hosts in [3, 40] {
+        app.remote.entries = ssh_hosts(hosts);
+        app.remote.picker_selection = hosts - 1;
+        let reason = "ssh: Could not resolve hostname example.org: \
+            Temporary failure in name resolution";
+        app.remote.failed = Some((app.remote.entries[hosts - 1].clone(), reason.into()));
+        let (buf, _) = draw(&mut app, SCREEN);
+        for text in ["failed", "Could not mount box", "resolution"] {
+            assert!(find(&buf, text).is_some(), "{text}");
+        }
+        // Clicks still hit the rows seen, and none hits the message.
+        let row = format!("box{:02}", hosts - 2);
+        let message = find(&buf, "Could not mount box").unwrap();
+        assert!(click(&mut app, message).is_none());
+        assert!(click(&mut app, find(&buf, &row).unwrap()).is_some());
+        assert_eq!(app.remote.picker_selection, hosts - 2);
+    }
+    app.close_tabbed_overlay();
+    assert!(app.remote.failed.is_none() && app.mode == AppMode::Browsing);
+}
+
+#[test]
+fn clicks_in_search_hit_the_result_seen_whatever_is_above_it() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.panel_tab = 1;
+    app.mode = AppMode::InternalSearch;
+    app.search.results = (0..60)
+        .map(|i| crate::InternalSearchResult::Content {
+            rel_path: format!("hit{i:02}").into(),
+            line_number: 1,
+            line_text: "text".into(),
+            match_ranges: vec![(0, 4)],
+        })
+        .collect();
+    app.search.scope = crate::InternalSearchScope::Content;
+    for (truncated, note, menu) in [
+        (false, None, false),
+        (true, None, false),
+        (true, Some("Incomplete: only the first 60 matches"), false),
+        (false, None, true),
+    ] {
+        app.search.candidates_truncated = truncated;
+        app.search.content_limit_note = note.map(str::to_string);
+        app.search.limits_menu_open = menu;
+        app.search.selected = 40;
+        let (buf, _) = draw(&mut app, SCREEN);
+        assert!(find(&buf, "41 of 60").is_some());
+        // The selected result is in view, just above the footer.
+        let at = find(&buf, "hit40").unwrap();
+        assert!(click(&mut app, (at.0, at.1 - 2)).is_some());
+        assert_eq!(app.search.selected, 38);
+    }
+}
+
+#[test]
+fn an_empty_search_says_why() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.panel_tab = 1;
+    app.mode = AppMode::InternalSearch;
+    app.search.candidates_pending = true;
+    let shows = |app: &mut App, text: &str| {
+        let (buf, _) = draw(app, SCREEN);
+        assert!(find(&buf, text).is_some(), "{text}");
+        assert_eq!(find(&buf, "No matches").is_some(), text == "No matches");
+    };
+    shows(&mut app, "Looking for files");
+    shows(&mut app, "file name or /regex/");
+    app.search.candidates_pending = false;
+    shows(&mut app, "There are no files here");
+    app.search.candidates = vec!["a".into()];
+    app.input_buffer = "re:(".into();
+    app.refresh_internal_search_results();
+    shows(&mut app, "not a valid regular expression");
+    app.input_buffer = "zzz".into();
+    app.refresh_internal_search_results();
+    shows(&mut app, "No matches");
+    app.input_buffer.clear();
+    app.toggle_internal_search_scope();
+    shows(&mut app, "Type the text to look for");
+}
+
+#[test]
+fn the_remotes_footer_fits_the_selected_row() {
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.panel_tab = 3;
+    app.mode = AppMode::SshPicker;
+    let long = "production-database-replica-eu-west";
+    app.remote.entries = ssh_hosts(1);
+    app.remote.entries.extend([
+        RemoteEntry::Rclone {
+            name: long.into(),
+            rtype: "drive".into(),
+        },
+        RemoteEntry::ArchiveMount {
+            archive_name: "a.zip".into(),
+            mount_path: "/tmp/a".into(),
+        },
+        RemoteEntry::LocalMount {
+            name: "usb".into(),
+            mount_path: "/media/usb".into(),
+            source: "media".into(),
+        },
+    ]);
+    for (row, keys) in [
+        "Enter mount  s ssh shell",
+        "Enter mount",
+        "Enter open  u unmount",
+        "Enter open",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.remote.picker_selection = row;
+        let (buf, _) = draw(&mut app, Rect::new(0, 0, 100, 24));
+        assert!(find(&buf, long).is_some(), "there is room for the name");
+        let footer = row_text(&buf, find(&buf, "Esc close").unwrap().1);
+        assert!(footer.contains(&format!("{keys}  ")), "{footer}");
+        for other in ["ssh shell", "unmount"] {
+            assert_eq!(footer.contains(other), keys.contains(other), "{footer}");
+        }
+    }
+}
+
+#[test]
+fn the_plugins_panel_names_its_columns_and_marks_failures() {
+    use crate::ui::panels::{OverlayChrome, PluginRow, render_plugins_overlay};
+    let row = |i: usize| PluginRow {
+        name: format!("plugin{i:02}"),
+        key: (i == 1).then(|| "Ctrl+Y".to_string()),
+        state: if i == 30 { "error" } else { "active" },
+        detail: "detail".into(),
+    };
+    let rows: Vec<PluginRow> = (0..40).map(row).collect();
+    let show = |selected: usize| {
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        let chrome = OverlayChrome {
+            anchor: Rect::new(0, 0, 60, 20),
+            panel_tab: 6,
+            theme_id: ui::theme::theme_by_name("nord"),
+            nerd_font: false,
+        };
+        terminal
+            .draw(|f| render_plugins_overlay(f, chrome, &rows, selected, false, &mut Vec::new()))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    };
+    let buf = show(1);
+    let (key, state) = (find(&buf, "Key").unwrap(), find(&buf, "State").unwrap());
+    assert_eq!(
+        find(&buf, "Plugin").unwrap().0,
+        find(&buf, "plugin01").unwrap().0
+    );
+    assert_eq!(find(&buf, "Ctrl+Y").unwrap(), (key.0, key.1 + 2));
+    assert_eq!(buf[(state.0, state.1 + 1)].symbol(), "o");
+
+    // The headers stay while the list scrolls, and a failure stands out.
+    let buf = show(30);
+    assert!(find(&buf, "State").is_some());
+    let (name, error) = (
+        find(&buf, "plugin30").unwrap(),
+        find(&buf, "error").unwrap(),
+    );
+    assert_eq!(buf[error].bg, buf[name].bg);
+    assert_ne!(buf[error].fg, buf[name].fg);
+}

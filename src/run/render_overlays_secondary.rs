@@ -1,6 +1,11 @@
 //! Secondary overlay renderers (internal search, db preview, new entry, ssh picker).
 //! Split from render_overlays.rs; the `render_overlays` dispatcher there calls these.
 use super::*;
+use crate::ui::palette::ensure_contrast;
+use crate::util::format::{
+    excerpt_around_match, project_ranges, truncate_display_width, truncate_path_start,
+    truncate_path_start_with_ranges,
+};
 
 pub(crate) fn render_internal_search_overlay(
     f: &mut Frame,
@@ -98,7 +103,15 @@ pub(crate) fn render_internal_search_overlay(
             query_icon_prefix,
             Style::default().fg(active_theme.accent_primary),
         ),
-        Span::styled(visible_query, Style::default().fg(active_theme.key_label)),
+        if app.input_buffer.is_empty() {
+            let hint = match app.search.scope {
+                InternalSearchScope::Filename => "file name or /regex/",
+                InternalSearchScope::Content => "text or /regex/",
+            };
+            Span::styled(hint, Style::default().fg(active_theme.text_dim))
+        } else {
+            Span::styled(visible_query, Style::default().fg(active_theme.key_label))
+        },
     ]);
     f.render_widget(Paragraph::new(query_line), query_input_area);
     f.render_widget(
@@ -107,85 +120,7 @@ pub(crate) fn render_internal_search_overlay(
         query_mode_area,
     );
 
-    let mut lines: Vec<Line> = Vec::new();
-
-    if app.search.candidates_pending {
-        lines.push(Line::from(Span::styled(
-            "Indexing files asynchronously...",
-            Style::default().fg(active_theme.overlay_section),
-        )));
-    } else if app.search.candidates_truncated {
-        lines.push(Line::from(Span::styled(
-            "Indexed first 20000 files (refine query to narrow results)",
-            Style::default().fg(active_theme.text_dim),
-        )));
-    }
-
-    if app.search.scope == InternalSearchScope::Content {
-        let limits = app.search.content_limits;
-        lines.push(Line::from(Span::styled(
-            format!(
-                " Limits: files={}  hits={}  max-file={}",
-                limits.max_files,
-                limits.max_hits,
-                App::format_size(limits.max_file_bytes as u64)
-            ),
-            Style::default().fg(active_theme.text_dim),
-        )));
-
-        if app.search.limits_menu_open {
-            let selected_style = Style::default()
-                .fg(active_theme.key_label)
-                .add_modifier(Modifier::BOLD);
-            let normal_style = Style::default().fg(active_theme.text_dim);
-            let item_line = |idx: usize, label: &str, value: String| {
-                let marker = if idx == app.search.limits_selected {
-                    ">"
-                } else {
-                    " "
-                };
-                let style = if idx == app.search.limits_selected {
-                    selected_style
-                } else {
-                    normal_style
-                };
-                Line::from(Span::styled(
-                    format!("{} {}: {}", marker, label, value),
-                    style,
-                ))
-            };
-            lines.push(item_line(0, "Max files", limits.max_files.to_string()));
-            lines.push(item_line(1, "Max hits", limits.max_hits.to_string()));
-            lines.push(item_line(
-                2,
-                "Max file size",
-                App::format_size(limits.max_file_bytes as u64),
-            ));
-            lines.push(Line::from(Span::styled(
-                    "Editor: Up/Down select  Left/Right or +/- adjust  Shift=10x  r reset  Ctrl+L close",
-                    Style::default().fg(active_theme.text_dim),
-                )));
-        } else {
-            lines.push(Line::from(Span::styled(
-                " Ctrl+L open limits editor",
-                Style::default().fg(active_theme.text_dim),
-            )));
-        }
-
-        if app.search.content_pending {
-            lines.push(Line::from(Span::styled(
-                " Scanning content asynchronously...",
-                Style::default().fg(active_theme.overlay_section),
-            )));
-        }
-        if let Some(note) = &app.search.content_limit_note {
-            lines.push(Line::from(Span::styled(
-                note.clone(),
-                Style::default().fg(active_theme.text_dim),
-            )));
-        }
-    }
-
+    let mut lines = app.internal_search_header_lines(body_area.width as usize);
     let selected = app.search.selected;
     let body_content_w = body_area.width as usize;
     let visible_rows = body_area.height as usize;
@@ -201,18 +136,17 @@ pub(crate) fn render_internal_search_overlay(
     let search_scroll_offset = offset.min(search_max_scroll);
     let can_draw_search_scrollbar = body_area.width > 2 && search_total_rows > max_rows;
 
-    if let Some(err) = &app.search.regex_error {
-        lines.push(Line::from(Span::styled(
-            format!("Regex error: {}", err),
-            Style::default().fg(active_theme.error),
-        )));
-    }
-
     if app.search.results.is_empty() {
+        let (text, is_error) = app.internal_search_empty_text();
+        let color = if is_error {
+            active_theme.error
+        } else {
+            active_theme.text_dim
+        };
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            " No matches",
-            Style::default().fg(active_theme.error),
+            format!(" {text}"),
+            Style::default().fg(color),
         )));
     } else {
         for (display_idx, result_idx) in app
@@ -224,7 +158,8 @@ pub(crate) fn render_internal_search_overlay(
             .enumerate()
         {
             let absolute_idx = offset + display_idx;
-            let is_selected = absolute_idx == selected;
+            // While the limits are edited, the cursor is there.
+            let is_selected = absolute_idx == selected && !app.search.limits_menu_open;
             let row_inner_w = body_content_w.saturating_sub(2);
             let (left_cap, right_cap) =
                 ui::panels::selector_edge_spans(is_selected, &active_theme, app.nerd_font_active);
@@ -286,77 +221,68 @@ pub(crate) fn render_internal_search_overlay(
                 None
             };
 
+            let icon_w = icon_span.as_ref().map_or(0, Span::width);
+            let room = row_inner_w.saturating_sub(icon_w);
+            let path = rel_path_for_icon.to_string_lossy();
+            let base_start = path.rfind('/').map_or(0, |idx| idx + 1);
+            let (dir_part, base_part) = path.split_at(base_start);
+            let dir_w = UnicodeWidthStr::width(dir_part);
             match result_idx {
-                InternalSearchResult::Filename {
-                    rel_path,
-                    match_ranges,
-                } => {
-                    let rel_str = rel_path.to_string_lossy().into_owned();
-                    let basename_start = rel_str.rfind('/').map(|idx| idx + 1).unwrap_or(0);
-                    let (dir_part, base_part) = rel_str.split_at(basename_start);
-
-                    let project_ranges = |start: usize, end: usize| -> Vec<(usize, usize)> {
-                        match_ranges
-                            .iter()
-                            .filter_map(|(rs, re)| {
-                                let overlap_start = (*rs).max(start);
-                                let overlap_end = (*re).min(end);
-                                if overlap_start < overlap_end {
-                                    Some((overlap_start - start, overlap_end - start))
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect()
-                    };
-
-                    if !dir_part.is_empty() {
-                        let dir_ranges = project_ranges(0, basename_start);
+                InternalSearchResult::Filename { match_ranges, .. } => {
+                    // The name matters most, but some of the folder stays.
+                    let base_room = room - dir_w.min(room / 4);
+                    let (base, base_ranges) = excerpt_around_match(
+                        base_part,
+                        &project_ranges(match_ranges, base_start, path.len(), 0),
+                        base_room,
+                    );
+                    let (dir, dir_ranges) = truncate_path_start_with_ranges(
+                        dir_part,
+                        &project_ranges(match_ranges, 0, base_start, 0),
+                        room.saturating_sub(UnicodeWidthStr::width(base.as_str())),
+                    );
+                    if !dir.is_empty() {
                         spans.extend(App::search_spans_with_ranges(
-                            dir_part,
+                            &dir,
                             &dir_ranges,
                             base_style,
                             match_style,
                         ));
                     }
-
-                    if let Some(icon) = icon_span.clone() {
-                        spans.push(icon);
-                    }
-
-                    let base_ranges = project_ranges(basename_start, rel_str.len());
+                    spans.extend(icon_span);
                     spans.extend(App::search_spans_with_ranges(
-                        base_part,
+                        &base,
                         &base_ranges,
                         base_style,
                         match_style,
                     ));
                 }
                 InternalSearchResult::Content {
-                    rel_path,
                     line_number,
                     line_text,
                     match_ranges,
+                    ..
                 } => {
-                    let path_text = rel_path.display().to_string();
-                    let basename_start = path_text.rfind('/').map(|idx| idx + 1).unwrap_or(0);
-                    let (dir_part, base_part) = path_text.split_at(basename_start);
-                    if !dir_part.is_empty() {
-                        spans.push(Span::styled(
-                            dir_part.to_string(),
-                            base_style.fg(active_theme.accent_primary),
-                        ));
+                    // At least half of the row is for the text found.
+                    let place = format!(":{line_number}: ");
+                    let place_w = UnicodeWidthStr::width(place.as_str());
+                    let path_room = (room / 2).saturating_sub(place_w);
+                    let base = truncate_display_width(base_part, path_room);
+                    let base_w = UnicodeWidthStr::width(base.as_str());
+                    let dir = truncate_path_start(dir_part, path_room.saturating_sub(base_w));
+                    let path_style = base_style.fg(active_theme.accent_primary);
+                    let text_room = room
+                        .saturating_sub(UnicodeWidthStr::width(dir.as_str()) + base_w + place_w);
+                    let (text, text_ranges) =
+                        excerpt_around_match(line_text, match_ranges, text_room);
+                    if !dir.is_empty() {
+                        spans.push(Span::styled(dir, path_style));
                     }
-                    if let Some(icon) = icon_span {
-                        spans.push(icon);
-                    }
-                    spans.push(Span::styled(
-                        format!("{}:{}: ", base_part, line_number),
-                        base_style.fg(active_theme.accent_primary),
-                    ));
+                    spans.extend(icon_span);
+                    spans.push(Span::styled(format!("{base}{place}"), path_style));
                     spans.extend(App::search_spans_with_ranges(
-                        line_text,
-                        match_ranges,
+                        &text,
+                        &text_ranges,
                         base_style,
                         match_style,
                     ));
@@ -392,31 +318,54 @@ pub(crate) fn render_internal_search_overlay(
             search_total_rows,
             max_rows,
             search_scroll_offset,
-            active_theme.divider,
+            active_theme.accent_primary,
             active_theme.divider,
         );
     }
-    let search_footer_entries: &[(&'static str, &'static str)] = &[
-        ("↑↓", "navigate"),
-        ("Enter", "open"),
-        ("Ctrl+T", "toggle scope"),
-        ("Regex", "re:pattern or /pattern/i"),
-        ("Tab", "switch tabs"),
-    ];
-    f.render_widget(
-        Paragraph::new(ui::panels::shortcut_footer_lines(
-            search_footer_entries,
-            app.active_theme,
-            app.nerd_font_active,
-        )),
+    let search_footer_entries: &[(&'static str, &'static str)] = if app.search.limits_menu_open {
+        &[
+            ("↑↓", "select"),
+            ("←→", "change"),
+            ("Shift+←→", "by 10x"),
+            ("r", "reset"),
+            ("Esc", "done"),
+        ]
+    } else if app.search.scope == InternalSearchScope::Content {
+        &[
+            ("↑↓", "navigate"),
+            ("Enter", "go to file"),
+            ("Ctrl+T", "names"),
+            ("Ctrl+L", "limit"),
+            ("Tab", "switch tabs"),
+            ("Esc", "close"),
+        ]
+    } else {
+        &[
+            ("↑↓", "navigate"),
+            ("Enter", "go to file"),
+            ("Ctrl+T", "content"),
+            ("Tab", "switch tabs"),
+            ("Esc", "close"),
+        ]
+    };
+    ui::panels::render_shortcut_footer(
+        f,
         footer_area,
+        search_footer_entries,
+        app.active_theme,
+        app.nerd_font_active,
+        &mut app.footer_shortcut_zones,
     );
-    app.footer_shortcut_zones
-        .extend(ui::panels::footer_shortcut_zones(
-            search_footer_entries,
-            footer_area,
-            app.nerd_font_active,
-        ));
+
+    // In the blank line above the shortcuts.
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            format!("{} ", app.internal_search_position()),
+            Style::default().fg(active_theme.text_dim),
+        ))
+        .alignment(Alignment::Right),
+        Rect::new(footer_area.x, footer_area.y, footer_area.width, 1).intersection(footer_area),
+    );
 
     let cursor_x = query_input_area.x + query_prefix_w + query_cursor_col;
     let cursor_y = query_input_area.y;
@@ -637,6 +586,30 @@ pub(crate) fn render_new_entry_overlay(f: &mut Frame, app: &mut App, ctx: &Rende
     ));
 }
 
+/// What kind of remote `entry` is, and where it leads.
+fn remote_details(entry: &RemoteEntry) -> (&'static str, String) {
+    match entry {
+        RemoteEntry::Ssh(h) => {
+            let user_at_host = match &h.user {
+                Some(u) => format!("{}@{}", u, h.hostname),
+                None => h.hostname.clone(),
+            };
+            let port_str = h.port.map(|p| format!(":{}", p)).unwrap_or_default();
+            ("ssh", format!("{}{}", user_at_host, port_str))
+        }
+        RemoteEntry::Rclone { rtype, .. } => ("rclone", rtype.clone()),
+        RemoteEntry::ArchiveMount { mount_path, .. } => {
+            ("zip", mount_path.to_string_lossy().into_owned())
+        }
+        RemoteEntry::LocalMount {
+            mount_path, source, ..
+        } => (
+            "mount",
+            format!("{}: {}", source, mount_path.to_string_lossy()),
+        ),
+    }
+}
+
 pub(crate) fn render_ssh_picker_overlay(
     f: &mut Frame,
     app: &mut App,
@@ -647,17 +620,15 @@ pub(crate) fn render_ssh_picker_overlay(
     let ssh_popup_w = tab_overlay_anchor.width;
     let ssh_content_w = ssh_popup_w.saturating_sub(2) as usize;
     let ssh_row_inner_w = ssh_content_w.saturating_sub(2);
-    let content_w = ssh_popup_w.saturating_sub(4) as usize;
     let type_w = 6usize;
-    let mounted_w = 10usize;
-    let available_for_alias_and_detail = content_w.saturating_sub(type_w + mounted_w + 3);
-    let alias_w = if available_for_alias_and_detail >= 12 {
-        available_for_alias_and_detail.min(22)
-    } else {
-        available_for_alias_and_detail
-    };
-    let detail_w = available_for_alias_and_detail.saturating_sub(alias_w);
-    let trunc = truncate_with_ellipsis;
+    let details: Vec<(&str, String)> = app.remote.entries.iter().map(remote_details).collect();
+    let widest = |widths: &mut dyn Iterator<Item = usize>| widths.max().unwrap_or(0);
+    let names = &mut app.remote.entries.iter().map(|e| e.alias().width());
+    // A space before each column and room for the "mounted" mark. Names get what
+    // they need, but leave a third for the details if those need it.
+    let room = ssh_row_inner_w.saturating_sub(type_w + 3 + 11);
+    let detail_need = widest(&mut details.iter().map(|(_, detail)| detail.width()));
+    let alias_w = widest(names).min(room - detail_need.min(room / 3));
 
     let mut lines: Vec<Line> = vec![Line::from("")];
     if app.remote.entries.is_empty() {
@@ -673,47 +644,28 @@ pub(crate) fn render_ssh_picker_overlay(
             )
         }));
     } else {
-        for (i, entry) in app.remote.entries.iter().enumerate() {
+        for (i, (entry, (type_tag, detail))) in app.remote.entries.iter().zip(details).enumerate() {
             let is_selected = i == app.remote.picker_selection;
-            let is_mounted = match entry {
-                RemoteEntry::ArchiveMount { .. } | RemoteEntry::LocalMount { .. } => true,
-                _ => app.remote.ssh_mounts.iter().any(|m| m.is_of(entry)),
-            };
-            let mount_tag = if is_mounted { "  \u{25cf} mounted" } else { "" };
-            let (type_tag, detail) = match entry {
-                RemoteEntry::Ssh(h) => {
-                    let user_at_host = match &h.user {
-                        Some(u) => format!("{}@{}", u, h.hostname),
-                        None => h.hostname.clone(),
-                    };
-                    let port_str = h.port.map(|p| format!(":{}", p)).unwrap_or_default();
-                    ("ssh", format!("{}{}", user_at_host, port_str))
-                }
-                RemoteEntry::Rclone { rtype, .. } => ("rclone", rtype.clone()),
-                RemoteEntry::ArchiveMount { mount_path, .. } => {
-                    ("zip", mount_path.to_string_lossy().into_owned())
-                }
-                RemoteEntry::LocalMount {
-                    mount_path, source, ..
-                } => (
-                    "mount",
-                    format!("{}: {}", source, mount_path.to_string_lossy()),
-                ),
+            let is_mounted = app.is_remote_mounted(entry);
+            let is_connecting = app.is_remote_connecting(entry);
+            let has_failed = app.remote.has_failed(entry);
+            let mount_tag = if is_mounted {
+                "  \u{25cf} mounted"
+            } else if is_connecting {
+                "  connecting…"
+            } else if has_failed {
+                "  \u{d7} failed"
+            } else {
+                ""
             };
             let type_col = format!("{:<width$}", type_tag, width = type_w);
-            let alias_col = format!("{:<width$}", trunc(entry.alias(), alias_w), width = alias_w);
-            let detail_col = trunc(&detail, detail_w);
-            let label = format!(" {} {} {}{}", type_col, alias_col, detail_col, mount_tag);
-            let label = if is_selected {
-                let used_w = UnicodeWidthStr::width(label.as_str());
-                if ssh_row_inner_w > used_w {
-                    format!("{}{}", label, " ".repeat(ssh_row_inner_w - used_w))
-                } else {
-                    label
-                }
-            } else {
-                label
-            };
+            let alias = truncate_display_width(entry.alias(), alias_w);
+            let alias_pad = alias_w.saturating_sub(UnicodeWidthStr::width(alias.as_str()));
+            let alias_col = format!("{alias}{}", " ".repeat(alias_pad));
+            // Three spaces between the columns, then the tag.
+            let taken = type_w + alias_w + 3 + UnicodeWidthStr::width(mount_tag);
+            let detail_col = truncate_display_width(&detail, ssh_row_inner_w.saturating_sub(taken));
+            let label = format!(" {type_col} {alias_col} {detail_col}");
             let style = if is_selected {
                 Style::default()
                     .fg(active_theme.selection_fg())
@@ -721,20 +673,31 @@ pub(crate) fn render_ssh_picker_overlay(
                     .add_modifier(Modifier::BOLD)
             } else if is_mounted {
                 Style::default().fg(active_theme.success)
+            } else if has_failed {
+                Style::default().fg(active_theme.error)
             } else {
                 Style::default().fg(active_theme.text_normal)
             };
             let (left_cap, right_cap) =
                 ui::panels::selector_edge_spans(is_selected, &active_theme, app.nerd_font_active);
+            let tag_style = match (is_selected, has_failed) {
+                (true, true) => style.fg(ensure_contrast(
+                    active_theme.error,
+                    active_theme.bg_selected,
+                )),
+                _ => style,
+            };
+            let used_w = label.width() + mount_tag.width();
             lines.push(Line::from(vec![
                 left_cap,
                 Span::styled(label, style),
+                Span::styled(mount_tag, tag_style),
+                Span::styled(" ".repeat(ssh_row_inner_w.saturating_sub(used_w)), style),
                 right_cap,
             ]));
         }
     }
-    let layout =
-        ui::panels::ssh_picker_layout(tab_overlay_anchor, lines.len(), app.remote.picker_selection);
+    let (layout, note) = app.remote_picker_layout(tab_overlay_anchor);
     let ssh_area = layout.area;
     f.render_widget(Clear, ssh_area);
     let ssh_block = Block::default()
@@ -777,26 +740,20 @@ pub(crate) fn render_ssh_picker_overlay(
             active_theme.divider,
         );
     }
-    let ssh_footer_entries: &[(&'static str, &'static str)] = &[
-        ("↑↓", "navigate"),
-        ("Enter/→", "open or mount"),
-        ("s", "ssh shell"),
-        ("u/Delete", "unmount"),
-        ("Tab", "switch tabs"),
-        ("Esc", "close"),
-    ];
-    f.render_widget(
-        Paragraph::new(ui::panels::shortcut_footer_lines(
-            ssh_footer_entries,
-            app.active_theme,
-            app.nerd_font_active,
-        )),
+    let note_lines = std::iter::once(Line::from("")).chain(note.into_iter().map(|line| {
+        Line::from(Span::styled(
+            format!(" {line}"),
+            Style::default().fg(active_theme.error),
+        ))
+    }));
+    f.render_widget(Paragraph::new(note_lines.collect::<Vec<_>>()), layout.note);
+    let ssh_footer_entries = app.remote_picker_keys();
+    ui::panels::render_shortcut_footer(
+        f,
         layout.footer,
+        &ssh_footer_entries,
+        app.active_theme,
+        app.nerd_font_active,
+        &mut app.footer_shortcut_zones,
     );
-    app.footer_shortcut_zones
-        .extend(ui::panels::footer_shortcut_zones(
-            ssh_footer_entries,
-            layout.footer,
-            app.nerd_font_active,
-        ));
 }

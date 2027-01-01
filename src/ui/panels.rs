@@ -427,15 +427,58 @@ pub fn shortcut_footer_line(
     Line::from(spans)
 }
 
-pub fn shortcut_footer_lines(
+/// Space between two shortcuts of a panel's footer.
+const FOOTER_GAP: usize = 2;
+
+/// The shortcuts that fit into `width` columns, in the given order. Those that
+/// work in every panel give way first, except Esc, which always stays.
+fn fit_footer_entries(
+    entries: &[(&'static str, &'static str)],
+    width: usize,
+    nerd_font: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let rank = |key: &str| match key {
+        "Esc" => 0,
+        "Tab" => 2,
+        "↑↓" => 3,
+        _ => 1,
+    };
+    let mut by_rank: Vec<usize> = (0..entries.len()).collect();
+    by_rank.sort_by_key(|&i| rank(entries[i].0));
+    // A leading space; the first shortcut has no gap before it.
+    let mut room = (width + FOOTER_GAP).saturating_sub(1);
+    let mut kept: Vec<usize> = Vec::new();
+    for i in by_rank {
+        let (key, label) = entries[i];
+        let needed = FOOTER_GAP + shortcut_width(key, label, nerd_font);
+        if needed <= room {
+            room -= needed;
+            kept.push(i);
+        }
+    }
+    kept.sort_unstable();
+    kept.into_iter().map(|i| entries[i]).collect()
+}
+
+/// Draw the shortcuts of a panel into its two-line footer, as far as they fit,
+/// and note where they can be clicked.
+pub fn render_shortcut_footer(
+    f: &mut Frame,
+    area: Rect,
     entries: &[(&'static str, &'static str)],
     theme_id: ThemeId,
     nerd_font: bool,
-) -> Vec<Line<'static>> {
-    vec![
-        Line::from(""),
-        shortcut_footer_line(entries, theme_id, nerd_font),
-    ]
+    zones: &mut Vec<(KeyEvent, u16, u16, u16)>,
+) {
+    let entries = fit_footer_entries(entries, area.width as usize, nerd_font);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(""),
+            shortcut_footer_line(&entries, theme_id, nerd_font),
+        ]),
+        area,
+    );
+    zones.extend(footer_shortcut_zones(&entries, area, nerd_font));
 }
 
 /// Map a footer key label (as shown in the pill) to the key event a click
@@ -483,7 +526,7 @@ pub(crate) fn footer_key_label_to_event(label: &str) -> Option<KeyEvent> {
 }
 
 /// Compute clickable hit-zones for a shortcut footer produced by
-/// [`shortcut_footer_lines`] when rendered into `footer_area`. The layout
+/// [`render_shortcut_footer`] when rendered into `footer_area`. The layout
 /// mirrors [`shortcut_footer_line`]: a blank first row, then a leading space
 /// followed by pills separated by two spaces. Each returned tuple is
 /// `(event, x_start, x_end_exclusive, y)` in terminal cells.

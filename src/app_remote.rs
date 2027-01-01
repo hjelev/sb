@@ -13,9 +13,12 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use ratatui::layout::Rect;
+
 use crate::ui;
 use crate::util::background::{drain_channel, pump_once, spawn_worker};
 use crate::util::command::{CommandBuilder, detach_from_tty, first_message_line};
+use crate::util::format::wrap_words;
 use crate::util::tui::{self, ResumeMode};
 use crate::{
     App, AppMode, PathFilterMode, RemoteEntry, RemoteMountError, RemoteMountJob, RemoteMountMsg,
@@ -364,22 +367,7 @@ impl App {
             return;
         };
         self.remote.rclone = remotes;
-        // Rows may shift: keep the same one selected.
-        let selected = self
-            .remote
-            .entries
-            .get(self.remote.picker_selection)
-            .map(|e| (std::mem::discriminant(e), e.alias().to_string()));
         self.collect_remote_entries();
-        if let Some((kind, alias)) = selected
-            && let Some(row) = self
-                .remote
-                .entries
-                .iter()
-                .position(|e| std::mem::discriminant(e) == kind && e.alias() == alias)
-        {
-            self.remote.picker_selection = row;
-        }
     }
 
     fn collect_remote_entries(&mut self) {
@@ -401,6 +389,17 @@ impl App {
                 }),
         );
         entries.extend(App::parse_local_mount_dirs());
+        // What is in use comes first, else in the order of the config files.
+        entries.sort_by_key(|entry| !self.is_remote_mounted(entry));
+        // Rows may shift: keep the same one selected.
+        let same = |a: &RemoteEntry, b: &RemoteEntry| {
+            std::mem::discriminant(a) == std::mem::discriminant(b) && a.alias() == b.alias()
+        };
+        if let Some(selected) = self.remote.entries.get(self.remote.picker_selection)
+            && let Some(row) = entries.iter().position(|e| same(e, selected))
+        {
+            self.remote.picker_selection = row;
+        }
         self.remote.entries = entries;
         if self.remote.entries.is_empty() {
             self.remote.picker_selection = 0;
@@ -460,28 +459,101 @@ impl App {
         Self::path_with_filter_suffix(base, self.path_filter_suffix_text())
     }
 
+    /// Whether the files of `entry` can be reached right now.
+    pub(crate) fn is_remote_mounted(&self, entry: &RemoteEntry) -> bool {
+        match entry {
+            RemoteEntry::ArchiveMount { .. } | RemoteEntry::LocalMount { .. } => true,
+            _ => self.remote.ssh_mounts.iter().any(|m| m.is_of(entry)),
+        }
+    }
+
+    pub(crate) fn is_remote_connecting(&self, entry: &RemoteEntry) -> bool {
+        (self.remote.job.as_ref()).is_some_and(|job| job.mount.is_of(entry))
+    }
+
+    /// The shortcuts of the picker: those that work on the selected row.
+    pub(crate) fn remote_picker_keys(&self) -> Vec<(&'static str, &'static str)> {
+        let mut keys = vec![("↑↓", "navigate")];
+        if let Some(entry) = self.remote.entries.get(self.remote.picker_selection) {
+            let mounted = self.is_remote_mounted(entry);
+            let connecting = self.is_remote_connecting(entry);
+            if !connecting {
+                keys.push(("Enter", if mounted { "open" } else { "mount" }));
+            }
+            if matches!(entry, RemoteEntry::Ssh(_)) {
+                keys.push(("s", "ssh shell"));
+            }
+            if connecting {
+                keys.push(("u", "cancel"));
+            } else if mounted && !matches!(entry, RemoteEntry::LocalMount { .. }) {
+                keys.push(("u", "unmount"));
+            }
+        }
+        keys.extend([("Tab", "switch tabs"), ("Esc", "close")]);
+        keys
+    }
+
+    /// How the picker is laid out below `anchor`, and the lines of the message
+    /// about a remote that could not be mounted.
+    pub(crate) fn remote_picker_layout(
+        &self,
+        anchor: Rect,
+    ) -> (ui::panels::ListLayout, Vec<String>) {
+        let note = self
+            .remote
+            .failed
+            .as_ref()
+            .map_or(Vec::new(), |(entry, e)| {
+                wrap_words(
+                    &format!("Could not mount {}: {e}", entry.alias()),
+                    anchor.width.saturating_sub(4) as usize,
+                    4,
+                )
+            });
+        let note_height = if note.is_empty() { 0 } else { 1 + note.len() };
+        let layout = ui::panels::ssh_picker_layout(
+            anchor,
+            1 + self.remote.entries.len().max(1),
+            self.remote.picker_selection,
+            note_height,
+        );
+        (layout, note)
+    }
+
+    /// Say that `entry` could not be mounted: in the picker if it is still
+    /// open, so that another try is at hand.
+    fn remote_failed(&mut self, entry: RemoteEntry, reason: String) {
+        if self.mode == AppMode::SshPicker {
+            self.clear_status();
+        } else {
+            self.set_status(format!("failed to mount {}: {reason}", entry.alias()));
+        }
+        self.remote.failed = Some((entry, reason));
+    }
+
     /// Open the mount of an SSH host or rclone remote, connecting first if
-    /// needed. Connecting runs in the background without prompts; see
-    /// [`Self::pump_remote_mount`] for how it ends. Returns whether the
+    /// needed. Connecting runs in the background without prompts, while the
+    /// picker stays open; see [`Self::pump_remote_mount`] for how it ends. Returns whether the
     /// terminal was handed out and needs a full repaint.
     pub(crate) fn open_remote(&mut self, entry: &RemoteEntry) -> io::Result<bool> {
         let alias = entry.alias().to_string();
         let return_dir = self.active_panel_dir();
-        self.mode = AppMode::Browsing;
         if let Some(mount) = self.remote.ssh_mounts.iter_mut().find(|m| m.is_of(entry)) {
             if !return_dir.starts_with(&mount.mount_path) {
                 mount.return_dir = return_dir;
             }
             let mount_path = mount.mount_path.clone();
+            self.close_tabbed_overlay();
             self.try_enter_dir_on_active_panel(mount_path);
             return Ok(false);
         }
         if let Some(job) = &self.remote.job {
             let busy = job.mount.host_alias.clone();
-            self.set_status(format!("still connecting to {busy} (S, then u cancels)"));
+            self.set_status(format!("still connecting to {busy}, u on its row cancels"));
             return Ok(false);
         }
 
+        self.remote.failed = None;
         let (is_ssh, remote_label, remote_root) = match entry {
             RemoteEntry::Ssh(host) => (
                 true,
@@ -593,7 +665,7 @@ impl App {
             Ok(()) => self.start_remote_job(mount, entry, true),
             Err(e) => {
                 discard_mount_dir(&mount.mount_path);
-                self.set_status(format!("failed to mount {}: {e}", mount.host_alias));
+                self.remote_failed(entry, e);
             }
         }
         Ok(())
@@ -630,8 +702,8 @@ impl App {
             return Ok(false);
         };
         let alias = job.mount.host_alias.clone();
-        let user_waits =
-            self.mode == AppMode::Browsing && self.active_panel_dir() == job.mount.return_dir;
+        let user_waits = matches!(self.mode, AppMode::Browsing | AppMode::SshPicker)
+            && self.active_panel_dir() == job.mount.return_dir;
         match result {
             Ok(()) => {
                 let path = job.mount.mount_path.clone();
@@ -639,6 +711,7 @@ impl App {
                 self.remote.icon_rx = Some(job.rx);
                 if user_waits {
                     self.clear_status();
+                    self.close_tabbed_overlay();
                     self.try_enter_dir_on_active_panel(path);
                 } else {
                     self.set_status(format!("mounted {alias}, open it with S"));
@@ -655,7 +728,7 @@ impl App {
             }
             Err(RemoteMountError::Failed(e)) => {
                 discard_mount_dir(&job.mount.mount_path);
-                self.set_status(format!("failed to mount {alias}: {e}"));
+                self.remote_failed(job.entry, e);
             }
         }
         Ok(false)

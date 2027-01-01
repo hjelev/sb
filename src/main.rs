@@ -395,11 +395,24 @@ struct RemoteState {
     /// Remote whose background connection failed for want of a login; opening
     /// it again asks for it right away.
     login_needed: Option<RemoteEntry>,
+    /// The remote that could not be mounted last, and why. Kept until the
+    /// picker, which shows it, is closed or something else is opened.
+    failed: Option<(RemoteEntry, String)>,
     entries: Vec<RemoteEntry>,
     /// The rclone remotes as last listed; `rclone_rx` brings a newer list.
     rclone: Vec<RemoteEntry>,
     rclone_rx: Option<Receiver<Vec<RemoteEntry>>>,
     picker_selection: usize,
+}
+
+impl RemoteState {
+    fn has_failed(&self, entry: &RemoteEntry) -> bool {
+        let same = |failed: &RemoteEntry| {
+            std::mem::discriminant(failed) == std::mem::discriminant(entry)
+                && failed.alias() == entry.alias()
+        };
+        self.failed.as_ref().is_some_and(|(failed, _)| same(failed))
+    }
 }
 
 /// Tree-view state: per-directory expansion depths and the last +/- key tap

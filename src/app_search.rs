@@ -2,9 +2,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::HashSet, env, fs, path::PathBuf};
 
+use ratatui::prelude::{Line, Span, Style};
 use regex::{Regex, RegexBuilder};
 
+use crate::ui;
 use crate::util::background::{pump_once, spawn_worker};
+use crate::util::format::truncate_display_width;
 use crate::{
     App, AppMode, InternalSearchCandidatesMsg, InternalSearchContentLimits,
     InternalSearchContentMsg, InternalSearchPattern, InternalSearchResult, InternalSearchScope,
@@ -17,6 +20,72 @@ fn same_letter(a: char, b: char) -> bool {
         return a.eq_ignore_ascii_case(&b);
     }
     a == b || a.to_lowercase().eq(b.to_lowercase())
+}
+
+/// How well a file name matches a query; the greatest is listed first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum MatchKind {
+    /// The letters are there in order, but spread over the path.
+    ScatteredInPath,
+    ScatteredInName,
+    /// The query as a whole is somewhere in the path.
+    InPath,
+    InName,
+}
+
+/// Where `query` as a whole is best found in `text`, and how good a place that
+/// is: the start is better than the start of a word, which beats the middle.
+fn find_whole(text: &str, query: &str) -> Option<(i64, (usize, usize))> {
+    let query: Vec<char> = query.chars().collect();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut best: Option<(i64, (usize, usize))> = None;
+    for (at, window) in chars.windows(query.len().max(1)).enumerate() {
+        if !(window.iter().zip(&query)).all(|(&(_, a), &b)| same_letter(a, b)) {
+            continue;
+        }
+        let place = match at.checked_sub(1).map(|before| chars[before].1) {
+            None => 2,
+            Some('/' | '_' | '-' | ' ' | '.') => 1,
+            Some(_) => 0,
+        };
+        if best.is_none_or(|(found, _)| place > found) {
+            let end = chars.get(at + query.len()).map_or(text.len(), |c| c.0);
+            best = Some((place, (window[0].0, end)));
+        }
+    }
+    best
+}
+
+/// The kind of a match, how good it is among its kind, and the text matched.
+type FileMatch = (MatchKind, i64, Vec<(usize, usize)>);
+
+/// Match the relative path `path` of a file with `query`: its name first, its
+/// folders only if that fails (or the query names a folder with a `/`).
+fn match_file(path: &str, query: &str) -> Option<FileMatch> {
+    // Also tells whether the letters are there at all.
+    let (path_score, path_ranges) = App::fuzzy_score_and_ranges(path, query)?;
+    if query.is_empty() {
+        return Some((MatchKind::InName, 0, path_ranges));
+    }
+    let name_start = path.rfind('/').map_or(0, |idx| idx + 1);
+    let name = &path[name_start..];
+    // A better place outweighs any length; then shorter is closer.
+    let score = |place: i64, text: &str| place * 100_000 - text.chars().count() as i64;
+    if let Some((place, (from, to))) = find_whole(name, query) {
+        let range = (from + name_start, to + name_start);
+        return Some((MatchKind::InName, score(place, name), vec![range]));
+    }
+    if let Some((place, range)) = find_whole(path, query) {
+        return Some((MatchKind::InPath, score(place, path), vec![range]));
+    }
+    if let Some((score, ranges)) = App::fuzzy_score_and_ranges(name, query) {
+        let ranges = ranges
+            .into_iter()
+            .map(|(from, to)| (from + name_start, to + name_start))
+            .collect();
+        return Some((MatchKind::ScatteredInName, score, ranges));
+    }
+    Some((MatchKind::ScatteredInPath, path_score, path_ranges))
 }
 
 /// The most bytes of a line kept for a search hit, and how many of them come
@@ -226,7 +295,9 @@ impl App {
 
     pub(crate) fn refresh_internal_search_filename_results(&mut self, query: &str) {
         if let Some(regex) = self.search.regex.as_ref() {
-            let mut matched: Vec<(usize, usize, usize, String, InternalSearchResult)> = Vec::new();
+            // Matches in the name come before those in the folders only.
+            type Rank = (bool, usize, usize);
+            let mut matched: Vec<(Rank, String, InternalSearchResult)> = Vec::new();
             for rel in &self.search.candidates {
                 let rel_str = rel.to_string_lossy().into_owned();
                 let ranges = Self::merge_byte_ranges(
@@ -235,11 +306,13 @@ impl App {
                         .map(|m| (m.start(), m.end()))
                         .collect(),
                 );
-                if let Some((first_start, _)) = ranges.first() {
+                if let Some(&(first, _)) = ranges.first() {
+                    let name_start = rel_str.rfind('/').map_or(0, |idx| idx + 1);
+                    let in_name = ranges.iter().find(|&&(_, end)| end > name_start);
+                    let place =
+                        in_name.map_or(first, |&(start, _)| start.saturating_sub(name_start));
                     matched.push((
-                        *first_start,
-                        rel_str.chars().count(),
-                        rel_str.len(),
+                        (in_name.is_none(), place, rel_str.chars().count()),
                         rel_str,
                         InternalSearchResult::Filename {
                             rel_path: rel.clone(),
@@ -249,23 +322,17 @@ impl App {
                 }
             }
 
-            matched.sort_by(|a, b| {
-                a.0.cmp(&b.0)
-                    .then_with(|| a.1.cmp(&b.1))
-                    .then_with(|| a.2.cmp(&b.2))
-                    .then_with(|| a.3.cmp(&b.3))
-            });
-
-            self.search.results = matched.into_iter().map(|(_, _, _, _, item)| item).collect();
+            matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            self.search.results = matched.into_iter().map(|(_, _, item)| item).collect();
             return;
         }
 
-        let mut scored: Vec<(i64, usize, String, InternalSearchResult)> = Vec::new();
+        let mut scored: Vec<((MatchKind, i64), usize, String, InternalSearchResult)> = Vec::new();
         for rel in &self.search.candidates {
             let rel_str = rel.to_string_lossy().into_owned();
-            if let Some((score, ranges)) = Self::fuzzy_score_and_ranges(&rel_str, query) {
+            if let Some((kind, score, ranges)) = match_file(&rel_str, query) {
                 scored.push((
-                    score,
+                    (kind, score),
                     rel_str.chars().count(),
                     rel_str,
                     InternalSearchResult::Filename {
@@ -348,21 +415,20 @@ impl App {
 
     pub(crate) fn build_internal_search_limit_note(
         limits: InternalSearchContentLimits,
-        scanned_candidates: usize,
         files_limit_hit: bool,
         large_files_skipped: usize,
         hits_limit_hit: bool,
     ) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
         if files_limit_hit {
-            parts.push(format!("scanned first {} files", limits.max_files));
+            parts.push(format!("only the first {} files", limits.max_files));
         }
         if hits_limit_hit {
-            parts.push(format!("capped at {} matches", limits.max_hits));
+            parts.push(format!("only the first {} matches", limits.max_hits));
         }
         if large_files_skipped > 0 {
             parts.push(format!(
-                "skipped {} file(s) > {}",
+                "{} file(s) over {} left out",
                 large_files_skipped,
                 Self::format_size(limits.max_file_bytes as u64)
             ));
@@ -371,11 +437,7 @@ impl App {
             return None;
         }
 
-        Some(format!(
-            "Limits: {} (candidates: {})",
-            parts.join("; "),
-            scanned_candidates
-        ))
+        Some(format!("Incomplete: {}", parts.join(", ")))
     }
 
     pub(crate) fn run_internal_search_content_query(
@@ -456,7 +518,6 @@ impl App {
 
         let note = Self::build_internal_search_limit_note(
             limits,
-            candidates.len(),
             files_limit_hit,
             large_files_skipped,
             hits_limit_hit,
@@ -496,13 +557,6 @@ impl App {
         let request_id = self.search.content_request_id.wrapping_add(1);
         self.search.content_request_id = request_id;
         self.search.content_pending = true;
-        self.search.content_limit_note = Some(format!(
-            "Limits: files <= {}, hits <= {}, file <= {}",
-            limits.max_files,
-            limits.max_hits,
-            Self::format_size(limits.max_file_bytes as u64),
-        ));
-
         let current_dir = self.active_panel_dir();
         let candidates = self.search.candidates.clone();
         let pattern = if let Some((pattern, case_insensitive)) = regex_pattern {
@@ -715,6 +769,89 @@ impl App {
         self.refresh_internal_search_results();
     }
 
+    /// The lines above the results. Clicks count on there being just these.
+    pub(crate) fn internal_search_header_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let theme = ui::theme::theme_spec(self.active_theme);
+        let dim = Style::default().fg(theme.text_dim);
+        let note = |text: &str| {
+            let text = truncate_display_width(text, width.saturating_sub(2));
+            Line::from(Span::styled(format!(" {text}"), dim))
+        };
+        let mut lines = Vec::new();
+        if self.search.candidates_truncated && !self.search.candidates_pending {
+            lines.push(note(
+                "Too many files here: only the first 20000 are searched",
+            ));
+        }
+        if self.search.scope != InternalSearchScope::Content {
+            return lines;
+        }
+        if self.search.limits_menu_open {
+            let limits = self.search.content_limits;
+            let rows = [
+                ("Files searched", limits.max_files.to_string()),
+                ("Matches shown", limits.max_hits.to_string()),
+                (
+                    "Largest file",
+                    Self::format_size(limits.max_file_bytes as u64),
+                ),
+            ];
+            lines.push(note("At most:"));
+            for (idx, (label, value)) in rows.into_iter().enumerate() {
+                let selected = idx == self.search.limits_selected;
+                let (left_cap, right_cap) =
+                    ui::panels::selector_edge_spans(selected, theme, self.nerd_font_active);
+                let style = if selected {
+                    Style::default()
+                        .fg(theme.selection_fg())
+                        .bg(theme.bg_selected)
+                } else {
+                    Style::default().fg(theme.text_normal)
+                };
+                let text = format!(" {label:<16}{value:>8} ");
+                lines.push(Line::from(vec![
+                    left_cap,
+                    Span::styled(text, style),
+                    right_cap,
+                ]));
+            }
+            lines.push(Line::from(""));
+        } else if let Some(text) = &self.search.content_limit_note {
+            lines.push(note(text));
+        }
+        lines
+    }
+
+    /// What to say in place of results, and whether it is an error.
+    pub(crate) fn internal_search_empty_text(&self) -> (&'static str, bool) {
+        let in_content = self.search.scope == InternalSearchScope::Content;
+        let text = if self.search.regex_error.is_some() {
+            return ("This is not a valid regular expression", true);
+        } else if self.search.candidates_pending {
+            "Looking for files…"
+        } else if self.search.candidates.is_empty() {
+            "There are no files here"
+        } else if in_content && self.input_buffer.trim().is_empty() {
+            "Type the text to look for in the files"
+        } else if self.search.content_pending {
+            "Searching…"
+        } else {
+            "No matches"
+        };
+        (text, false)
+    }
+
+    /// Which of how many results is selected.
+    pub(crate) fn internal_search_position(&self) -> String {
+        match self.search.results.len() {
+            0 => String::new(),
+            _ if self.search.candidates_pending || self.search.content_pending => {
+                "searching…".to_string()
+            }
+            total => format!("{} of {total}", self.search.selected + 1),
+        }
+    }
+
     pub(crate) fn selected_internal_search_path(&self) -> Option<PathBuf> {
         let result = self.search.results.get(self.search.selected)?;
         let rel = match result {
@@ -764,6 +901,63 @@ mod tests {
         assert_eq!(ranges("PHOTO", "photo"), [(0, 5)]);
         assert!(literal("фото", "фата").is_empty());
         assert!(App::fuzzy_score_and_ranges("Фото/Лято.jpg", "фля").is_some());
+    }
+
+    #[test]
+    fn matches_in_the_file_name_come_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::with_defaults(dir.path().to_path_buf());
+        let paths = [
+            "main/other.txt",
+            "domain.rs",
+            "components/navigation/main-view.rs",
+            "my-image-of-an-inn.png",
+            "a/b/main.rs",
+            "remain/x",
+            "unrelated",
+        ];
+        app.search.candidates = paths.iter().map(PathBuf::from).collect();
+        let mut listed = |query: &str| -> Vec<(String, Vec<String>)> {
+            app.input_buffer = query.to_string();
+            app.refresh_internal_search_results();
+            let texts = app.search.results.iter().map(|result| match result {
+                InternalSearchResult::Filename {
+                    rel_path,
+                    match_ranges,
+                } => {
+                    let path = rel_path.to_string_lossy().into_owned();
+                    let found = match_ranges.iter().map(|&(a, b)| path[a..b].to_string());
+                    (path.clone(), found.collect())
+                }
+                InternalSearchResult::Content { .. } => unreachable!(),
+            });
+            texts.collect()
+        };
+
+        let by_letters = listed("MAIN");
+        let order: Vec<&str> = by_letters.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "a/b/main.rs",
+                "components/navigation/main-view.rs",
+                "domain.rs",
+                "main/other.txt",
+                "remain/x",
+                "my-image-of-an-inn.png",
+            ]
+        );
+        for (path, found) in &by_letters[..5] {
+            assert_eq!(found, &["main"], "{path}");
+        }
+        let by_regex = listed("/main/");
+        assert_eq!(by_regex[0].0, "a/b/main.rs");
+        assert_eq!(by_regex[4].0, "remain/x");
+        // A folder can be named, too.
+        assert_eq!(listed("b/ma")[0].0, "a/b/main.rs");
+        assert_eq!(listed("").len(), paths.len());
+        // Letters spread over folder and name still count.
+        assert_eq!(listed("remx")[0].0, "remain/x");
     }
 
     #[test]

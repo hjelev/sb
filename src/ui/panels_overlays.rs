@@ -2,7 +2,9 @@
 //! plugins, themes). Split from panels.rs; re-exported there so `ui::panels::*` paths hold.
 use super::panels::*;
 use crate::SortMode;
+use crate::ui::palette::ensure_contrast;
 use crate::ui::theme::{ThemeId, theme_spec, themes};
+use crate::util::format::wrap_words;
 use crossterm::event::KeyEvent;
 use ratatui::{prelude::*, widgets::*};
 use std::path::PathBuf;
@@ -172,15 +174,14 @@ pub fn render_integrations_overlay(
         ("Tab", "switch tabs"),
         ("Esc", "close"),
     ];
-    f.render_widget(
-        Paragraph::new(shortcut_footer_lines(footer_entries, theme_id, nerd_font)),
+    render_shortcut_footer(
+        f,
         int_chunks[1],
-    );
-    footer_zones.extend(footer_shortcut_zones(
         footer_entries,
-        int_chunks[1],
+        theme_id,
         nerd_font,
-    ));
+        footer_zones,
+    );
 }
 
 const HELP_LOGO_BYTES: &[u8] = include_bytes!("../../docs/images/favicon.png");
@@ -641,15 +642,14 @@ pub fn render_help_overlay(
         ("c", "open config"),
         ("Esc", "close"),
     ];
-    f.render_widget(
-        Paragraph::new(shortcut_footer_lines(footer_entries, theme_id, nerd_font)),
+    render_shortcut_footer(
+        f,
         help_footer_area,
-    );
-    footer_zones.extend(footer_shortcut_zones(
         footer_entries,
-        help_footer_area,
+        theme_id,
         nerd_font,
-    ));
+        footer_zones,
+    );
 
     (max_offset, clamped_offset, logo_native_area)
 }
@@ -741,15 +741,14 @@ pub fn render_bookmarks_overlay(
         ("Tab", "switch tabs"),
         ("Esc", "close"),
     ];
-    f.render_widget(
-        Paragraph::new(shortcut_footer_lines(footer_entries, theme_id, nerd_font)),
+    render_shortcut_footer(
+        f,
         bm_chunks[1],
-    );
-    footer_zones.extend(footer_shortcut_zones(
         footer_entries,
-        bm_chunks[1],
+        theme_id,
         nerd_font,
-    ));
+        footer_zones,
+    );
 }
 
 pub fn render_sort_overlay(
@@ -834,19 +833,14 @@ pub fn render_sort_overlay(
         ("Tab", "switch tabs"),
         ("Esc", "close"),
     ];
-    f.render_widget(
-        Paragraph::new(shortcut_footer_lines(
-            footer_entries,
-            theme_id,
-            nerd_font_active,
-        )),
+    render_shortcut_footer(
+        f,
         sort_chunks[1],
-    );
-    footer_zones.extend(footer_shortcut_zones(
         footer_entries,
-        sort_chunks[1],
+        theme_id,
         nerd_font_active,
-    ));
+        footer_zones,
+    );
 }
 
 /// Validation indicator shown at the end of a Settings row (used for the API
@@ -971,19 +965,14 @@ pub fn render_settings_overlay(
         ("Tab", "switch tabs"),
         ("Esc", "close"),
     ];
-    f.render_widget(
-        Paragraph::new(shortcut_footer_lines(
-            footer_entries,
-            theme_id,
-            nerd_font_active,
-        )),
+    render_shortcut_footer(
+        f,
         set_chunks[1],
-    );
-    footer_zones.extend(footer_shortcut_zones(
         footer_entries,
-        set_chunks[1],
+        theme_id,
         nerd_font_active,
-    ));
+        footer_zones,
+    );
 }
 
 /// Render the Shortcuts panel: every rebindable Browsing-mode command grouped
@@ -1120,19 +1109,14 @@ pub fn render_shortcuts_overlay(
         ("Tab", "switch tabs"),
         ("Esc", "close"),
     ];
-    f.render_widget(
-        Paragraph::new(shortcut_footer_lines(
-            footer_entries,
-            theme_id,
-            nerd_font_active,
-        )),
+    render_shortcut_footer(
+        f,
         sc_chunks[1],
-    );
-    footer_zones.extend(footer_shortcut_zones(
         footer_entries,
-        sc_chunks[1],
+        theme_id,
         nerd_font_active,
-    ));
+        footer_zones,
+    );
 }
 
 /// One row of the Plugins panel (built by the render caller from the
@@ -1175,6 +1159,25 @@ pub fn render_plugins_overlay(
         .unwrap_or(0)
         .max(12);
 
+    let key_texts: Vec<&str> = rows
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| match &row.key {
+            _ if capturing && idx == selected => "press key… (Esc cancels)",
+            Some(key) => key,
+            None => "-",
+        })
+        .collect();
+    let key_w = (key_texts.iter())
+        .map(|key| UnicodeWidthStr::width(*key))
+        .fold("Key".len(), usize::max);
+    let columns = |name: &str, key: &str| {
+        let pad = |text: &str, width: usize| {
+            " ".repeat(width.saturating_sub(UnicodeWidthStr::width(text)))
+        };
+        format!(" {name}{}   {key}{}   ", pad(name, name_w), pad(key, key_w))
+    };
+
     let mut lines: Vec<Line> = Vec::new();
     if rows.is_empty() {
         lines.push(Line::from(""));
@@ -1194,27 +1197,12 @@ pub fn render_plugins_overlay(
     }
     for (idx, row) in rows.iter().enumerate() {
         let is_selected = idx == selected;
-        let key_text = if capturing && is_selected {
-            "press key… (Esc cancels)".to_string()
-        } else {
-            row.key.clone().unwrap_or_else(|| "-".to_string())
-        };
-        let name_padded = format!("{:<width$}", row.name, width = name_w);
+        let row_text = columns(&row.name, key_texts[idx]);
         let state = match row.state {
-            "" => String::new(),
-            state => format!("[{}]", state),
+            "active" => "on",
+            state => state,
         };
-        let base_text = format!(" {}   {:<26} {}", name_padded, key_text, state);
-        let row_text = if is_selected && pl_row_inner_w > UnicodeWidthStr::width(base_text.as_str())
-        {
-            format!(
-                "{}{}",
-                base_text,
-                " ".repeat(pl_row_inner_w - UnicodeWidthStr::width(base_text.as_str()))
-            )
-        } else {
-            base_text
-        };
+        let used_w = UnicodeWidthStr::width(row_text.as_str()) + state.len();
         let style = if is_selected {
             Style::default()
                 .bg(spec.bg_selected)
@@ -1226,10 +1214,17 @@ pub fn render_plugins_overlay(
         } else {
             Style::default().fg(spec.text_normal)
         };
+        let state_style = if is_selected && row.state == "error" {
+            style.fg(ensure_contrast(spec.error, spec.bg_selected))
+        } else {
+            style
+        };
         let (left_cap, right_cap) = selector_edge_spans(is_selected, spec, nerd_font_active);
         lines.push(Line::from(vec![
             left_cap,
             Span::styled(row_text, style),
+            Span::styled(state, state_style),
+            Span::styled(" ".repeat(pl_row_inner_w.saturating_sub(used_w)), style),
             right_cap,
         ]));
     }
@@ -1242,15 +1237,28 @@ pub fn render_plugins_overlay(
     );
     f.render_widget(Clear, pl_area);
     let pl_inner = render_overlay_block(f, pl_area, panel_tab, theme_id, nerd_font_active);
+    // Details of the selected plugin (capabilities or error).
+    let detail_w = pl_inner.width.saturating_sub(2) as usize;
+    let detail_max = (pl_inner.height as usize / 3).clamp(1, 4);
+    let detail = rows.get(selected).map_or(Vec::new(), |row| {
+        wrap_words(&row.detail, detail_w, detail_max)
+    });
     let pl_chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
+            Constraint::Length(if rows.is_empty() { 0 } else { 2 }),
             Constraint::Min(1),
-            Constraint::Length(1),
+            Constraint::Length(detail.len().max(1) as u16),
             Constraint::Length(2),
         ])
         .split(pl_inner);
-    let content_area = pl_chunks[0];
+    let content_area = pl_chunks[1];
+    // Stays in place while the list scrolls. One more space for the caps.
+    let headers = Line::from(Span::styled(
+        format!(" {}State", columns("Plugin", "Key")),
+        Style::default().fg(spec.text_dim),
+    ));
+    f.render_widget(Paragraph::new(vec![Line::from(""), headers]), pl_chunks[0]);
 
     // Keep the selected row visible.
     let visible_rows = content_area.height as usize;
@@ -1275,7 +1283,6 @@ pub fn render_plugins_overlay(
         render_scrollbar_track(f, sb_area, total_rows, visible_rows, scroll, spec);
     }
 
-    // Detail line for the selected plugin (capabilities or error).
     if let Some(row) = rows.get(selected) {
         let detail_style = if row.state == "error" {
             Style::default().fg(spec.error)
@@ -1283,37 +1290,36 @@ pub fn render_plugins_overlay(
             Style::default().fg(spec.text_dim)
         };
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!(" {}", row.detail),
-                detail_style,
-            ))),
-            pl_chunks[1],
+            Paragraph::new(
+                detail
+                    .iter()
+                    .map(|line| Line::from(Span::styled(format!(" {line}"), detail_style)))
+                    .collect::<Vec<_>>(),
+            ),
+            pl_chunks[2],
         );
     }
 
-    let footer_entries: &[(&'static str, &'static str)] = &[
+    let mut footer_entries = vec![
         ("↑↓", "navigate"),
         ("Enter", "run"),
         ("Space", "on/off"),
-        ("b", "bind key"),
-        ("Bksp", "unbind"),
+        ("b", "bind"),
         ("r", "reload"),
         ("←→", "integrations"),
         ("Esc", "close"),
     ];
-    f.render_widget(
-        Paragraph::new(shortcut_footer_lines(
-            footer_entries,
-            theme_id,
-            nerd_font_active,
-        )),
-        pl_chunks[2],
-    );
-    footer_zones.extend(footer_shortcut_zones(
-        footer_entries,
-        pl_chunks[2],
+    if rows.get(selected).is_some_and(|row| row.key.is_some()) {
+        footer_entries.insert(4, ("Bksp", "unbind"));
+    }
+    render_shortcut_footer(
+        f,
+        pl_chunks[3],
+        &footer_entries,
+        theme_id,
         nerd_font_active,
-    ));
+        footer_zones,
+    );
 }
 
 /// Toggle rows shown above the theme list, in focus order. Indices are what
@@ -1340,24 +1346,31 @@ pub struct ThemesOverlayState {
 pub(crate) struct ListLayout {
     pub(crate) area: Rect,
     pub(crate) content: Rect,
+    /// For a message below the list; empty if there is none.
+    pub(crate) note: Rect,
     pub(crate) footer: Rect,
     /// First line shown.
     pub(crate) offset: usize,
 }
 
 impl ListLayout {
-    fn new(anchor: Rect, height: usize, lines: usize, cursor_line: usize) -> Self {
-        let height = (height as u16).min(anchor.height);
+    fn new(anchor: Rect, height: usize, lines: usize, cursor_line: usize, note: usize) -> Self {
+        let height = ((height + note) as u16).min(anchor.height);
         let area = Rect::new(anchor.x, anchor.y, anchor.width, height);
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(2)])
+            .constraints([
+                Constraint::Min(1),
+                Constraint::Length(note as u16),
+                Constraint::Length(2),
+            ])
             .split(Block::bordered().inner(area));
         let visible = chunks[0].height as usize;
         Self {
             area,
             content: chunks[0],
-            footer: chunks[1],
+            note: chunks[1],
+            footer: chunks[2],
             offset: (cursor_line + 1)
                 .saturating_sub(visible)
                 .min(lines.saturating_sub(visible)),
@@ -1394,12 +1407,18 @@ pub(crate) fn themes_layout(
         Some(i) => 1 + i,
         None => list_start + selected,
     };
-    ListLayout::new(anchor, (lines + 7).max(12), lines, cursor_line)
+    ListLayout::new(anchor, (lines + 7).max(12), lines, cursor_line, 0)
 }
 
 /// `lines`: a blank, then the remotes (or a message if there are none).
-pub(crate) fn ssh_picker_layout(anchor: Rect, lines: usize, selected: usize) -> ListLayout {
-    ListLayout::new(anchor, (lines + 4).max(8), lines, 1 + selected)
+/// `note`: the lines of the message below them.
+pub(crate) fn ssh_picker_layout(
+    anchor: Rect,
+    lines: usize,
+    selected: usize,
+    note: usize,
+) -> ListLayout {
+    ListLayout::new(anchor, (lines + 4).max(8), lines, 1 + selected, note)
 }
 
 pub fn render_themes_overlay(
@@ -1564,15 +1583,14 @@ pub fn render_themes_overlay(
         ("←→", "sorting"),
         ("Esc", "close"),
     ];
-    f.render_widget(
-        Paragraph::new(shortcut_footer_lines(footer_entries, theme_id, nerd_font)),
+    render_shortcut_footer(
+        f,
         layout.footer,
-    );
-    footer_zones.extend(footer_shortcut_zones(
         footer_entries,
-        layout.footer,
+        theme_id,
         nerd_font,
-    ));
+        footer_zones,
+    );
 }
 
 #[cfg(test)]

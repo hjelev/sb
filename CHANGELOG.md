@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Search shortens the folders of a long path instead of cutting off the file name, and shows the part of a long line that matches.
+- Search lists files whose name contains the query first, and highlights it there instead of single letters all over the path.
+- Search shows which of how many results is selected, and says why the list is empty: still looking, nothing typed yet, an invalid regular expression or no matches.
+- Content search mentions its limits only when one was reached. `Ctrl+L`, which changes them, is in the footer.
+- `Enter` in Search is labelled "go to file", which is what it does; for a match in a file's content the status line names the line.
+- The Remote Mounts panel stays open while connecting. If that fails, it says why, so another try or another host is at hand.
+- The Remote Mounts panel lists what is mounted first, gives long names more room and offers only the keys that work on the selected row.
+- The Plugins panel has column headers, and a plugin that failed stays marked while selected.
+- The Plugins panel shows long errors and descriptions over several lines.
+
+### Fixed
+
+- The scrollbar of the search results shows the position in the list.
+- Panels no longer cut off their footer in a narrow terminal: shortcuts that don't fit are left out, and `Esc` always stays.
+
 ## [0.15.1] - 2026-12-31
 
 ### Added

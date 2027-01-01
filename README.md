@@ -251,9 +251,10 @@ Rules:
 When Search is open (`f` or fallback from `g`):
 
 - `Up` / `Down`: move result selection
-- `Enter`: open selected match
+- `Enter`: go to the file of the selected match
 - `Esc`: close Search
 - `Ctrl+t`: toggle scope between `Filename` and `Content`
+- File names that contain the query come first, then folders, then names with its letters spread out
 - Query supports regex forms: `re:pattern` or `/pattern/i`
 - Content-mode results render as `path:line` with highlighted matching snippets
 - Content-mode scanning runs asynchronously (UI remains responsive)

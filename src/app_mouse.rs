@@ -3,7 +3,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 
 use crate::ui;
 use crate::util::list::{cursor_down, cursor_up};
-use crate::{App, AppMode, DualPanelSide, InternalSearchScope, PreviewPaneFocus};
+use crate::{App, AppMode, DualPanelSide, PreviewPaneFocus};
 
 /// Lines one mouse-wheel notch scrolls the preview pane.
 const PREVIEW_WHEEL_LINES: usize = 3;
@@ -166,13 +166,16 @@ impl App {
                 self.maybe_check_api_key();
                 self.mode = AppMode::Browsing;
             }
+            AppMode::SshPicker => {
+                self.remote.failed = None;
+                self.mode = AppMode::Browsing;
+            }
             AppMode::Help
             | AppMode::Bookmarks
             | AppMode::Themes
             | AppMode::SortMenu
             | AppMode::Shortcuts
-            | AppMode::Plugins
-            | AppMode::SshPicker => {
+            | AppMode::Plugins => {
                 self.shortcuts_panel.capture = false;
                 self.plugins_panel.key_capture = false;
                 self.mode = AppMode::Browsing;
@@ -312,30 +315,6 @@ impl App {
         )
     }
 
-    pub(crate) fn internal_search_header_rows(&self) -> usize {
-        let mut rows = 0usize;
-        if self.search.candidates_pending || self.search.candidates_truncated {
-            rows += 1;
-        }
-
-        if self.search.scope == InternalSearchScope::Content {
-            rows += 1; // limits summary
-            if self.search.limits_menu_open {
-                rows += 4; // 3 editable rows + helper line
-            } else {
-                rows += 1; // open editor hint
-            }
-            if self.search.content_pending {
-                rows += 1;
-            }
-            if self.search.content_limit_note.is_some() {
-                rows += 1;
-            }
-        }
-
-        rows
-    }
-
     pub(crate) fn clickable_key_from_tabbed_row(
         &mut self,
         column: u16,
@@ -367,8 +346,9 @@ impl App {
                     return None;
                 }
 
-                let header_rows = self.internal_search_header_rows();
-                let regex_rows = usize::from(self.search.regex_error.is_some());
+                let header_rows = self
+                    .internal_search_header_lines(body_area.width as usize)
+                    .len();
                 let visible_rows = body_area.height as usize;
                 let max_rows = visible_rows.saturating_sub(header_rows).max(1);
                 let offset = if self.search.selected >= max_rows {
@@ -377,9 +357,7 @@ impl App {
                     0
                 };
 
-                let result_start_y = body_area
-                    .y
-                    .saturating_add((header_rows + regex_rows) as u16);
+                let result_start_y = body_area.y.saturating_add(header_rows as u16);
                 if row < result_start_y {
                     return None;
                 }
@@ -472,11 +450,7 @@ impl App {
                 }
 
                 let entries = self.remote.entries.len();
-                let layout = ui::panels::ssh_picker_layout(
-                    Self::tab_overlay_anchor(area),
-                    1 + entries,
-                    self.remote.picker_selection,
-                );
+                let (layout, _) = self.remote_picker_layout(Self::tab_overlay_anchor(area));
                 let line_idx = layout.line_at(column, row)?;
                 if !(1..=entries).contains(&line_idx) {
                     return None;

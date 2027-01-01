@@ -266,7 +266,9 @@ impl App {
             let (state, detail) = if !p.enabled {
                 ("off", "disabled (Space to enable)".to_string())
             } else if let Some(err) = &p.last_error {
-                ("error", err.clone())
+                // Where in the interpreter it happened says nothing to the user.
+                let reason = err.split("\nstack traceback:").next().unwrap_or(err);
+                ("error", reason.to_string())
             } else {
                 let caps = plugin_capabilities(p);
                 let detail = match p.description.as_str() {

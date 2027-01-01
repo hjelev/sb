@@ -76,6 +76,12 @@ pub(crate) fn handle_internal_search_key(
         KeyCode::Tab => app.cycle_panel_tab(true),
         KeyCode::Enter => {
             let selected_path = app.selected_internal_search_path();
+            let line = match app.search.results.get(app.search.selected) {
+                Some(crate::InternalSearchResult::Content { line_number, .. }) => {
+                    Some(*line_number)
+                }
+                _ => None,
+            };
             app.cancel_internal_search_candidate_scan();
             app.cancel_internal_search_content_request();
             app.clear_input_edit();
@@ -85,7 +91,14 @@ pub(crate) fn handle_internal_search_key(
             {
                 app.try_enter_dir_on_active_panel(parent.to_path_buf());
                 if let Some(name) = path.file_name() {
-                    app.select_active_entry_named(&name.to_string_lossy());
+                    let name = name.to_string_lossy();
+                    app.select_active_entry_named(&name);
+                    // The list has no place for it.
+                    if let Some(line) = line
+                        && app.active_panel_dir() == parent
+                    {
+                        app.set_status(format!("found in {name}, line {line}"));
+                    }
                 }
             }
         }
