@@ -6,8 +6,9 @@ impl App {
         )
     }
 
+    /// Whether there is a preview pane.
     fn is_preview_mode(&self) -> bool {
-        self.view_mode == ViewMode::Preview
+        matches!(self.view_mode, ViewMode::Preview | ViewMode::Places)
     }
 
     fn is_dual_panel_mode(&self) -> bool {
@@ -53,6 +54,7 @@ mod app_mouse;
 mod app_notes;
 mod app_organize;
 mod app_paste_conflict;
+mod app_places;
 mod app_plugin_dialog;
 mod app_plugins;
 mod app_preview;
@@ -627,6 +629,8 @@ struct App {
     /// output lines, row limit, and any error.
     db_preview: DbPreviewState,
     view_mode: ViewMode,
+    /// The sidebar of the places view.
+    places: app_places::PlacesState,
     /// Preview pane content + scroll, the async content-load channel/request id,
     /// the rendered-content cache, and native/bitmap image render state.
     preview: PreviewState,

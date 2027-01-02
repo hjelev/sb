@@ -43,12 +43,15 @@ impl App {
             Ok(persist) => (persist, None),
             Err(e) => (util::config::SbPersistConfig::default(), Some(e)),
         };
+        // Before the first preview, which may depend on the width of its pane.
+        app.split_percent = persist.split_percent;
         match persist.view_mode.as_str() {
             "Preview" => app.cycle_view_mode(),
             "DualPanel" => {
                 app.cycle_view_mode();
                 app.cycle_view_mode();
             }
+            "Places" => app.show_preview_pane(ViewMode::Places),
             _ => {}
         }
         // Persisted Nerd Font choice overrides the NERD_FONT_ACTIVE env var.
@@ -62,7 +65,6 @@ impl App {
             app.disable_clock = dc;
         }
         app.hide_notes = persist.hide_notes;
-        app.split_percent = persist.split_percent;
         app.background = persist.background;
         ui::palette::set_background(persist.background);
         app.preview.wrap = persist.preview_wrap;
@@ -242,6 +244,7 @@ impl App {
                 ..Default::default()
             },
             view_mode: ViewMode::Normal,
+            places: Default::default(),
             preview: PreviewState::default(),
             pane_video: None,
             pane_video_want_since: None,
@@ -518,6 +521,8 @@ impl App {
             .map(|f| f.pattern.clone())
             .unwrap_or_default();
         self.folder_filter_visible = true;
+        // From the box, the keys lead to the list.
+        self.preview.pane_focus = PreviewPaneFocus::Folder;
         self.begin_input_edit(AppMode::FolderFilter, current);
     }
 
@@ -1039,18 +1044,19 @@ impl App {
     }
 
     /// The two halves of `content` in the split views, whose border the user can
-    /// move; `None` in the normal view.
+    /// move; `None` in the normal view. The places come before them.
     pub(crate) fn split(&self, content: Rect) -> Option<(Rect, Rect)> {
         let left = match self.view_mode {
             ViewMode::Normal => return None,
             ViewMode::Preview => self.split_percent.preview,
             ViewMode::DualPanel => self.split_percent.dual,
+            ViewMode::Places => self.split_percent.places,
         };
         let [left, right] = Layout::horizontal([
             Constraint::Percentage(left),
             Constraint::Percentage(100 - left),
         ])
-        .areas(content);
+        .areas(self.beside_places(content));
         Some((left, right))
     }
 
@@ -1064,6 +1070,7 @@ impl App {
             }
             ViewMode::Preview => &mut self.split_percent.preview,
             ViewMode::DualPanel => &mut self.split_percent.dual,
+            ViewMode::Places => &mut self.split_percent.places,
         };
         let moved = if right {
             *percent + STEP

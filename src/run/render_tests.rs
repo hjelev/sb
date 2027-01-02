@@ -4,9 +4,10 @@ use super::run_loop_body::{PaneImageStep, draw_frame};
 use super::*;
 use crate::app_item_menu::ItemCommand;
 use crate::app_model::SshHost;
+use crate::app_places::Place;
 use crate::ui::dialogs::DialogTarget;
 use crate::util::keymap::Action;
-use crate::{DualPanelSide, PathFilterMode, PathInputFilter, ViewMode};
+use crate::{DualPanelSide, PathFilterMode, PathInputFilter, PreviewPaneFocus, ViewMode};
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{backend::TestBackend, buffer::Buffer};
 use std::path::Path;
@@ -40,6 +41,29 @@ fn show_dual_panel(app: &mut App) {
     app.right.dir = app.left.dir.clone();
     app.view_mode = ViewMode::DualPanel;
     app.refresh_right_panel_entries().unwrap();
+}
+
+/// A place for each label, all below `dir` in folders called like them.
+fn places_in(dir: &Path, labels: &[&'static str]) -> Vec<Place> {
+    let place = |label: &&'static str| Place {
+        label,
+        path: dir.join(label),
+    };
+    labels.iter().map(place).collect()
+}
+
+/// The places view of a folder with `aa` and `bb`, and the folders of the
+/// places `Music` and `Videos`.
+fn places_view() -> (tempfile::TempDir, App) {
+    let dir = dir_with(&["aa", "bb"]);
+    for name in ["Music", "Videos"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        std::fs::write(dir.path().join(name).join("inside"), "").unwrap();
+    }
+    let mut app = app_in(dir.path());
+    app.view_mode = ViewMode::Places;
+    app.places.list = places_in(dir.path(), &["Music", "Videos"]);
+    (dir, app)
 }
 
 /// Draw one frame; the screen and the cursor on it.
@@ -170,7 +194,13 @@ fn every_mode_draws_in_a_terminal_of_any_size() {
     app.remote.entries = ssh_hosts(3);
     app.input_buffer = "漢字".into();
     app.input_cursor = 2;
-    for view in [ViewMode::Normal, ViewMode::Preview, ViewMode::DualPanel] {
+    app.places.list = places_in(dir.path(), &["Home", "Root"]);
+    for view in [
+        ViewMode::Normal,
+        ViewMode::Preview,
+        ViewMode::DualPanel,
+        ViewMode::Places,
+    ] {
         for mode in modes {
             for (w, h) in sizes {
                 app.view_mode = view;
@@ -1149,6 +1179,204 @@ fn the_border_between_the_panels_can_be_moved_and_clicks_follow() {
         click(&mut app, (border - 3, 2));
         assert!(!app.right_panel_active());
         app.right.selected_index = 0;
+    }
+}
+
+#[test]
+fn the_sidebar_has_the_same_frame_as_the_other_panes() {
+    let (_dir, mut app) = places_view();
+    let theme = *ui::theme::theme_spec(app.active_theme);
+    for focus in [
+        PreviewPaneFocus::Places,
+        PreviewPaneFocus::Folder,
+        PreviewPaneFocus::Preview,
+    ] {
+        app.preview.pane_focus = focus;
+        let (buf, _) = draw(&mut app, SCREEN);
+        let sidebar = app.places.area.unwrap();
+        let (list, preview) = app.preview_pane_frame_areas(SCREEN).unwrap();
+        assert_eq!((sidebar.x, sidebar.right()), (0, list.x));
+        assert_eq!((list.right(), preview.right()), (preview.x, 80));
+        for (pane, its_focus) in [
+            (sidebar, PreviewPaneFocus::Places),
+            (list, PreviewPaneFocus::Folder),
+            (preview, PreviewPaneFocus::Preview),
+        ] {
+            assert_eq!((pane.y, pane.bottom()), (1, 23));
+            let (left, right, bottom) = (pane.x, pane.right() - 1, pane.bottom() - 1);
+            let color = if focus == its_focus {
+                theme.text_normal
+            } else {
+                theme.border
+            };
+            for (at, symbol) in [
+                ((left, 1), "╭"),
+                ((right, 1), "╮"),
+                ((left, 12), "│"),
+                ((right, 12), "│"),
+                ((left, bottom), "╰"),
+                ((right, bottom), "╯"),
+            ] {
+                assert_eq!((buf[at].symbol(), buf[at].fg), (symbol, color), "{at:?}");
+            }
+        }
+        assert_eq!(find(&buf, "╭ Places ─"), Some((0, 1)));
+    }
+}
+
+#[test]
+fn a_click_on_a_place_opens_it_in_the_list() {
+    let (dir, mut app) = places_view();
+    let (buf, _) = draw(&mut app, SCREEN);
+    // In the sidebar, which comes first, and not the folder in the list.
+    let at = find_entry(&buf, "Videos").unwrap();
+    assert!(app.places.area.unwrap().contains(at.into()));
+    assert!(click(&mut app, at).is_none());
+    assert_eq!(app.left.dir, dir.path().join("Videos"));
+    assert!(app.preview.pane_focus == PreviewPaneFocus::Folder);
+
+    // The place the list is at is highlighted, but like in an inactive panel.
+    app.places.list = places_in(dir.path(), &["Music", "Videos"]);
+    let (buf, _) = draw(&mut app, SCREEN);
+    let theme = *ui::theme::theme_spec(app.active_theme);
+    assert_eq!(buf[at].bg, theme.bg_inactive_panel);
+    assert_eq!(buf[(at.0, at.1 - 1)].bg, theme.bg_panel);
+
+    // The list next to the sidebar is still hit where it is drawn.
+    let inside = find_entry(&buf, "inside").unwrap();
+    assert!(inside.0 > app.places.area.unwrap().right());
+    app.left.selected_index = 99;
+    click(&mut app, inside);
+    assert_eq!(app.left.selected_index, 0);
+}
+
+#[test]
+fn the_keys_of_the_sidebar_move_its_cursor_only_while_it_has_the_focus() {
+    let (dir, mut app) = places_view();
+    draw(&mut app, SCREEN);
+    let press = |app: &mut App, code| app.handle_places_key(KeyEvent::from(code));
+    let sidebar = app.places.area.unwrap();
+    let wheel_down = |app: &mut App| {
+        mouse(app, MouseEventKind::ScrollDown, sidebar.x + 2, 5);
+    };
+    wheel_down(&mut app);
+    assert_eq!((app.places.cursor, app.left.selected_index), (0, 0));
+
+    app.preview.pane_focus = PreviewPaneFocus::Places;
+    wheel_down(&mut app);
+    assert_eq!((app.places.cursor, app.left.selected_index), (1, 0));
+    assert!(press(&mut app, KeyCode::Down));
+    assert_eq!(app.places.cursor, 1, "the last one");
+    assert!(press(&mut app, KeyCode::Up));
+    assert!(press(&mut app, KeyCode::Left));
+    assert!(!press(&mut app, KeyCode::Char('h')), "works as in the list");
+    let shift_right = KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT);
+    assert!(!app.handle_places_key(shift_right), "scrolls the preview");
+    assert_eq!(app.left.dir, dir.path());
+    assert!(press(&mut app, KeyCode::Enter));
+    assert_eq!(app.left.dir, dir.path().join("Music"));
+    assert!(!app.places_focused());
+}
+
+#[test]
+fn tab_goes_around_the_panes_that_are_shown() {
+    use PreviewPaneFocus::{Folder, Places, Preview};
+    let (_dir, mut app) = places_view();
+    let narrow = Rect::new(0, 0, 50, 24);
+    for (screen, panes) in [
+        (SCREEN, vec![Folder, Preview, Places, Folder]),
+        (narrow, vec![Folder, Preview, Folder]),
+    ] {
+        for forward in [true, false] {
+            let mut panes = panes.clone();
+            if !forward {
+                panes.reverse();
+            }
+            for pair in panes.windows(2) {
+                app.preview.pane_focus = pair[0];
+                draw(&mut app, screen);
+                app.cycle_pane_focus(forward);
+                assert!(app.preview.pane_focus == pair[1]);
+            }
+        }
+    }
+    // Made narrower while the sidebar had the focus.
+    app.preview.pane_focus = Places;
+    let (buf, _) = draw(&mut app, narrow);
+    assert!(find(&buf, "Places").is_none());
+    assert!(app.preview.pane_focus == Folder);
+    assert_eq!(app.preview_pane_frame_areas(narrow).unwrap().0.x, 0);
+}
+
+#[test]
+fn from_the_filter_box_the_keys_lead_to_the_list() {
+    let (_dir, mut app) = places_view();
+    for focus in [PreviewPaneFocus::Places, PreviewPaneFocus::Preview] {
+        app.mode = AppMode::Browsing;
+        app.preview.pane_focus = focus;
+        app.begin_folder_filter();
+        assert!(app.mode == AppMode::FolderFilter);
+        assert!(app.preview.pane_focus == PreviewPaneFocus::Folder);
+    }
+}
+
+#[test]
+fn a_sidebar_too_long_for_the_screen_scrolls_and_clicks_follow() {
+    let (dir, mut app) = places_view();
+    let labels = ["Home", "Desktop", "Pictures", "Music", "Videos"];
+    app.places.list = places_in(dir.path(), &labels);
+    app.places.cursor = 4;
+    app.preview.pane_focus = PreviewPaneFocus::Places;
+    let low = Rect::new(0, 0, 80, 7);
+    let (buf, _) = draw(&mut app, low);
+    let sidebar_row = |y| row_text(&buf, y).chars().take(15).collect::<String>();
+    assert!(sidebar_row(2).contains("Pictures"), "{}", sidebar_row(2));
+    assert!(sidebar_row(4).contains("Videos"));
+    click(&mut app, (4, 3));
+    assert_eq!(app.left.dir, dir.path().join("Music"));
+}
+
+#[test]
+fn the_places_view_comes_after_the_dual_panels() {
+    let dir = dir_with(&["aa"]);
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let mut app = app_in(dir.path());
+    app.cycle_view_mode();
+    assert!(app.view_mode == ViewMode::Preview);
+    app.cycle_view_mode();
+    assert!(app.view_mode == ViewMode::DualPanel);
+    app.active_panel = DualPanelSide::Right;
+    app.try_enter_dir_on_active_panel(sub.clone());
+    app.cycle_view_mode();
+    assert!(app.view_mode == ViewMode::Places);
+    assert_eq!(app.left.dir, sub, "the folder of the active panel");
+    let root = app.places.list.iter().find(|p| p.path == Path::new("/"));
+    assert!(root.is_some());
+    draw(&mut app, SCREEN);
+    assert!(app.places.area.is_some());
+
+    app.cycle_pane_focus(false);
+    app.cycle_view_mode();
+    assert!(app.view_mode == ViewMode::Normal);
+    draw(&mut app, SCREEN);
+    assert!(app.places.area.is_none() && !app.places_focused());
+    assert!(app.preview.target_path.is_none());
+}
+
+#[test]
+fn the_border_next_to_the_sidebar_can_be_moved() {
+    let (_dir, mut app) = places_view();
+    for percent in [20, 50, 80] {
+        app.split_percent.places = percent;
+        let (buf, _) = draw(&mut app, SCREEN);
+        let sidebar = app.places.area.unwrap();
+        let (list, preview) = app.preview_pane_frame_areas(SCREEN).unwrap();
+        assert_eq!(list.x, sidebar.right());
+        assert_eq!(buf[(preview.x, 1)].symbol(), "╭");
+        let share = preview.x - list.x;
+        let expected = (80 - sidebar.width) * percent / 100;
+        assert!(share.abs_diff(expected) <= 1, "{share} of {expected}");
     }
 }
 

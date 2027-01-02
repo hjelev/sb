@@ -359,7 +359,7 @@ pub fn render_help_overlay(
                 ),
                 (
                     format!("Tab / {}", k(Action::GoHome)),
-                    "Edit path (or switch pane in preview) | Go home".to_string(),
+                    "Edit path (split views: next pane) | Go home".to_string(),
                 ),
                 (
                     format!(
@@ -367,7 +367,7 @@ pub fn render_help_overlay(
                         k(Action::TogglePreview),
                         k(Action::ToggleFolderSizes)
                     ),
-                    "Toggle preview | Toggle folder size calc".to_string(),
+                    "Switch view | Toggle folder size calc".to_string(),
                 ),
                 (
                     k(Action::TogglePreviewWrap),

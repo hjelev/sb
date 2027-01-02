@@ -18,9 +18,20 @@ Every key is listed on the [shortcuts page](https://sb.masoko.net/controls.html)
 - `o` uses `open` on macOS and `xdg-open`/`gio open` elsewhere.
 - `s` calculates folder sizes and also shows each folder's newest modification time from anywhere inside it.
 
+## Views
+
+`` ` `` goes through the views; sb starts in the one you quit it in.
+
+- **List**: with all columns.
+- **Preview**: the list and a preview of the selected item.
+- **Dual panels**: two folders side by side, to copy and move between them.
+- **Places**: the preview view with a sidebar of your home folder, Desktop, Documents, Downloads, Pictures, Music, Videos, the root folder and the trash. Only those that exist are listed. Folders with other names are found through `~/.config/user-dirs.dirs`.
+
+`Tab` and `Shift+Tab` switch between the panes. In the sidebar, `Enter` or `→` opens the selected place in the list; a click does the same. In terminals narrower than 60 columns, the sidebar is hidden.
+
 ## Path bar and filters
 
-Press `Tab` while browsing to edit the current path in place.
+Press `Tab` in the list view to edit the current path in place.
 
 - Enter a directory path and press `Enter` to jump there.
 - Add a suffix filter to keep the current directory but narrow visible entries:

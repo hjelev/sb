@@ -69,6 +69,25 @@ pub(crate) fn render_panel_sort(
     }
 }
 
+/// The frame around a panel or pane, brighter for the one with the focus.
+pub(crate) fn panel_block<'a>(
+    title: Line<'a>,
+    focused: bool,
+    theme: &crate::ui::theme::ThemeSpec,
+) -> Block<'a> {
+    let border = if focused {
+        theme.text_normal
+    } else {
+        theme.border
+    };
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .title(title)
+        .border_style(Style::default().fg(border))
+        .style(Style::default().bg(theme.bg_panel).fg(theme.text_normal))
+}
+
 /// The display-style inputs a panel title needs: the active theme plus the
 /// icon-rendering flags. Grouping them keeps `build_panel_title`'s signature
 /// small (and avoids the `too_many_arguments` lint). Build one with

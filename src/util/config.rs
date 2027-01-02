@@ -128,7 +128,8 @@ pub fn last_path_file() -> std::path::PathBuf {
 /// for forward compatibility (allowing new settings to be added without loss).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SbPersistConfig {
-    /// The view mode to restore on next launch: `"Normal"`, `"Preview"`, or `"DualPanel"`.
+    /// The view mode to restore on next launch: `"Normal"`, `"Preview"`, `"DualPanel"`
+    /// or `"Places"`.
     pub view_mode: String,
     /// The active UI theme to restore on next launch.
     pub current_theme: String,
@@ -143,8 +144,8 @@ pub struct SbPersistConfig {
     /// Wrap long lines in the preview pane instead of cutting them at the
     /// edge (toggled with `W`).
     pub preview_wrap: bool,
-    /// Width of the left panel in the split views (`preview_split` and
-    /// `dual_split`, in percent).
+    /// Width of the left panel in the split views (`preview_split`,
+    /// `dual_split` and `places_split`, in percent).
     pub(crate) split_percent: SplitPercent,
     /// Whether the terminal's background is light (`background`).
     pub background: Background,
@@ -293,6 +294,11 @@ impl SbPersistConfig {
                             cfg.split_percent.dual = SplitPercent::clamp(percent);
                         }
                     }
+                    "places_split" => {
+                        if let Ok(percent) = val.parse() {
+                            cfg.split_percent.places = SplitPercent::clamp(percent);
+                        }
+                    }
                     "background" => cfg.background = Background::from_key(val),
                     "disable_clock" => {
                         cfg.disable_clock = match val.to_ascii_lowercase().as_str() {
@@ -422,6 +428,9 @@ impl SbPersistConfig {
         }
         if self.split_percent.dual != default_split.dual {
             lines.push(format!("dual_split = {}", self.split_percent.dual));
+        }
+        if self.split_percent.places != default_split.places {
+            lines.push(format!("places_split = {}", self.split_percent.places));
         }
         if self.background != Background::Auto {
             lines.push(format!("background = {}", self.background.key()));
@@ -600,6 +609,7 @@ mod tests {
             split_percent: SplitPercent {
                 preview: 45,
                 dual: 60,
+                places: 40,
             },
             background: Background::Light,
             filename_color_mode: FilenameColorMode::Less,

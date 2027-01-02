@@ -43,6 +43,16 @@ fn home_trash() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(".Trash"))
 }
 
+/// The folder with the files in the home folder's trash, which may not exist.
+pub fn home_trash_files() -> Option<PathBuf> {
+    let trash = home_trash()?;
+    Some(if cfg!(target_os = "macos") {
+        trash
+    } else {
+        trash.join("files")
+    })
+}
+
 /// Fail as [`move_to_trash`] would if there is no trash for `path`, before
 /// anything is done that depends on it.
 pub fn check_trash_for(path: &Path) -> io::Result<()> {

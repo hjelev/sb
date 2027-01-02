@@ -28,7 +28,8 @@ Everything works without configuration. Most settings can be changed inside sb; 
 - `ai_provider = groq`: AI commit message provider (`groq` or `github`; default `groq`)
 - `ai_model = ...`: model for AI commit messages (leave empty to use the provider default)
 - `ai_api_key = ...`: API key for AI commit messages (overrides the provider environment variable; usually set via the Settings panel)
-- `preview_split`, `dual_split`: width of the left panel in the split views, in percent (20 to 80; usually set with `<` and `>`)
+- `view_mode = Normal|Preview|DualPanel|Places`: the view sb starts in; set to the last one on quitting
+- `preview_split`, `dual_split`, `places_split`: width of the left panel in the split views, in percent (20 to 80; usually set with `<` and `>`). With places, of the room next to the sidebar
 - `background = light|dark`: background of the terminal, if it doesn't tell (usually set in Themes)
 - `shortcut_<id> = <combo>`: custom key binding for a browsing command (e.g. `shortcut_rename = u`, `shortcut_sort_menu = ctrl+t`; usually set via the Shortcuts panel)
 - Nerd Fonts and file name colors can be toggled live from the Themes menu (the choice is persisted here alongside the active theme and view mode)

@@ -376,6 +376,7 @@ pub(crate) fn draw_frame(f: &mut Frame, app: &mut App, user: &str, hostname: &st
         scrollbar_in_main,
     };
     render_header(f, app, &ctx, user, hostname);
+    render_places(f, app, &ctx);
     let tl = render_table(f, app, &ctx);
     render_scrollbar_and_preview(f, app, &ctx, &tl);
     render_overlays(f, app, &ctx);

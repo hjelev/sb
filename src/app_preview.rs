@@ -41,17 +41,7 @@ const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(60);
 impl App {
     pub(crate) fn cycle_view_mode(&mut self) {
         match self.view_mode {
-            ViewMode::Normal => {
-                self.view_mode = ViewMode::Preview;
-                self.preview.scroll_offset = 0;
-                self.preview.pane_focus = PreviewPaneFocus::Folder;
-                self.preview.lines = vec!["Loading preview...".to_string()];
-                self.preview.footer = None;
-                self.preview.image_rgb = None;
-                self.preview.image_png = None;
-                self.preview.native_last_key = None;
-                self.request_preview_for_selected();
-            }
+            ViewMode::Normal => self.show_preview_pane(ViewMode::Preview),
             ViewMode::Preview => {
                 self.clear_preview_state();
                 // The folder filter (/) is not available in dual panel mode, so
@@ -76,7 +66,7 @@ impl App {
                 self.refresh_right_panel_or_report();
             }
             ViewMode::DualPanel => {
-                // Preserve the active panel's directory when returning to normal mode
+                // Stay in the active panel's directory
                 self.left.dir = self.active_panel_dir();
                 self.view_mode = ViewMode::Normal;
                 self.right.dir = std::path::PathBuf::new();
@@ -91,8 +81,32 @@ impl App {
                 self.active_panel = DualPanelSide::Left;
                 // Refresh entries to match the new current_dir
                 self.refresh_entries_or_report();
+                self.show_preview_pane(ViewMode::Places);
+            }
+            ViewMode::Places => {
+                self.clear_preview_state();
+                self.view_mode = ViewMode::Normal;
             }
         }
+    }
+
+    /// Go from a view without a preview pane to `view`, which has one.
+    pub(crate) fn show_preview_pane(&mut self, view: ViewMode) {
+        self.view_mode = view;
+        if self.is_places_mode() {
+            self.places.reload();
+        }
+        self.preview.scroll_offset = 0;
+        self.preview.pane_focus = PreviewPaneFocus::Folder;
+        self.preview.lines = vec!["Loading preview...".to_string()];
+        self.preview.footer = None;
+        self.preview.image_rgb = None;
+        self.preview.image_png = None;
+        self.preview.native_last_key = None;
+        // Some previews are made for the width of the pane, which differs
+        // between the views.
+        self.preview.cache.clear();
+        self.request_preview_for_selected();
     }
 
     /// The image on the screen stays tracked in `native_last_key`: the event
@@ -123,11 +137,22 @@ impl App {
         self.cycle_view_mode();
     }
 
-    pub(crate) fn toggle_preview_pane_focus(&mut self) {
-        self.preview.pane_focus = match self.preview.pane_focus {
-            PreviewPaneFocus::Folder => PreviewPaneFocus::Preview,
-            PreviewPaneFocus::Preview => PreviewPaneFocus::Folder,
+    /// Focus the next pane to the right, or else to the left, from the last one
+    /// on to the first.
+    pub(crate) fn cycle_pane_focus(&mut self, forward: bool) {
+        use PreviewPaneFocus::{Folder, Places, Preview};
+        let has_places = self.places.area.is_some();
+        let next = match (self.preview.pane_focus, forward) {
+            (Folder, true) | (Places, false) => Preview,
+            (Preview, true) | (Folder, false) if has_places => Places,
+            (Folder, false) => Preview,
+            (Preview, _) | (Places, true) => Folder,
         };
+        if next == Places {
+            self.focus_places();
+        } else {
+            self.preview.pane_focus = next;
+        }
     }
 
     pub(crate) fn preview_focus_is_preview(&self) -> bool {

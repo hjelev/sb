@@ -107,20 +107,8 @@ pub(crate) fn render_scrollbar_and_preview(
                 Line::from(Span::raw(" Preview "))
             };
 
-            let preview_block = Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .title(preview_title)
-                .border_style(Style::default().fg(if app.preview_focus_is_preview() {
-                    active_theme.text_normal
-                } else {
-                    active_theme.border
-                }))
-                .style(
-                    Style::default()
-                        .bg(active_theme.bg_panel)
-                        .fg(active_theme.text_normal),
-                );
+            let preview_block =
+                panel_block(preview_title, app.preview_focus_is_preview(), &active_theme);
             let preview_inner = preview_block.inner(preview_area);
             f.render_widget(preview_block, preview_area);
 
@@ -341,22 +329,8 @@ pub(crate) fn render_scrollbar_and_preview(
             );
 
             let title_width = right_title.width();
-            let right_block = Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .title(right_title)
-                .border_style(Style::default().fg(
-                    if app.active_panel == crate::DualPanelSide::Right {
-                        active_theme.text_normal
-                    } else {
-                        active_theme.border
-                    },
-                ))
-                .style(
-                    Style::default()
-                        .bg(active_theme.bg_panel)
-                        .fg(active_theme.text_normal),
-                );
+            let right_active = app.active_panel == crate::DualPanelSide::Right;
+            let right_block = panel_block(right_title, right_active, &active_theme);
             f.render_widget(right_block, preview_area);
             render_panel_sort(
                 f,

@@ -8,7 +8,7 @@ use crate::{App, FilenameColorMode, ui};
 use devicons::{File as DevFile, Theme, icon_for_file};
 use ratatui::prelude::*;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct EntryRenderCache {
     pub(crate) raw_name: String,
     pub(crate) icon_glyph: String,

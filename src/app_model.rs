@@ -338,6 +338,8 @@ impl SortMode {
 pub(crate) struct SplitPercent {
     pub(crate) preview: u16,
     pub(crate) dual: u16,
+    /// Of what the sidebar leaves.
+    pub(crate) places: u16,
 }
 
 impl Default for SplitPercent {
@@ -345,6 +347,7 @@ impl Default for SplitPercent {
         Self {
             preview: 33,
             dual: 50,
+            places: 50,
         }
     }
 }
@@ -424,6 +427,8 @@ pub(crate) enum PreviewPaneFocus {
     #[default]
     Folder,
     Preview,
+    /// The sidebar, which only the places view has.
+    Places,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -432,6 +437,8 @@ pub(crate) enum ViewMode {
     Normal,
     Preview,
     DualPanel,
+    /// Like `Preview`, with a sidebar; see `app_places`.
+    Places,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]

@@ -18,6 +18,9 @@ pub(crate) fn handle_browsing_key(
     key: KeyEvent,
     deferred: &mut VecDeque<Event>,
 ) -> io::Result<KeyDispatchOutcome> {
+    if app.places_focused() && app.handle_places_key(key) {
+        return Ok(KeyDispatchOutcome::Ok);
+    }
     match key.code {
         KeyCode::Esc if app.folder_filter_visible => {
             app.clear_folder_filter();
@@ -47,12 +50,13 @@ pub(crate) fn handle_browsing_key(
                     app.refresh_current_dir_free_space();
                 }
             } else if app.is_preview_mode() {
-                app.toggle_preview_pane_focus();
+                app.cycle_pane_focus(true);
             } else {
                 let current = app.current_path_edit_value();
                 app.begin_input_edit(AppMode::PathEditing, current);
             }
         }
+        KeyCode::BackTab if app.is_preview_mode() => app.cycle_pane_focus(false),
         KeyCode::Char(' ') | KeyCode::Insert => {
             let panel = app.active_panel_state_mut();
             if !panel.entries.is_empty() {

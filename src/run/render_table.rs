@@ -4,15 +4,9 @@ use crate::ui::list_metrics::*;
 pub(crate) fn render_table(f: &mut Frame, app: &mut App, ctx: &RenderCtx) -> TableLayout {
     let active_theme = ctx.theme;
     let chunks = [ctx.main, ctx.footer];
-    let header_reserved_rows = ctx.header_rows;
 
     // --- Table ---
-    let content_area = Rect::new(
-        chunks[0].x,
-        chunks[0].y + header_reserved_rows,
-        chunks[0].width,
-        chunks[0].height.saturating_sub(header_reserved_rows),
-    );
+    let content_area = ctx.content();
     let (list_frame_area, preview_frame_area) = if let Some((left, right)) = app.split(content_area)
     {
         (left, Some(right))
@@ -35,27 +29,12 @@ pub(crate) fn render_table(f: &mut Frame, app: &mut App, ctx: &RenderCtx) -> Tab
         );
 
         let title_width = left_title.width();
-        let left_border_color = if app.is_dual_panel_mode() {
-            if app.active_panel == crate::DualPanelSide::Left {
-                active_theme.text_normal
-            } else {
-                active_theme.border
-            }
-        } else if app.preview_focus_is_preview() {
-            active_theme.border
+        let focused = if app.is_dual_panel_mode() {
+            app.active_panel == crate::DualPanelSide::Left
         } else {
-            active_theme.text_normal
+            app.preview.pane_focus == crate::PreviewPaneFocus::Folder
         };
-        let left_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(left_title)
-            .border_style(Style::default().fg(left_border_color));
-        let left_block = left_block.style(
-            Style::default()
-                .bg(active_theme.bg_panel)
-                .fg(active_theme.text_normal),
-        );
+        let left_block = panel_block(left_title, focused, &active_theme);
         f.render_widget(left_block, list_frame_area);
         render_panel_sort(
             f,
@@ -101,7 +80,7 @@ pub(crate) fn render_table(f: &mut Frame, app: &mut App, ctx: &RenderCtx) -> Tab
         None
     };
     let date_rank_by_ts = &app.left.list_aggregates.date_rank_by_ts;
-    let left_pill_color = if app.right_panel_active() {
+    let left_pill_color = if app.right_panel_active() || app.places_focused() {
         active_theme.bg_inactive_panel
     } else {
         active_theme.bg_selected

@@ -256,7 +256,7 @@ pub static ACTIONS: &[ActionSpec] = &[
     ActionSpec {
         action: Action::TogglePreview,
         id: "toggle_preview",
-        label: "Toggle preview mode",
+        label: "Next view (list, preview, dual, places)",
         category: NAV,
         default: KeyCombo::char('`'),
         fixed_alt: None,

@@ -999,6 +999,10 @@ impl App {
                     }
                 }
                 let scroll_up = matches!(mouse.kind, MouseEventKind::ScrollUp);
+                let at = Position::new(mouse.column, mouse.row);
+                if self.handle_places_wheel(at, !scroll_up) {
+                    return None;
+                }
                 // Preview mode: the wheel acts on the pane under the pointer,
                 // whichever pane has keyboard focus.
                 if self.mode == AppMode::Browsing
@@ -1051,6 +1055,10 @@ impl App {
                     return None;
                 }
                 if matches!(self.mode, AppMode::Browsing | AppMode::PathEditing) {
+                    if self.places_focused() {
+                        // There the key does nothing.
+                        self.preview.pane_focus = PreviewPaneFocus::Folder;
+                    }
                     return Some(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
                 }
             }
@@ -1123,6 +1131,10 @@ impl App {
                 }
                 self.left.list_scroll_dragging = false;
                 self.right.list_scroll_dragging = false;
+                let at = Position::new(mouse.column, mouse.row);
+                if self.handle_places_click(at) {
+                    return None;
+                }
                 if self.handle_preview_pane_tab_click(mouse.column, mouse.row, area) {
                     return None;
                 }
@@ -1133,7 +1145,6 @@ impl App {
                 if let Some(key) = self.handle_footer_shortcut_click(mouse.column, mouse.row) {
                     return Some(key);
                 }
-                let at = Position::new(mouse.column, mouse.row);
                 if let Some(key) = self.handle_list_click(at, mouse.modifiers, area, was_active) {
                     return Some(key);
                 }

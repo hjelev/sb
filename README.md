@@ -101,7 +101,7 @@ More screenshots and themes are [on the website](https://sb.masoko.net/screensho
 | Key | Action |
 | --- | --- |
 | `↑` `↓` `←` `→` | Move, go to the parent folder, open |
-| `` ` `` | Switch between list, preview and dual panels |
+| `` ` `` | Switch between list, preview, dual panels and places |
 | `Space` | Mark or unmark |
 | `c` / `v` / `m` | Copy / paste / move here |
 | `r` / `d` | Rename / delete |

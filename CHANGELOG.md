@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A fourth view, after the dual panels (`` ` ``): the list and the preview with a sidebar of places, which are your home, its folders like Documents and Downloads, the root folder and the trash. Click a place, or go there with `Tab` or `Shift+Tab` and press `Enter`
+- `Shift+Tab` switches panes in the preview, too
+
+### Fixed
+- After filtering the folder while the preview had the focus, the arrow keys move in the list
+- A moved border of the preview is taken into account for the first preview after the start
+
 ## [0.15.5] - 2027-01-02
 
 ### Added
