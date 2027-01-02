@@ -21,41 +21,10 @@ pub(crate) fn handle_ssh_picker_key(
             }
         }
         KeyCode::Enter | KeyCode::Right => {
-            if let Some(entry) = app.remote.entries.get(app.remote.picker_selection).cloned() {
-                match entry {
-                    entry @ (RemoteEntry::Ssh(_) | RemoteEntry::Rclone { .. }) => {
-                        match app.open_remote(&entry) {
-                            Ok(false) => {}
-                            Ok(true) => terminal.clear()?,
-                            Err(e) => {
-                                app.set_status(format!("failed to mount {}: {e}", entry.alias()))
-                            }
-                        }
-                    }
-                    RemoteEntry::ArchiveMount {
-                        mount_path,
-                        archive_name,
-                    } => {
-                        if mount_path.is_dir() {
-                            app.mode = AppMode::Browsing;
-                            app.try_enter_dir_on_active_panel(mount_path);
-                        } else {
-                            app.set_status(format!("mount not available: {}", archive_name));
-                            app.mode = AppMode::Browsing;
-                        }
-                    }
-                    RemoteEntry::LocalMount {
-                        mount_path, name, ..
-                    } => {
-                        if crate::util::mounts::is_dir_or_slow(&mount_path) {
-                            app.mode = AppMode::Browsing;
-                            app.try_enter_dir_on_active_panel(mount_path);
-                        } else {
-                            app.set_status(format!("mount not available: {}", name));
-                            app.mode = AppMode::Browsing;
-                        }
-                    }
-                }
+            if let Some(entry) = app.remote.entries.get(app.remote.picker_selection).cloned()
+                && app.open_remote_entry(&entry)
+            {
+                terminal.clear()?;
             }
         }
         KeyCode::Char('u') | KeyCode::Delete => {

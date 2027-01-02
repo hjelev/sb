@@ -350,16 +350,20 @@ impl App {
         mounts
     }
 
-    /// List the remotes, those of rclone as known so far: asking it anew may
-    /// take a while (or for good, with a `password_command` that hangs), so
-    /// that runs on a worker thread.
+    /// List the remotes, those of rclone as known so far.
     pub(crate) fn refresh_remote_entries(&mut self) {
+        self.request_rclone_remotes();
+        self.collect_remote_entries();
+    }
+
+    /// Ask rclone for its remotes anew. That may take a while (or for good, with
+    /// a `password_command` that hangs), so it runs on a worker thread.
+    pub(crate) fn request_rclone_remotes(&mut self) {
         if self.integration_active("rclone") && self.remote.rclone_rx.is_none() {
             self.remote.rclone_rx = Some(spawn_worker(|tx| {
                 let _ = tx.send(App::parse_rclone_remotes());
             }));
         }
-        self.collect_remote_entries();
     }
 
     pub(crate) fn pump_rclone_remotes(&mut self) {
@@ -370,7 +374,8 @@ impl App {
         self.collect_remote_entries();
     }
 
-    fn collect_remote_entries(&mut self) {
+    /// Also lists them in the sidebar of the places view, if they belong there.
+    pub(crate) fn collect_remote_entries(&mut self) {
         let has_sshfs = self.integration_active("sshfs");
         let has_rclone = self.integration_active("rclone");
         let mut entries: Vec<RemoteEntry> = Vec::new();
@@ -409,6 +414,7 @@ impl App {
                 .picker_selection
                 .min(self.remote.entries.len() - 1);
         }
+        self.list_places();
     }
 
     pub(crate) fn current_remote_mount(&self) -> Option<&SshMount> {
@@ -461,9 +467,20 @@ impl App {
 
     /// Whether the files of `entry` can be reached right now.
     pub(crate) fn is_remote_mounted(&self, entry: &RemoteEntry) -> bool {
+        self.remote_mount_path(entry).is_some()
+    }
+
+    /// The folder with the files of `entry`, if it is mounted.
+    pub(crate) fn remote_mount_path<'a>(&'a self, entry: &'a RemoteEntry) -> Option<&'a Path> {
         match entry {
-            RemoteEntry::ArchiveMount { .. } | RemoteEntry::LocalMount { .. } => true,
-            _ => self.remote.ssh_mounts.iter().any(|m| m.is_of(entry)),
+            RemoteEntry::ArchiveMount { mount_path, .. }
+            | RemoteEntry::LocalMount { mount_path, .. } => Some(mount_path),
+            _ => {
+                let mut mounts = self.remote.ssh_mounts.iter();
+                mounts
+                    .find(|m| m.is_of(entry))
+                    .map(|m| m.mount_path.as_path())
+            }
         }
     }
 
@@ -531,11 +548,34 @@ impl App {
         self.remote.failed = Some((entry, reason));
     }
 
+    /// Open `entry`, connecting first if needed. Returns whether the terminal
+    /// was handed out and needs a full repaint.
+    pub(crate) fn open_remote_entry(&mut self, entry: &RemoteEntry) -> bool {
+        match entry {
+            RemoteEntry::Ssh(_) | RemoteEntry::Rclone { .. } => {
+                self.open_remote(entry).unwrap_or_else(|e| {
+                    self.set_status(format!("failed to mount {}: {e}", entry.alias()));
+                    false
+                })
+            }
+            RemoteEntry::ArchiveMount { mount_path, .. }
+            | RemoteEntry::LocalMount { mount_path, .. } => {
+                self.mode = AppMode::Browsing;
+                if crate::util::mounts::is_dir_or_slow(mount_path) {
+                    self.try_enter_dir_on_active_panel(mount_path.clone());
+                } else {
+                    self.set_status(format!("mount not available: {}", entry.alias()));
+                }
+                false
+            }
+        }
+    }
+
     /// Open the mount of an SSH host or rclone remote, connecting first if
     /// needed. Connecting runs in the background without prompts, while the
     /// picker stays open; see [`Self::pump_remote_mount`] for how it ends. Returns whether the
     /// terminal was handed out and needs a full repaint.
-    pub(crate) fn open_remote(&mut self, entry: &RemoteEntry) -> io::Result<bool> {
+    fn open_remote(&mut self, entry: &RemoteEntry) -> io::Result<bool> {
         let alias = entry.alias().to_string();
         let return_dir = self.active_panel_dir();
         if let Some(mount) = self.remote.ssh_mounts.iter_mut().find(|m| m.is_of(entry)) {
@@ -674,8 +714,11 @@ impl App {
     /// Handle a finished background connection. The user may have moved on in
     /// the meantime, so the panel and the terminal are only taken over when
     /// they are still where they started it. Returns whether the terminal was
-    /// handed out and needs a full repaint.
+    /// handed out, also by something else before, and needs a full repaint.
     pub(crate) fn pump_remote_mount(&mut self) -> io::Result<bool> {
+        if std::mem::take(&mut self.remote.needs_repaint) {
+            return Ok(true);
+        }
         for msg in drain_channel(&mut self.remote.icon_rx) {
             if let RemoteMountMsg::OsIcon(path, icon) = msg
                 && let Some(m) = self
@@ -708,6 +751,7 @@ impl App {
             Ok(()) => {
                 let path = job.mount.mount_path.clone();
                 self.remote.ssh_mounts.push(job.mount);
+                self.collect_remote_entries();
                 self.remote.icon_rx = Some(job.rx);
                 if user_waits {
                     self.clear_status();

@@ -94,7 +94,7 @@ impl App {
     pub(crate) fn show_preview_pane(&mut self, view: ViewMode) {
         self.view_mode = view;
         if self.is_places_mode() {
-            self.places.reload();
+            self.load_places();
         }
         self.preview.scroll_offset = 0;
         self.preview.pane_focus = PreviewPaneFocus::Folder;

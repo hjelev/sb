@@ -9,10 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - A fourth view, after the dual panels (`` ` ``): the list and the preview with a sidebar of places, which are your home, its folders like Documents and Downloads, the root folder and the trash. Click a place, or go there with `Tab` or `Shift+Tab` and press `Enter`
+- The Settings panel has switches for what the sidebar lists: places, bookmarks, remote mounts or any combination of them. Remotes that are not mounted are dim; opening one connects to it
+- The rows of the Settings panel can be clicked
 - `Shift+Tab` switches panes in the preview, too
 
 ### Fixed
 - After filtering the folder while the preview had the focus, the arrow keys move in the list
+- In a low terminal, the Settings panel scrolls to the selected row
 - A moved border of the preview is taken into account for the first preview after the start
 
 ## [0.15.5] - 2027-01-02

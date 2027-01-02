@@ -69,22 +69,27 @@ pub(crate) fn render_panel_sort(
     }
 }
 
-/// The frame around a panel or pane, brighter for the one with the focus.
+/// The color of the frame around a panel or pane, brighter for the one with the
+/// focus.
+pub(crate) fn panel_border_color(focused: bool, theme: &crate::ui::theme::ThemeSpec) -> Color {
+    if focused {
+        theme.text_normal
+    } else {
+        theme.border
+    }
+}
+
+/// The frame around a panel or pane.
 pub(crate) fn panel_block<'a>(
     title: Line<'a>,
     focused: bool,
     theme: &crate::ui::theme::ThemeSpec,
 ) -> Block<'a> {
-    let border = if focused {
-        theme.text_normal
-    } else {
-        theme.border
-    };
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .title(title)
-        .border_style(Style::default().fg(border))
+        .border_style(Style::default().fg(panel_border_color(focused, theme)))
         .style(Style::default().bg(theme.bg_panel).fg(theme.text_normal))
 }
 

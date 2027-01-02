@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 use crate::util::background::{pump_once, spawn_worker};
 use crate::{AiCommitMsg, AiKeyCheckMsg, AiKeyStatus, App, AppMode};
 
+/// The rows of the Settings panel that are about the AI; they come first.
+pub(crate) const AI_SETTINGS_ROWS: usize = 4;
+
 /// Wait this long after the last keystroke before validating the API key, so a
 /// pasted or typed key is only tested once the user pauses.
 const KEY_CHECK_DEBOUNCE: Duration = Duration::from_millis(600);
@@ -336,6 +339,15 @@ impl App {
         self.maybe_check_api_key();
         self.set_status(format!("AI provider: {}", AI_PROVIDERS[next].label));
         self.persist_ai_settings();
+    }
+
+    /// Move to another row of the Settings panel. Leaving the API key checks it.
+    pub(crate) fn select_settings_row(&mut self, row: usize) {
+        let was_key = self.settings_selected == 2;
+        self.settings_selected = row.min(crate::ui::panels::SETTINGS_ROWS - 1);
+        if was_key && self.settings_selected != 2 {
+            self.maybe_check_api_key();
+        }
     }
 
     /// Append a character to the focused Settings text field (Model or API Key).

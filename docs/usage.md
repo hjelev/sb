@@ -27,7 +27,9 @@ Every key is listed on the [shortcuts page](https://sb.masoko.net/controls.html)
 - **Dual panels**: two folders side by side, to copy and move between them.
 - **Places**: the preview view with a sidebar of your home folder, Desktop, Documents, Downloads, Pictures, Music, Videos, the root folder and the trash. Only those that exist are listed. Folders with other names are found through `~/.config/user-dirs.dirs`.
 
-`Tab` and `Shift+Tab` switch between the panes. In the sidebar, `Enter` or `→` opens the selected place in the list; a click does the same. In terminals narrower than 60 columns, the sidebar is hidden.
+`Tab` and `Shift+Tab` switch between the panes. In the sidebar, `Enter` or `→` opens the selected place in the list; a click does the same.
+
+The sidebar can also list your bookmarks and what is in the Remote Mounts tab. Choose any combination in the **Settings** panel (`h`, then `Tab`). Remotes that are not mounted are dim; opening one connects to it first. In terminals narrower than 60 columns, the sidebar is hidden.
 
 ## Path bar and filters
 

@@ -299,7 +299,13 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
             }
         };
         use ui::panels::SettingsRowStatus;
-        let rows = [
+        let on_off = |label, on| ui::panels::SettingsRow {
+            label,
+            value: if on { "On" } else { "Off" },
+            dim_value: !on,
+            status: SettingsRowStatus::None,
+        };
+        let mut rows = vec![
             ui::panels::SettingsRow {
                 label: "Provider",
                 value: provider.label,
@@ -318,13 +324,10 @@ pub(crate) fn render_overlays(f: &mut Frame, app: &mut App, ctx: &RenderCtx) {
                 dim_value: key_is_fallback,
                 status: key_status,
             },
-            ui::panels::SettingsRow {
-                label: "Auto AI commit message",
-                value: if app.ai.auto_commit { "On" } else { "Off" },
-                dim_value: !app.ai.auto_commit,
-                status: SettingsRowStatus::None,
-            },
+            on_off("Auto AI commit message", app.ai.auto_commit),
         ];
+        let in_sidebar = |group| app.places.shown.contains(&group);
+        rows.extend(crate::PlacesGroup::ALL.map(|group| on_off(group.label(), in_sidebar(group))));
         ui::panels::render_settings_overlay(
             f,
             ui::panels::OverlayChrome {

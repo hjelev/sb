@@ -1,5 +1,5 @@
-//! The places view: a sidebar with the user's folders left of the list and the
-//! preview.
+//! The places view: a sidebar with the user's folders, and if wanted bookmarks
+//! and remote mounts, left of the list and the preview.
 
 use std::path::{Path, PathBuf};
 
@@ -7,22 +7,71 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 use ratatui::widgets::TableState;
 
-use crate::{App, PreviewPaneFocus, ViewMode};
+use crate::util::classify::display_name;
+use crate::{App, PlacesGroup, PreviewPaneFocus, RemoteEntry, ViewMode};
 
-/// Fits the longest label with its icon and the frame.
+/// Fits the longest label of the places with its icon and the frame.
 const WIDTH: u16 = 17;
 /// What the cursor and mark signs take, which replace the colors.
 const NO_COLOR_EXTRA_WIDTH: u16 = 3;
 /// In a narrower terminal the list and the preview need all the room.
 const MIN_SCREEN_WIDTH: u16 = 60;
 
-pub(crate) struct Place {
-    pub(crate) label: &'static str,
-    pub(crate) path: PathBuf,
+#[derive(Clone, PartialEq)]
+pub(crate) enum PlaceTarget {
+    /// The line above a further group, with its name; nothing to open.
+    Heading,
+    Folder(PathBuf),
+    Remote(RemoteEntry),
 }
 
-#[derive(Default)]
+/// A row of the sidebar.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Place {
+    pub(crate) label: String,
+    pub(crate) target: PlaceTarget,
+}
+
+impl Place {
+    pub(crate) fn folder(label: impl Into<String>, path: PathBuf) -> Self {
+        Self {
+            label: label.into(),
+            target: PlaceTarget::Folder(path),
+        }
+    }
+
+    fn remote(entry: &RemoteEntry) -> Self {
+        let label = match entry {
+            // Its alias starts with where it was found, which takes the room.
+            RemoteEntry::LocalMount { mount_path, .. } => display_name(mount_path),
+            _ => entry.alias().to_string(),
+        };
+        Self {
+            label,
+            target: PlaceTarget::Remote(entry.clone()),
+        }
+    }
+
+    fn heading(group: PlacesGroup) -> Self {
+        Self {
+            label: group.label().to_string(),
+            target: PlaceTarget::Heading,
+        }
+    }
+
+    pub(crate) fn is_heading(&self) -> bool {
+        self.target == PlaceTarget::Heading
+    }
+}
+
 pub(crate) struct PlacesState {
+    /// Which groups to list; changed in the Settings panel.
+    pub(crate) shown: Vec<PlacesGroup>,
+    /// The folders of the first group, as last looked up.
+    folders: Vec<Place>,
+    /// The name of the group at the top; the others have a heading.
+    pub(crate) title: &'static str,
+    /// The rows. The first is never a heading, and a place follows each one.
     pub(crate) list: Vec<Place>,
     /// The row the keys act on while the sidebar has the focus.
     pub(crate) cursor: usize,
@@ -32,17 +81,42 @@ pub(crate) struct PlacesState {
     pub(crate) area: Option<Rect>,
 }
 
-impl PlacesState {
-    /// Look up which places there are. Not for drawing: it reads the disk.
-    pub(crate) fn reload(&mut self) {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        // Next to our own folder, in the same place for all programs.
-        let user_dirs = crate::util::config::config_dir().with_file_name("user-dirs.dirs");
-        let user_dirs = std::fs::read_to_string(user_dirs).unwrap_or_default();
-        let trash = crate::util::trash::home_trash_files();
-        self.list = existing_places(home.as_deref(), &user_dirs, trash);
-        self.cursor = self.cursor.min(self.list.len().saturating_sub(1));
+impl Default for PlacesState {
+    fn default() -> Self {
+        Self {
+            shown: vec![PlacesGroup::Places],
+            folders: Vec::new(),
+            title: PlacesGroup::Places.label(),
+            list: Vec::new(),
+            cursor: 0,
+            table: TableState::default(),
+            area: None,
+        }
     }
+}
+
+impl PlacesState {
+    /// Rows may shift: keep the cursor on the same one.
+    fn set_list(&mut self, list: Vec<Place>) {
+        let old = std::mem::replace(&mut self.list, list);
+        let selected = old.get(self.cursor);
+        if selected.is_some() && self.list.get(self.cursor) == selected {
+            return;
+        }
+        let same = self.list.iter().position(|place| Some(place) == selected);
+        let row = same.unwrap_or(self.cursor.min(self.list.len().saturating_sub(1)));
+        let on_heading = self.list.get(row).is_some_and(Place::is_heading);
+        self.cursor = row + usize::from(on_heading);
+    }
+}
+
+fn look_up_folders() -> Vec<Place> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    // Next to our own folder, in the same place for all programs.
+    let user_dirs = crate::util::config::config_dir().with_file_name("user-dirs.dirs");
+    let user_dirs = std::fs::read_to_string(user_dirs).unwrap_or_default();
+    let trash = crate::util::trash::home_trash_files();
+    existing_places(home.as_deref(), &user_dirs, trash)
 }
 
 /// The places that exist. `user_dirs` is the content of the `user-dirs.dirs`
@@ -76,7 +150,7 @@ fn existing_places(home: Option<&Path>, user_dirs: &str, trash: Option<PathBuf>)
     places
         .into_iter()
         .filter(|(_, path)| path.is_dir())
-        .map(|(label, path)| Place { label, path })
+        .map(|(label, path)| Place::folder(label, path))
         .collect()
 }
 
@@ -131,16 +205,103 @@ impl App {
         self.is_places_mode() && self.preview.pane_focus == PreviewPaneFocus::Places
     }
 
+    /// Put the rows together from what was last looked up.
+    pub(crate) fn list_places(&mut self) {
+        let mut title = None;
+        let mut list = Vec::new();
+        for &group in &self.places.shown {
+            let places: Vec<Place> = match group {
+                PlacesGroup::Places => self.places.folders.clone(),
+                PlacesGroup::Bookmarks => self
+                    .bookmarks()
+                    .iter()
+                    .filter_map(|(_, path)| path.clone())
+                    .map(|path| Place::folder(display_name(&path), path))
+                    .collect(),
+                PlacesGroup::Remotes => self.remote.entries.iter().map(Place::remote).collect(),
+            };
+            if places.is_empty() {
+                continue;
+            }
+            if title.is_some() {
+                list.push(Place::heading(group));
+            }
+            title = title.or(Some(group));
+            list.extend(places);
+        }
+        self.places.title = title
+            .or(self.places.shown.first().copied())
+            .unwrap_or(PlacesGroup::Places)
+            .label();
+        self.places.set_list(list);
+    }
+
+    /// Look up which places there are now. Not for drawing: it reads the disk.
+    pub(crate) fn reload_places(&mut self) {
+        let shown = |group| self.places.shown.contains(&group);
+        let (bookmarks, remotes) = (shown(PlacesGroup::Bookmarks), shown(PlacesGroup::Remotes));
+        if shown(PlacesGroup::Places) {
+            self.places.folders = look_up_folders();
+        }
+        if bookmarks {
+            self.refresh_bookmarks_cache();
+        }
+        if remotes {
+            self.collect_remote_entries();
+        }
+        self.list_places();
+    }
+
+    /// As [`Self::reload_places`], and ask rclone for its remotes: for when the
+    /// sidebar appears or is to list something else.
+    pub(crate) fn load_places(&mut self) {
+        if self.places.shown.contains(&PlacesGroup::Remotes) {
+            self.request_rclone_remotes();
+        }
+        self.reload_places();
+    }
+
+    /// The group of the selected row of the Settings panel, if it is for one.
+    pub(crate) fn selected_places_group(&self) -> Option<PlacesGroup> {
+        let row = self
+            .settings_selected
+            .checked_sub(crate::app_ai::AI_SETTINGS_ROWS)?;
+        PlacesGroup::ALL.get(row).copied()
+    }
+
+    /// List `group` in the sidebar, or no longer.
+    pub(crate) fn toggle_places_group(&mut self, group: PlacesGroup) {
+        let shown = group.toggled_in(&self.places.shown);
+        self.places.shown.clone_from(&shown);
+        if self.is_places_mode() {
+            self.load_places();
+        }
+        self.persist_setting(move |cfg| cfg.places_show = shown);
+    }
+
+    /// The folder that opening `place` leads to. None for a remote that is not
+    /// mounted.
+    pub(crate) fn place_dir<'a>(&'a self, place: &'a Place) -> Option<&'a Path> {
+        match &place.target {
+            PlaceTarget::Heading => None,
+            PlaceTarget::Folder(path) => Some(path),
+            PlaceTarget::Remote(entry) => self.remote_mount_path(entry),
+        }
+    }
+
     /// The place the list shows; not one it is merely somewhere below.
     pub(crate) fn current_place(&self) -> Option<usize> {
-        self.places
-            .list
-            .iter()
-            .position(|place| place.path == self.left.dir)
+        let is_shown = |place: &Place| self.place_dir(place) == Some(&self.left.dir);
+        let places = &self.places;
+        // A folder can be listed twice, as a bookmark, too: then the one opened.
+        if places.list.get(places.cursor).is_some_and(is_shown) {
+            return Some(places.cursor);
+        }
+        places.list.iter().position(is_shown)
     }
 
     pub(crate) fn focus_places(&mut self) {
-        self.places.reload();
+        self.reload_places();
         if let Some(current) = self.current_place() {
             self.places.cursor = current;
         }
@@ -151,20 +312,32 @@ impl App {
         let Some(place) = self.places.list.get(index) else {
             return;
         };
-        let path = place.path.clone();
+        let target = place.target.clone();
         self.places.cursor = index;
         self.preview.pane_focus = PreviewPaneFocus::Folder;
-        self.try_enter_dir_on_active_panel(path);
+        match target {
+            PlaceTarget::Heading => {}
+            PlaceTarget::Folder(path) => self.try_enter_dir_on_active_panel(path),
+            PlaceTarget::Remote(entry) => {
+                if self.open_remote_entry(&entry) {
+                    self.remote.needs_repaint = true;
+                }
+            }
+        }
         // If it is gone, take it off the list.
-        self.places.reload();
+        self.reload_places();
     }
 
+    /// To the next row that is not a heading, if there is one.
     fn move_places_cursor(&mut self, down: bool) {
-        if down {
-            crate::util::list::cursor_down(&mut self.places.cursor, self.places.list.len());
+        let places = &self.places;
+        let is_place = |row: &usize| !places.list[*row].is_heading();
+        let next = if down {
+            (places.cursor + 1..places.list.len()).find(is_place)
         } else {
-            crate::util::list::cursor_up(&mut self.places.cursor);
-        }
+            (0..places.cursor).rev().find(is_place)
+        };
+        self.places.cursor = next.unwrap_or(places.cursor);
     }
 
     /// Handle a key while the sidebar has the focus. Returns false for those
@@ -198,7 +371,10 @@ impl App {
         let index = rows
             .contains(at)
             .then(|| self.places.table.offset() + (at.y - rows.y) as usize)
-            .filter(|&index| index < self.places.list.len());
+            .filter(|&index| {
+                let place = self.places.list.get(index);
+                place.is_some_and(|place| !place.is_heading())
+            });
         match index {
             Some(index) => self.open_place(index),
             None => self.focus_places(),
@@ -239,18 +415,22 @@ mod tests {
     }
 
     /// Labels of the places and their paths below `home`.
-    fn listed(home: &Path, user_dirs: &str, trash: Option<PathBuf>) -> Vec<(&'static str, String)> {
+    fn listed(home: &Path, user_dirs: &str, trash: Option<PathBuf>) -> Vec<(String, String)> {
         existing_places(Some(home), user_dirs, trash)
             .into_iter()
             .map(|place| {
-                let path = place.path.strip_prefix(home).unwrap_or(&place.path);
+                let PlaceTarget::Folder(path) = &place.target else {
+                    panic!("{} is no folder", place.label);
+                };
+                let path = path.strip_prefix(home).unwrap_or(path);
                 (place.label, path.to_string_lossy().into_owned())
             })
             .collect()
     }
 
-    fn strings(places: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
-        places.iter().map(|(l, p)| (*l, p.to_string())).collect()
+    fn strings(places: &[(&str, &str)]) -> Vec<(String, String)> {
+        let owned = |(label, path): &(&str, &str)| (label.to_string(), path.to_string());
+        places.iter().map(owned).collect()
     }
 
     #[test]
@@ -302,6 +482,6 @@ mod tests {
     fn without_a_home_folder_there_still_is_the_root() {
         let places = existing_places(None, "", None);
         assert_eq!(places.len(), 1);
-        assert_eq!(places[0].path, Path::new("/"));
+        assert!(places[0] == Place::folder("Root", "/".into()));
     }
 }

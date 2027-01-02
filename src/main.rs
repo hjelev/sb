@@ -407,6 +407,8 @@ struct RemoteState {
     rclone: Vec<RemoteEntry>,
     rclone_rx: Option<Receiver<Vec<RemoteEntry>>>,
     picker_selection: usize,
+    /// A login, asked for from the sidebar, took the screen.
+    needs_repaint: bool,
 }
 
 impl RemoteState {
@@ -586,7 +588,7 @@ struct App {
     /// toggle-row focus flags.
     themes: ThemePanelState,
     /// Selected row in the Settings panel (0=Provider, 1=Model, 2=API Key,
-    /// 3=Auto commit).
+    /// 3=Auto commit, then one for each of `PlacesGroup::ALL`).
     settings_selected: usize,
     /// Active key bindings for Browsing-mode commands (defaults overlaid with
     /// the persisted `shortcut_*` overrides).

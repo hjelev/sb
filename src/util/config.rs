@@ -7,7 +7,7 @@
 use std::env;
 
 use crate::FilenameColorMode;
-use crate::app_model::SplitPercent;
+use crate::app_model::{PlacesGroup, SplitPercent};
 use crate::ui::palette::Background;
 
 /// Application-wide configuration parsed from environment and defaults.
@@ -147,6 +147,9 @@ pub struct SbPersistConfig {
     /// Width of the left panel in the split views (`preview_split`,
     /// `dual_split` and `places_split`, in percent).
     pub(crate) split_percent: SplitPercent,
+    /// What the sidebar of the places view lists (`places_show`, separated by
+    /// commas).
+    pub(crate) places_show: Vec<PlacesGroup>,
     /// Whether the terminal's background is light (`background`).
     pub background: Background,
     /// How file (not folder) names are colored in the list.
@@ -200,6 +203,7 @@ impl Default for SbPersistConfig {
             hide_notes: false,
             preview_wrap: false,
             split_percent: SplitPercent::default(),
+            places_show: vec![PlacesGroup::Places],
             background: Background::Auto,
             filename_color_mode: FilenameColorMode::Full,
             folder_size_enabled: false,
@@ -298,6 +302,11 @@ impl SbPersistConfig {
                         if let Ok(percent) = val.parse() {
                             cfg.split_percent.places = SplitPercent::clamp(percent);
                         }
+                    }
+                    "places_show" => {
+                        let names = split_list(&val.to_ascii_lowercase());
+                        let shown = |group: &PlacesGroup| names.iter().any(|n| n == group.key());
+                        cfg.places_show = PlacesGroup::ALL.into_iter().filter(shown).collect();
                     }
                     "background" => cfg.background = Background::from_key(val),
                     "disable_clock" => {
@@ -431,6 +440,10 @@ impl SbPersistConfig {
         }
         if self.split_percent.places != default_split.places {
             lines.push(format!("places_split = {}", self.split_percent.places));
+        }
+        if self.places_show != [PlacesGroup::Places] {
+            let names: Vec<&str> = self.places_show.iter().map(|group| group.key()).collect();
+            lines.push(format!("places_show = {}", names.join(",")));
         }
         if self.background != Background::Auto {
             lines.push(format!("background = {}", self.background.key()));
@@ -611,6 +624,7 @@ mod tests {
                 dual: 60,
                 places: 40,
             },
+            places_show: vec![PlacesGroup::Bookmarks, PlacesGroup::Remotes],
             background: Background::Light,
             filename_color_mode: FilenameColorMode::Less,
             folder_size_enabled: true,
@@ -633,6 +647,21 @@ mod tests {
         assert_eq!(saved_and_loaded(&cfg), cfg);
         let defaults = SbPersistConfig::default();
         assert_eq!(saved_and_loaded(&defaults), defaults);
+    }
+
+    #[test]
+    fn the_sidebar_lists_what_is_named_in_any_order_or_nothing() {
+        use PlacesGroup::{Bookmarks, Places};
+        for (content, shown) in [
+            ("", vec![Places]),
+            ("places_show = Bookmarks, places", vec![Places, Bookmarks]),
+            ("places_show = bookmarks,unknown", vec![Bookmarks]),
+            ("places_show =", vec![]),
+        ] {
+            let cfg = SbPersistConfig::parse(content);
+            assert_eq!(cfg.places_show, shown, "{content}");
+            assert_eq!(saved_and_loaded(&cfg), cfg);
+        }
     }
 
     #[test]

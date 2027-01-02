@@ -105,7 +105,7 @@ pub(crate) struct ArchiveMount {
     pub(crate) archive_name: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct SshHost {
     pub(crate) alias: String,
     pub(crate) hostname: String,
@@ -113,7 +113,7 @@ pub(crate) struct SshHost {
     pub(crate) port: Option<u16>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum RemoteEntry {
     Ssh(SshHost),
     Rclone {
@@ -356,6 +356,42 @@ impl SplitPercent {
     /// Leave some of both panels.
     pub(crate) fn clamp(percent: u16) -> u16 {
         percent.clamp(20, 80)
+    }
+}
+
+/// What the sidebar of the places view can list, in the order it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlacesGroup {
+    Places,
+    Bookmarks,
+    Remotes,
+}
+
+impl PlacesGroup {
+    pub(crate) const ALL: [Self; 3] = [Self::Places, Self::Bookmarks, Self::Remotes];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Places => "Places",
+            Self::Bookmarks => "Bookmarks",
+            Self::Remotes => "Remote mounts",
+        }
+    }
+
+    /// Its name in the config file.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Places => "places",
+            Self::Bookmarks => "bookmarks",
+            Self::Remotes => "remotes",
+        }
+    }
+
+    /// The groups in `shown` and `self`, or without it if it is one of them.
+    pub(crate) fn toggled_in(self, shown: &[Self]) -> Vec<Self> {
+        let all = Self::ALL.into_iter();
+        all.filter(|group| shown.contains(group) != (*group == self))
+            .collect()
     }
 }
 

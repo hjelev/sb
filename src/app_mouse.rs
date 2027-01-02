@@ -502,6 +502,16 @@ impl App {
                 }
                 Some(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             }
+            AppMode::Settings => {
+                let anchor = Self::tab_overlay_anchor(area);
+                let layout = ui::panels::settings_layout(anchor, self.settings_selected);
+                let line = layout.line_at(column, row)?;
+                let mut rows = 0..ui::panels::SETTINGS_ROWS;
+                let clicked = rows.find(|&row| ui::panels::settings_line(row) == line)?;
+                self.select_settings_row(clicked);
+                // Changes the setting, if it is not one to type in.
+                Some(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            }
             _ => None,
         }
     }
@@ -569,11 +579,12 @@ impl App {
                 }
             }
             AppMode::Settings => {
-                if scroll_up {
-                    cursor_up(&mut self.settings_selected);
+                let row = self.settings_selected;
+                self.select_settings_row(if scroll_up {
+                    row.saturating_sub(1)
                 } else {
-                    cursor_down(&mut self.settings_selected, 4);
-                }
+                    row + 1
+                });
             }
             AppMode::Shortcuts => {
                 if scroll_up {

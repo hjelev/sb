@@ -45,6 +45,10 @@ impl App {
         };
         // Before the first preview, which may depend on the width of its pane.
         app.split_percent = persist.split_percent;
+        for key in &persist.disabled_integrations {
+            app.integration.overrides.insert(key.clone(), false);
+        }
+        app.places.shown.clone_from(&persist.places_show);
         match persist.view_mode.as_str() {
             "Preview" => app.cycle_view_mode(),
             "DualPanel" => {
@@ -92,9 +96,6 @@ impl App {
         // Restore custom keyboard shortcuts.
         app.keymap = util::keymap::KeyMap::from_overrides(&persist.shortcuts);
         app.set_active_theme(ui::theme::theme_by_name(&persist.current_theme));
-        for key in &persist.disabled_integrations {
-            app.integration.overrides.insert(key.clone(), false);
-        }
         // Restore persisted folder-size calculation toggle (kicks off the scan).
         if persist.folder_size_enabled {
             app.set_folder_size_enabled(true);
@@ -1166,9 +1167,11 @@ impl App {
     }
 
     /// Re-read the bookmark slots from config/env. Called when the Bookmarks
-    /// overlay opens and after any bookmark write.
+    /// overlay opens and after any bookmark write. Also lists them in the
+    /// sidebar of the places view, if they belong there.
     pub(crate) fn refresh_bookmarks_cache(&mut self) {
         self.bookmarks.cache = Self::load_bookmarks();
+        self.list_places();
     }
 
     pub(crate) fn load_bookmarks() -> Vec<(usize, Option<PathBuf>)> {

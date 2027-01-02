@@ -118,6 +118,7 @@ impl App {
         let still_there =
             self.mode == AppMode::Browsing && self.active_panel_dir() == mount.return_dir;
         self.archive_mounts.push(mount);
+        self.collect_remote_entries();
         if still_there {
             self.clear_status();
             self.try_enter_dir_on_active_panel(mount_path);

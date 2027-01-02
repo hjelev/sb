@@ -863,9 +863,35 @@ pub struct SettingsRow<'a> {
     pub status: SettingsRowStatus,
 }
 
-/// Render the Settings panel (AI commit-message configuration). Mirrors
-/// [`render_sort_overlay`]: a list of rows with the selected one highlighted,
-/// the shared tab-bar chrome, and a shortcut footer.
+/// What the rows of the Settings panel are about, and how many there are on it.
+const SETTINGS_SECTIONS: [(&str, usize); 2] = [
+    (
+        "AI commit messages — press Ctrl+G in the commit prompt (G) to generate.",
+        crate::app_ai::AI_SETTINGS_ROWS,
+    ),
+    (
+        "Places view — what its sidebar lists.",
+        crate::PlacesGroup::ALL.len(),
+    ),
+];
+
+pub(crate) const SETTINGS_ROWS: usize = SETTINGS_SECTIONS[0].1 + SETTINGS_SECTIONS[1].1;
+
+/// The line of a row: each section starts with a blank, its heading and a blank.
+pub(crate) fn settings_line(row: usize) -> usize {
+    let first_rows = [0, SETTINGS_SECTIONS[0].1];
+    let sections = first_rows.iter().filter(|&&first| first <= row).count();
+    row + 3 * sections
+}
+
+pub(crate) fn settings_layout(anchor: Rect, selected: usize) -> ListLayout {
+    let lines = settings_line(SETTINGS_ROWS - 1) + 1;
+    ListLayout::new(anchor, lines + 4, lines, settings_line(selected), 0)
+}
+
+/// Render the Settings panel. Mirrors [`render_sort_overlay`]: a list of rows
+/// with the selected one highlighted, the shared tab-bar chrome, and a shortcut
+/// footer. `rows` are those of all sections.
 pub fn render_settings_overlay(
     f: &mut Frame,
     chrome: OverlayChrome,
@@ -889,15 +915,20 @@ pub fn render_settings_overlay(
         .max()
         .unwrap_or(0);
 
-    let mut lines: Vec<Line> = vec![
-        Line::from(""),
-        Line::from(Span::styled(
-            "  AI commit messages — press Ctrl+G in the commit prompt (G) to generate.",
-            Style::default().fg(spec.text_dim),
-        )),
-        Line::from(""),
-    ];
+    let mut lines: Vec<Line> = Vec::new();
+    let mut headings = SETTINGS_SECTIONS.iter().map(|(heading, _)| heading);
     for (idx, row) in rows.iter().enumerate() {
+        if lines.len() < settings_line(idx) {
+            let heading = headings.next().copied().unwrap_or_default();
+            lines.extend([
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("  {heading}"),
+                    Style::default().fg(spec.text_dim),
+                )),
+                Line::from(""),
+            ]);
+        }
         let is_selected = idx == selected;
         let label_padded = format!("{:<width$}", row.label, width = label_w);
         let base_text = format!(" {}   {}", label_padded, row.value);
@@ -947,28 +978,37 @@ pub fn render_settings_overlay(
         lines.push(Line::from(spans));
     }
 
-    let set_h = (lines.len() as u16 + 4)
-        .max(10)
-        .min(tab_overlay_anchor.height);
-    let set_area = Rect::new(tab_overlay_anchor.x, tab_overlay_anchor.y, set_w, set_h);
-    f.render_widget(Clear, set_area);
-    let set_inner = render_overlay_block(f, set_area, panel_tab, theme_id, nerd_font_active);
-    let set_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(2)])
-        .split(set_inner);
-    f.render_widget(Paragraph::new(lines), set_chunks[0]);
-    let footer_entries: &[(&'static str, &'static str)] = &[
-        ("↑↓", "navigate"),
-        ("←→", "switch provider"),
-        ("Type", "edit model/key"),
-        ("Tab", "switch tabs"),
-        ("Esc", "close"),
-    ];
+    let layout = settings_layout(tab_overlay_anchor, selected);
+    f.render_widget(Clear, layout.area);
+    render_overlay_block(f, layout.area, panel_tab, theme_id, nerd_font_active);
+    let total_lines = lines.len();
+    let content_h = layout.content.height as usize;
+    f.render_widget(
+        Paragraph::new(lines).scroll((layout.offset as u16, 0)),
+        layout.content,
+    );
+    if total_lines > content_h {
+        render_scrollbar_track(
+            f,
+            layout.scrollbar(),
+            total_lines,
+            content_h,
+            layout.offset,
+            spec,
+        );
+    }
+    let mut footer_entries = vec![("↑↓", "navigate")];
+    // Rows 0 to 2 are the provider, its model and the key.
+    if selected < 3 {
+        footer_entries.extend([("←→", "switch provider"), ("Type", "edit model/key")]);
+    } else {
+        footer_entries.push(("Enter/Space", "on/off"));
+    }
+    footer_entries.extend([("Tab", "switch tabs"), ("Esc", "close")]);
     render_shortcut_footer(
         f,
-        set_chunks[1],
-        footer_entries,
+        layout.footer,
+        &footer_entries,
         theme_id,
         nerd_font_active,
         footer_zones,

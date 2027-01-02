@@ -2,6 +2,7 @@
 
 use super::run_loop_body::{PaneImageStep, draw_frame};
 use super::*;
+use crate::PlacesGroup;
 use crate::app_item_menu::ItemCommand;
 use crate::app_model::SshHost;
 use crate::app_places::Place;
@@ -44,11 +45,8 @@ fn show_dual_panel(app: &mut App) {
 }
 
 /// A place for each label, all below `dir` in folders called like them.
-fn places_in(dir: &Path, labels: &[&'static str]) -> Vec<Place> {
-    let place = |label: &&'static str| Place {
-        label,
-        path: dir.join(label),
-    };
+fn places_in(dir: &Path, labels: &[&str]) -> Vec<Place> {
+    let place = |label: &&str| Place::folder(*label, dir.join(label));
     labels.iter().map(place).collect()
 }
 
@@ -1336,6 +1334,194 @@ fn a_sidebar_too_long_for_the_screen_scrolls_and_clicks_follow() {
     assert_eq!(app.left.dir, dir.path().join("Music"));
 }
 
+/// `dir` as the folder an SSH host is mounted at.
+fn mounted_host(entry: &RemoteEntry, dir: &Path) -> crate::SshMount {
+    crate::SshMount {
+        is_ssh: true,
+        host_alias: entry.alias().to_string(),
+        mount_path: dir.to_path_buf(),
+        mounted_at: std::time::SystemTime::now(),
+        return_dir: dir.parent().unwrap().to_path_buf(),
+        remote_label: String::new(),
+        remote_root: String::new(),
+        remote_os_icon: None,
+    }
+}
+
+/// The places view listing the folder `Music` as bookmark and as the files of
+/// the SSH host `box00`, which is mounted there; `box01` is not mounted.
+fn view_with_all_groups() -> (tempfile::TempDir, App) {
+    let (dir, mut app) = places_view();
+    let music = dir.path().join("Music");
+    app.bookmarks.cache = vec![(0, None), (1, Some(music.clone()))];
+    app.remote.entries = ssh_hosts(2);
+    let mount = mounted_host(&app.remote.entries[0], &music);
+    app.remote.ssh_mounts.push(mount);
+    app.places.shown = PlacesGroup::ALL.to_vec();
+    app.list_places();
+    (dir, app)
+}
+
+#[test]
+fn the_sidebar_lists_the_groups_that_are_chosen_and_not_empty() {
+    use PlacesGroup::{Bookmarks, Places, Remotes};
+    let (_dir, mut app) = view_with_all_groups();
+    // Nothing was looked up for the places.
+    for (shown, title, rows) in [
+        (vec![Places], "Places", vec![]),
+        (vec![], "Places", vec![]),
+        (vec![Bookmarks], "Bookmarks", vec!["Music"]),
+        (
+            vec![Places, Remotes],
+            "Remote mounts",
+            vec!["box00", "box01"],
+        ),
+        (
+            vec![Places, Bookmarks, Remotes],
+            "Bookmarks",
+            vec!["Music", "Remote mounts", "box00", "box01"],
+        ),
+    ] {
+        app.places.shown = shown;
+        app.list_places();
+        let labels: Vec<&str> = app.places.list.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(labels, rows);
+        let (buf, _) = draw(&mut app, SCREEN);
+        assert_eq!(find(&buf, &format!("╭ {title} ")), Some((0, 1)));
+        assert_eq!(find(&buf, "(empty)").is_some(), rows.is_empty());
+    }
+}
+
+#[test]
+fn a_heading_joins_the_frame_and_cannot_be_opened() {
+    let (dir, mut app) = view_with_all_groups();
+    for no_color in [false, true] {
+        app.no_color = no_color;
+        for focus in [PreviewPaneFocus::Folder, PreviewPaneFocus::Places] {
+            app.preview.pane_focus = focus;
+            let (buf, _) = draw(&mut app, SCREEN);
+            let right = app.places.area.unwrap().right() - 1;
+            assert_eq!(find(&buf, "├ Remote mounts "), Some((0, 3)));
+            assert_eq!(buf[(right, 3)].symbol(), "┤");
+            assert_eq!(buf[(right, 3)].fg, buf[(right, 2)].fg);
+        }
+    }
+    let press = |app: &mut App, code| assert!(app.handle_places_key(KeyEvent::from(code)));
+    for (code, row) in [
+        (KeyCode::Down, 2),
+        (KeyCode::Down, 3),
+        (KeyCode::Down, 3),
+        (KeyCode::Up, 2),
+        (KeyCode::Up, 0),
+        (KeyCode::Up, 0),
+        (KeyCode::End, 3),
+    ] {
+        press(&mut app, code);
+        assert_eq!(app.places.cursor, row, "after {code:?}");
+    }
+    app.preview.pane_focus = PreviewPaneFocus::Folder;
+    click(&mut app, (4, 3));
+    assert_eq!(app.left.dir, dir.path());
+    assert!(app.places_focused());
+}
+
+#[test]
+fn a_mounted_remote_opens_from_the_sidebar_and_others_are_dim() {
+    let (dir, mut app) = view_with_all_groups();
+    let theme = *ui::theme::theme_spec(app.active_theme);
+    let (buf, _) = draw(&mut app, SCREEN);
+    let name_color = |label| buf[find_entry(&buf, label).unwrap()].fg;
+    assert_eq!(name_color("box00"), theme.icon_default_dir);
+    assert_eq!(name_color("box01"), theme.text_dim);
+
+    click(&mut app, find_entry(&buf, "box00").unwrap());
+    let music = dir.path().join("Music");
+    assert_eq!(app.left.dir, music);
+    assert_eq!(app.remote.ssh_mounts[0].return_dir, dir.path());
+
+    // The folder is listed twice: the highlighted row is the one opened. Opening
+    // it looked up everything anew, so set that again.
+    app.places.shown = vec![PlacesGroup::Bookmarks, PlacesGroup::Remotes];
+    app.bookmarks.cache = vec![(1, Some(music))];
+    app.remote.entries = ssh_hosts(2);
+    app.list_places();
+    for cursor in [0, 2] {
+        app.places.cursor = cursor;
+        assert_eq!(app.current_place(), Some(cursor));
+    }
+    app.places.cursor = 3;
+    assert_eq!(app.current_place(), Some(0));
+}
+
+#[test]
+fn the_cursor_of_the_sidebar_stays_on_its_place_when_others_come_and_go() {
+    let (dir, mut app) = view_with_all_groups();
+    app.places.cursor = 3;
+    app.remote.entries.insert(
+        0,
+        RemoteEntry::Rclone {
+            name: "new".into(),
+            rtype: "s3".into(),
+        },
+    );
+    app.list_places();
+    assert_eq!(app.places.list[app.places.cursor].label, "box01");
+    app.bookmarks.cache.clear();
+    app.list_places();
+    assert_eq!(app.places.list[app.places.cursor].label, "box01");
+    // What it was on is gone, and a heading took its row.
+    app.places.cursor = 1;
+    app.bookmarks.cache = vec![(1, Some(dir.path().to_path_buf()))];
+    app.remote.entries.remove(1);
+    app.list_places();
+    assert_eq!(app.places.cursor, 2);
+    app.places.shown.clear();
+    app.list_places();
+    assert_eq!(app.places.cursor, 0);
+    assert!(app.handle_places_key(KeyEvent::from(KeyCode::Down)));
+    assert!(app.handle_places_key(KeyEvent::from(KeyCode::Enter)));
+}
+
+#[test]
+fn the_groups_of_the_sidebar_are_turned_on_and_off_in_the_settings() {
+    use PlacesGroup::{Bookmarks, Places, Remotes};
+    let dir = dir_with(&["a"]);
+    let mut app = app_in(dir.path());
+    app.panel_tab = 7;
+    app.mode = AppMode::Settings;
+    app.places.shown = vec![Places, Remotes];
+    let rows = ["Places   ", "Bookmarks   ", "Remote mounts   "];
+    for height in [24, 12] {
+        for (i, label) in rows.iter().enumerate() {
+            // Also scrolls there, if the panel is too long for the screen.
+            app.select_settings_row(crate::app_ai::AI_SETTINGS_ROWS + i);
+            let screen = Rect::new(0, 0, 80, height);
+            let (buf, _) = draw(&mut app, screen);
+            let at = find(&buf, label).unwrap();
+            let on = row_text(&buf, at.1).contains(" On ");
+            assert_eq!(on, *label != "Bookmarks   ", "{label} at {height}");
+            assert!(find(&buf, "on/off").is_some());
+
+            app.select_settings_row(99);
+            draw(&mut app, screen);
+            if height == 24 {
+                let key = app.clickable_key_from_tabbed_row(at.0, at.1, screen);
+                assert_eq!(key.unwrap().code, KeyCode::Enter);
+                assert!(app.selected_places_group() == Some(PlacesGroup::ALL[i]));
+                // A click on the blank line above the rows hits none.
+                let blank = app.clickable_key_from_tabbed_row(at.0, at.1 - i as u16 - 1, screen);
+                assert!(blank.is_none());
+            }
+        }
+    }
+    app.select_settings_row(3);
+    assert!(app.selected_places_group().is_none());
+
+    assert_eq!(Bookmarks.toggled_in(&[Remotes]), [Bookmarks, Remotes]);
+    assert_eq!(Remotes.toggled_in(&[Places, Remotes]), [Places]);
+    assert_eq!(Places.toggled_in(&[Places]), []);
+}
+
 #[test]
 fn the_places_view_comes_after_the_dual_panels() {
     let dir = dir_with(&["aa"]);
@@ -1351,8 +1537,7 @@ fn the_places_view_comes_after_the_dual_panels() {
     app.cycle_view_mode();
     assert!(app.view_mode == ViewMode::Places);
     assert_eq!(app.left.dir, sub, "the folder of the active panel");
-    let root = app.places.list.iter().find(|p| p.path == Path::new("/"));
-    assert!(root.is_some());
+    assert!(app.places.list.contains(&Place::folder("Root", "/".into())));
     draw(&mut app, SCREEN);
     assert!(app.places.area.is_some());
 

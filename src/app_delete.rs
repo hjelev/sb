@@ -152,7 +152,7 @@ impl App {
             self.delete.rx = None;
             if self.is_places_mode() {
                 // A place may be gone, or this created the trash.
-                self.places.reload();
+                self.reload_places();
             }
             return Some(summary);
         }
